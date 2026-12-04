@@ -5,9 +5,12 @@ from kicad_types import build_analysis_context
 from signal_detectors import audit_power_pin_dc_paths
 
 
-def _pp001(components, nets, **kw):
-    full = {n: {"name": n, "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": [],
-                "pins": [dict(component=r, pin_number=p, pin_name="", pin_type=t) for r, p, t in pins]}
+def _pp001(components, nets, flagged=(), labels=None, **kw):
+    # A pin is (ref, number, type) or (ref, number, type, name); *flagged* nets carry a PWR_FLAG.
+    full = {n: {"name": n, "point_count": 0, "no_connect": False, "has_pwr_flag": n in flagged,
+                "labels": (labels or {}).get(n, []),
+                "pins": [dict(component=p[0], pin_number=p[1], pin_name=p[3] if len(p) > 3 else "",
+                              pin_type=p[2]) for p in pins]}
             for n, pins in nets.items()}
     ctx = build_analysis_context(components, full, {}, known_power_rails={"+5V"})
     return [f for f in audit_power_pin_dc_paths(ctx, **kw) if f["rule_id"] == "PP-001"]
@@ -43,8 +46,10 @@ class RegulatorOutputRail(unittest.TestCase):
     def test_unnamed_regulator_output_feeds_the_pin_through_a_fuse(self):
         self.assertEqual(_pp001(self.PARTS, self.NETS, power_regulators=[{"output_rail": "__unnamed_4"}]), [])
 
-    def test_the_same_net_without_a_regulator_record_is_not_a_rail(self):
-        self.assertEqual(len(_pp001(self.PARTS, self.NETS)), 1)
+    def test_the_same_net_without_a_regulator_record_is_fed_by_its_output_pin(self):
+        self.assertEqual(_pp001(self.PARTS, self.NETS), [])
+        undriven = dict(self.NETS, __unnamed_4=[("U3", "2", "passive"), ("F1", "1", "passive")])
+        self.assertEqual(len(_pp001(self.PARTS, undriven)), 1)
 
     def test_a_regulator_record_naming_ground_does_not_make_ground_a_rail(self):
         nets = {"GND": [("U3", "2", "output"), ("F1", "1", "passive"), ("C1", "2", "passive")],
@@ -91,6 +96,116 @@ class SeriesResistorSupply(unittest.TestCase):
                 "N_U1": [("U1", "1", "power_in"), ("R1", "2", "passive"), ("C1", "1", "passive")],
                 "GND": [("C1", "2", "passive"), ("C2", "2", "passive")]}
         self.assertEqual(len(_pp001(parts, nets)), 1)
+
+
+class OwnSourceOnTheNet(unittest.TestCase):
+    """A net with its own source is a rail whatever its name."""
+    U3 = {"reference": "U3", "type": "ic", "value": "LM393"}
+
+    def test_a_power_output_pin_feeds_a_net_without_a_rail_name(self):
+        # A logic input strapped to the net keeps it from being a rail by its pins alone.
+        parts = [C, self.U3, {"reference": "U1", "type": "ic", "value": "L78L05"},
+                 {"reference": "U9", "type": "ic", "value": "74HC74"}]
+        nets = {"V5": [("U1", "3", "power_out", "OUT"), ("U3", "8", "power_in", "VDD"), ("C1", "1", "passive"),
+                       ("U9", "2", "input", "D1")],
+                "GND": [("C1", "2", "passive")]}
+        self.assertEqual(_pp001(parts, nets), [])
+        nets["V5"][0] = ("U1", "3", "passive", "OUT")
+        self.assertEqual(len(_pp001(parts, nets)), 1)
+
+    def test_a_power_output_pin_on_ground_does_not_make_ground_a_rail(self):
+        parts = [U, C, self.U3, {"reference": "F1", "type": "fuse", "value": "500mA"}]
+        nets = {"N_U1": [("U1", "1", "power_in"), ("F1", "2", "passive"), ("C1", "1", "passive")],
+                "GND": [("F1", "1", "passive"), ("C1", "2", "passive"), ("U3", "4", "power_out", "GND")]}
+        self.assertEqual(len(_pp001(parts, nets)), 1)
+
+    def test_a_strap_or_supply_named_output_is_not_a_source(self):
+        for pin_name in ("~{RESET}", "EN", "VCC"):
+            nets = {"__unnamed_5": [("U3", "3", "output", pin_name), ("U1", "1", "power_in", "VDD"),
+                                    ("C1", "1", "passive")],
+                    "GND": [("C1", "2", "passive")]}
+            self.assertEqual(len(_pp001([U, C, self.U3], nets)), 1, pin_name)
+
+
+class PowerFlagSource(unittest.TestCase):
+    """A PWR_FLAG marks a supply only beside something that can bring DC in."""
+
+    def test_pwr_flag_beside_a_diode_is_fed(self):
+        parts = [U, C, {"reference": "D1", "type": "diode", "value": "SS34"}]
+        nets = {"__unnamed_3": [("U1", "1", "power_in", "VIN"), ("C1", "1", "passive"), ("D1", "1", "passive")],
+                "__unnamed_2": [("D1", "2", "passive")],
+                "GND": [("C1", "2", "passive")]}
+        self.assertEqual(len(_pp001(parts, nets)), 1)
+        self.assertEqual(_pp001(parts, nets, flagged={"__unnamed_3"}), [])
+
+    def test_pwr_flag_on_capacitor_only_net_keeps_the_error(self):
+        # The supply reaches VCC through a series capacitor; the flag only quiets ERC.
+        series = {"/5V": [("C3", "1", "passive"), ("J1", "1", "passive")],
+                  "__unnamed_1": [("U10", "1", "power_in", "VCC"), ("C3", "2", "passive")]}
+        parts = [{"reference": "U10", "type": "ic", "value": "ATtiny1616"},
+                 {"reference": "C3", "type": "capacitor", "value": "100n"},
+                 {"reference": "J1", "type": "connector", "value": "Conn_01x02"}]
+        self.assertEqual(len(_pp001(parts, series, flagged={"__unnamed_1"})), 1)
+        # Supply pins and a decoupling capacitor alone, VDDIO left unconnected.
+        floating = {"__unnamed_7": [("U1", "3", "power_in", "VDD"), ("U1", "28", "power_in", "VDDIO"),
+                                    ("C1", "1", "passive")],
+                    "GND": [("C1", "2", "passive")]}
+        self.assertEqual(len(_pp001([U, C], floating, flagged={"__unnamed_7"})), 2)
+        # An LED beside the capacitor brings no supply either.
+        led = {"__unnamed_9": [("U1", "1", "power_in", "GND"), ("C1", "1", "passive"), ("D1", "1", "passive")],
+               "__unnamed_8": [("D1", "2", "passive")],
+               "GND": [("C1", "2", "passive")]}
+        parts = [U, C, {"reference": "D1", "type": "led", "value": "RED"}]
+        self.assertEqual(len(_pp001(parts, led, flagged={"__unnamed_9"})), 1)
+
+    def test_pwr_flag_with_hierarchical_label_is_fed(self):
+        # A sub-sheet read alone: its supply arrives through the sheet's label.
+        parts = [U, C, {"reference": "U8", "type": "ic", "value": "TPS62840"}]
+        for kind in ("hierarchical_label", "global_label"):
+            nets = {"SYS": [("U1", "2", "power_in", "SYS"), ("C1", "1", "passive"), ("U8", "10", "power_in", "VIN"),
+                            ("U8", "3", "input", "EN")],
+                    "GND": [("C1", "2", "passive")]}
+            labels = {"SYS": [{"name": "SYS", "type": kind}]}
+            self.assertEqual(len(_pp001(parts, nets, labels=labels)), 2, kind)
+            self.assertEqual(_pp001(parts, nets, flagged={"SYS"}, labels=labels), [], kind)
+
+    def test_pwr_flag_with_connector_is_fed(self):
+        parts = [U, C, {"reference": "J1", "type": "connector", "value": "Conn_01x02"}]
+        nets = {"__unnamed_2": [("U1", "1", "power_in", "VCC"), ("C1", "1", "passive"), ("J1", "1", "passive")],
+                "GND": [("C1", "2", "passive"), ("J1", "2", "passive")]}
+        self.assertEqual(_pp001(parts, nets, flagged={"__unnamed_2"}), [])
+
+
+class PowerSwitchSupply(unittest.TestCase):
+    SW = {"reference": "SW1", "type": "switch", "value": "SW_SPDT"}
+    C2 = {"reference": "C2", "type": "capacitor", "value": "10u"}
+
+    def test_supply_through_an_on_off_switch_is_fed(self):
+        bt = {"reference": "BT1", "type": "battery", "value": "2xAA"}
+        # The switched supply also biases an op-amp input through R2 to ground.
+        r2 = {"reference": "R2", "type": "resistor", "value": "10k"}
+        from_battery = {"BT+": [("BT1", "1", "passive"), ("SW1", "2", "passive")],
+                        "BP": [("U1", "8", "power_in", "V+"), ("C1", "1", "passive"), ("C2", "1", "passive"),
+                               ("SW1", "1", "passive"), ("R2", "1", "passive")],
+                        "__unnamed_6": [("SW1", "3", "passive")],
+                        "GND": [("BT1", "2", "passive"), ("C1", "2", "passive"), ("C2", "2", "passive"),
+                                ("R2", "2", "passive")]}
+        self.assertEqual(_pp001([U, C, self.C2, self.SW, bt, r2], from_battery), [])
+        from_rail = {"+5V": [("SW1", "2", "passive")],
+                     "BP": [("U1", "8", "power_in", "V+"), ("C1", "1", "passive"), ("SW1", "1", "passive"),
+                            ("R2", "1", "passive")],
+                     "GND": [("C1", "2", "passive"), ("R2", "2", "passive")]}
+        self.assertEqual(_pp001([U, C, self.SW, r2], from_rail), [])
+
+    def test_a_switch_to_a_net_of_capacitors_is_not_a_supply(self):
+        # The walk does not cross the switch: no capacitor behind it is the pin's.
+        nets = {"__unnamed_10": [("U1", "1", "power_in", "VCC"), ("SW1", "1", "passive")],
+                "__unnamed_9": [("SW1", "2", "passive"), ("C2", "1", "passive")],
+                "GND": [("C2", "2", "passive")]}
+        self.assertEqual(_pp001([U, self.C2, self.SW], nets), [])
+        nets["__unnamed_10"].append(("C1", "1", "passive"))
+        nets["GND"].append(("C1", "2", "passive"))
+        self.assertEqual(len(_pp001([U, C, self.C2, self.SW], nets)), 1)
 
 
 if __name__ == "__main__":

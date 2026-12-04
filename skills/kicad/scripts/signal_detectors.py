@@ -5638,6 +5638,23 @@ def _is_bootstrap_pin_name(pin_name: str) -> bool:
     return any(t.rstrip("0123456789") in _BOOTSTRAP_CAP_PIN_TOKENS for t in tokens)
 
 
+def _output_drives_net(ctx: AnalysisContext, pin: dict) -> bool:
+    """An IC or diode output pin that drives its net: not named as a supply input (VCC typed
+    output) and not a control or status strap (EN, ~{RESET}, CLKOUT)."""
+    return (pin.get("pin_type") == "output"
+            and (ctx.comp_lookup.get(pin.get("component")) or {}).get("type") in ("ic", "diode")
+            and not _SUPPLY_INPUT_PIN.fullmatch(
+                re.sub(r"[^0-9A-Z]", "", str(pin.get("pin_name") or "").upper()))
+            and not _strap_output_pin(pin.get("pin_name")))
+
+
+# Parts that can bring DC onto a net. A PWR_FLAG marks a supply only beside one of them, a power
+# or output pin of another part, or a global or hierarchical label: on a net of capacitors and IC
+# pins alone it only quiets ERC.
+_DC_FEED_PART_TYPES = frozenset({"diode", "transistor", "inductor", "ferrite_bead", "resistor", "fuse",
+                                 "switch", "jumper", "connector", "battery"})
+
+
 def audit_power_pin_dc_paths(ctx: AnalysisContext,
                              solder_jumpers: list[dict] | None = None,
                              bridge_facts=None,
@@ -5657,6 +5674,11 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     within 2 hops, emit PP-001 at severity=error (info on module-internal LDO rails).
     A regulator's output net is a rail even when it has no power name. A resistor above
     1 Ω and up to 1 kΩ whose other end is a rail feeds the pin; the walk does not cross it.
+    A net with a source of its own is a rail whatever its name: a power_out pin, an IC or
+    diode output that is not a supply-named or strap pin, a regulator output, or a PWR_FLAG
+    beside a part, pin or label that can bring DC in (``_DC_FEED_PART_TYPES``). A switch
+    with another pin on a rail or a supply connector feeds the pin; the walk does not
+    cross it.
     A net known as a rail only from its pins (a supply pin and a capacitor to ground)
     counts as reached unless it is AC-coupled: only IC pins and capacitors sit on it,
     a two-pin capacitor joins it to another rail, and it shows no source of its own
@@ -5676,11 +5698,26 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             ctx.components or [], ref_pins, solder_jumpers)
     ties = tie_conductors(bridge_facts)
 
+    def _has_flag(net: str) -> bool:
+        info = nets.get(net, {})
+        return bool(info.get("has_pwr_flag")) or any(
+            (p.get("component") or "").startswith("#FLG") for p in info.get("pins", []))
+
+    def _flag_beside_feed(net: str) -> bool:
+        info = nets.get(net, {})
+        if any(lbl.get("type") in ("global_label", "hierarchical_label") for lbl in info.get("labels") or []):
+            return True
+        return any(not (p.get("component") or "#").startswith("#")
+                   and ((components.get(p["component"]) or {}).get("type") in _DC_FEED_PART_TYPES
+                        or str(p.get("pin_type") or "").split("+")[0] in ("power_out", "output"))
+                   for p in info.get("pins", []))
+
     def _has_source(net: str) -> bool:
         info = nets.get(net, {})
-        return (bool(info.get("has_pwr_flag")) or net in reg_output_nets
-                or any(str(p.get("pin_type") or "").split("+")[0] == "power_out"
-                       or (p.get("component") or "").startswith("#FLG")
+        return (net in reg_output_nets or (_has_flag(net) and _flag_beside_feed(net))
+                or any((str(p.get("pin_type") or "").split("+")[0] == "power_out"
+                        and not (p.get("component") or "").startswith("#FLG"))
+                       or _output_drives_net(ctx, p)
                        for p in info.get("pins", [])))
 
     def _ac_coupled(net: str) -> bool:
@@ -5701,13 +5738,15 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
         return to_rail
 
     def _is_dc_rail(net: str) -> bool:
-        if net in reg_output_nets and not ctx.is_ground(net):
+        if ctx.is_ground(net):
+            return False
+        if _has_source(net):
             return True
-        if ctx.is_ground(net) or not ctx.is_power_net(net):
+        if not ctx.is_power_net(net):
             return False
         if ctx.is_power_net(net, by_pins=False):
             return True
-        return _has_source(net) or not _ac_coupled(net)
+        return _has_flag(net) or not _ac_coupled(net)
 
     # Component-type-based bridge predicate.
     def _bridges_dc(ref: str) -> bool:
@@ -5734,6 +5773,14 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             return False
         c = components.get(ref) or {}
         if c.get("dnp") or c.get("on_board") is False:
+            return False
+        return any(n != cur_net and not ctx.is_ground(n)
+                   and (_is_dc_rail(n) or n in nets_with_connector)
+                   for _pn, n, _pt in ref_pins.get(ref, []))
+
+    def _switch_to_rail(ref: str, cur_net: str) -> bool:
+        # An on/off or selector switch with another pin on a rail or a supply connector.
+        if (components.get(ref) or {}).get("type") != "switch":
             return False
         return any(n != cur_net and not ctx.is_ground(n)
                    and (_is_dc_rail(n) or n in nets_with_connector)
@@ -5822,7 +5869,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                         if _is_capacitor(cref):
                             saw_capacitor_on_path = True
                             continue
-                        if _feeds_from_rail(cref, cur_net):
+                        if _feeds_from_rail(cref, cur_net) or _switch_to_rail(cref, cur_net):
                             reached_rail = True
                             continue
                         if not _bridges_dc(cref):
