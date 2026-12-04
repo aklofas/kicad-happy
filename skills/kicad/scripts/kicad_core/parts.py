@@ -38,6 +38,45 @@ def is_load_switch_part(value: str, symbol: str, mpn: str = "") -> bool:
         named = named or (bool(core) and not is_label_like_value(core))
     return not named and bool(_LOAD_SWITCH_PREFIX.search((symbol or "").lower()))
 
+# Power multiplexers and ideal-diode switches (lowercase part-number prefixes), matched by
+# is_power_mux_part: the output follows a powered input, so it sources its rail only when an input
+# is sourced. Inputs and output as each datasheet's pin table names them.
+POWER_MUX_KEYWORDS = (
+    # TPS2112A/TPS2113A Autoswitching Power MUX (TI SBVS045C, Table 1 Terminal Functions, p7): IN1, IN2 -> OUT
+    "tps2113",
+    # TPS2114A/TPS2115A Autoswitching Power MUX (TI SBVS044F, Terminal Functions, p6): IN1, IN2 -> OUT
+    "tps2114", "tps2115",
+    # TPS2116 Power Mux (TI SLVSFG1A, Table 5-1 Pin Functions, p3): VIN1, VIN2 -> VOUT
+    "tps2116",
+    # TPS2117 Power Mux (TI SLVSGZ5A, Table 5-1 Pin Functions, p3): VIN1, VIN2 -> VOUT
+    "tps2117",
+    # TPS2120/TPS2121 Priority Power MUX (TI SLVSEA3F, Pin Functions, p4): IN1, IN2 -> OUT
+    "tps2120", "tps2121",
+    # LM66100 Ideal Diode (TI SLVSEZ8A, Pin Functions, p3): VIN -> VOUT
+    "lm66100",
+    # LM66200 Dual Ideal Diode (TI SLVSG04, Table 5-1 Pin Functions, p3): VIN1, VIN2 -> VOUT
+    "lm66200",
+    # LTC4417 Prioritized PowerPath Controller (ADI Rev. G, Pin Functions, p7): V1, V2, V3 -> VOUT
+    "ltc4417",
+    # AP2151A power switch (Diodes DS37615 Rev. 2-2, Pin Descriptions, p2): IN -> OUT;
+    # AP2142A/AP2152A dual power switch (Diodes DS32191 Rev. 3-2, Pin Descriptions, p2): IN -> OUT1, OUT2
+    "ap214", "ap215",
+)
+_POWER_MUX_PREFIX = re.compile(r"(?<![a-z0-9])(?:" + "|".join(POWER_MUX_KEYWORDS) + ")")
+
+
+def is_power_mux_part(value: str, symbol: str, mpn: str = "") -> bool:
+    """True when the value or MPN starts a power-mux family part number. The symbol name decides
+    only when neither names a part, as in is_load_switch_part."""
+    named = False
+    for text in (value or "", mpn or ""):
+        if _POWER_MUX_PREFIX.search(text.lower()):
+            return True
+        core = part_number_core(text)
+        named = named or (bool(core) and not is_label_like_value(core))
+    return not named and bool(_POWER_MUX_PREFIX.search((symbol or "").lower()))
+
+
 # "load switching" (a buck's light-load mode) does not name a load switch.
 _LOAD_SWITCH_WORDS = re.compile(r"\b(?:load|power|power distribution) switch(?:es)?\b", re.I)
 

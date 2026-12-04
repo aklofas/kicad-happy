@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from kicad_core.parts import (
     _LOAD_TYPE_KEYWORDS,
     is_load_switch_part,
+    is_power_mux_part,
     names_load_switch,
     names_npn_bjt,
     names_pchannel_fet,
@@ -4352,8 +4353,8 @@ def _is_reference_net_name(net_name: str) -> bool:
 # Pin names of a supply input. An output-typed pin named like this is a symbol typing
 # error, not a source.
 _SUPPLY_INPUT_PIN = re.compile(r"[ADP]?V(?:CC|DD)(?:IO|Q)?\d*|VIO|VIN|IN|VS")
-# Control, status and clock pin names. An output-typed pin named like this on a net named
-# like a power rail is strapped to the rail, not driving it.
+# Control, status and clock pin names, and any name ending in CLK (EECLK, SCLK). An output-typed
+# pin named like this on a net named like a power rail is strapped to the rail, not driving it.
 _STRAP_OUTPUT_PIN = frozenset({"EN", "OE", "CLR", "RESET", "NRST", "LATCH", "SEL", "CLKSEL",
                                "CLKOUT", "PGFB", "OD", "VSENSE", "FLG", "OVRCUR", "DIS"})
 # Serial data outputs: on a rail that also feeds a supply pin they are tied there, not driving it.
@@ -4368,7 +4369,7 @@ def _strap_output_pin(pin_name: str | None) -> bool:
     """A pin name with a control, status or clock token (EN, ~{OVRCUR1}, XOUT32/CLKSEL1)."""
     tokens = _pin_name_tokens(pin_name)
     # COM is the clamp-diode common only as the whole name; VOUT_COM and OUT_COM are outputs.
-    return tokens == ["COM"] or any(t in _STRAP_OUTPUT_PIN for t in tokens)
+    return tokens == ["COM"] or any(t in _STRAP_OUTPUT_PIN or t.endswith("CLK") for t in tokens)
 
 
 _REF_NET_SUPPLY_PINS = frozenset({"VS", "V+", "VIN", "V-", "VEE", "VBAT", "VIO", "VL", "PVIN"})
@@ -5267,9 +5268,9 @@ def audit_rail_sources(ctx: AnalysisContext,
         if net_info.get("has_pwr_flag"):
             return True
         for p in net_info.get("pins", []):
-            if p.get("pin_type") == "power_out":
-                return True
             comp = p.get("component") or ""
+            if p.get("pin_type") == "power_out" and comp not in mux_refs:
+                return True
             if comp.startswith("#FLG"):
                 return True
             # An IC or reference-diode output drives the net (a reference, a charge pump,
@@ -5296,6 +5297,13 @@ def audit_rail_sources(ctx: AnalysisContext,
                    if c.get("type") == "ic"
                    and is_load_switch_part(c.get("value", ""), symbol_name(c.get("lib_id", "")),
                                            c.get("mpn") or "")}
+    # A power multiplexer or ideal diode passes a powered input on: its output pin, often typed
+    # power_out, sources the rail only when one of its inputs is sourced.
+    mux_refs = {c["reference"] for c in ctx.components
+                if c.get("type") == "ic"
+                and is_power_mux_part(c.get("value", ""), symbol_name(c.get("lib_id", "")),
+                                      c.get("mpn") or "")}
+    switch_refs |= mux_refs
     if switch_refs:
         # (net, channel): a dual switch numbers its channels (VIN1 -> VOUT1, VIN2 -> VOUT2);
         # an unnumbered side pairs with every channel.
@@ -5307,6 +5315,7 @@ def audit_rail_sources(ctx: AnalysisContext,
                     base = name.rstrip("0123456789_")
                     channel = name[len(base):].lstrip("_")
                     side = ("in" if base in _SWITCH_INPUT_PINS
+                            or (base == "V" and p["component"] in mux_refs)  # LTC4417 V1-V3
                             else "out" if base in _SWITCH_OUTPUT_PINS else None)
                     if side:
                         by_ref.setdefault(p["component"], {"in": set(), "out": set()})[side].add(
@@ -5336,9 +5345,34 @@ def audit_rail_sources(ctx: AnalysisContext,
         if not grew:
             break
 
+    def _divider_tap(net_name: str, net_info: dict) -> bool:
+        # Only resistors, capacitors and IC inputs on the net, a resistor of at least 1 kohm to a
+        # rail and one to ground: a bias or reference tap (a 2V5 midpoint), not a supply rail.
+        to_rail = to_ground = False
+        for p in net_info.get("pins", []):
+            ref = p.get("component") or ""
+            if ref.startswith("#"):
+                continue
+            kind = (ctx.comp_lookup.get(ref) or {}).get("type")
+            if kind == "ic" and str(p.get("pin_type") or "").split("+")[0] == "input":
+                continue
+            if kind not in ("resistor", "capacitor"):
+                return False
+            if kind == "resistor":
+                n1, n2 = ctx.get_two_pin_nets(ref)
+                far = n2 if n1 == net_name else n1
+                if far and ctx.is_ground(far):
+                    to_ground = True
+                elif far and ctx.is_power_net(far):
+                    ohms = ctx.parsed_values.get(ref)
+                    if ohms is None or ohms < 1000:
+                        return False  # a series feed from a rail (4.7 ohm): the net is a supply
+                    to_rail = True
+        return to_rail and to_ground
+
     def _power_rail(net_name: str, net_info: dict) -> bool:
-        # "Power rail" = named like a rail OR has a power_in pin on it that is
-        # not a bootstrap pin (a BST net is fed by its capacitor, never a source).
+        # "Power rail" = named like a rail and not a divider tap, OR has a power_in pin on it
+        # that is not a bootstrap pin (a BST net is fed by its capacitor, never a source).
         # A reference node (VREF, 2V5_REF) is a rail only when an output drives it, and
         # then it is sourced: either way it has nothing to report, unless an IC takes
         # its supply from it.
@@ -5348,7 +5382,7 @@ def audit_rail_sources(ctx: AnalysisContext,
                             for p in net_info.get("pins", []))):
             return False
         if is_power_net_name(net_name, None) and net_name not in ctx.pin_guarded_signals:
-            return True
+            return not _divider_tap(net_name, net_info)
         return any(p.get("pin_type") == "power_in"
                    and not _is_bootstrap_pin(ctx, p.get("component") or "", net_name,
                                              p.get("pin_name") or "")
