@@ -44,6 +44,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - An inductor-typed ferrite bead valued in ohms (600R, 220r 700mA) is no longer read as hundreds of henries, so it no longer forms an LC filter at a few hertz.
 - Resistor values written with E for ohms (100E, 4.7E, 0E, 39.2E_1%, and 4E7 for 4.7 Ω) are now read.
 - Resistor values written as a plain number with a package, tolerance or power field (R_100, 49.9_1%, 100_0402, 10_1W) are now read as ohms.
+- RF switches, CPLDs and other parts whose library name or order code happens to contain an oscillator maker's prefix (`gsg-`, `-50SG-13`, `Luckfox`) are no longer reported as active oscillators.
 - Transistors in a logic gate whose shared node reaches only other transistors are no longer reported as a half bridge.
 - The STAT pin of an MCP73831 charger is read as a driven output at the charger's supply, not as an open-drain pin at its pull-up: a 5 V STAT into a 3.3 V input is reported as a voltage mismatch and as a level-shifter crossing. The open-drain MCP73832 is unchanged.
 - A single-supply SN74LVC or SN74AVC buffer or gate is no longer reported as a level shifter; one with separate VCCA and VCCB pins, or an input or open-drain output pulled up above its own supply, still is. It is no longer listed as a level translator on the cross-domain signals it carries, and its nets stay exempt from the voltage-mismatch check and need no level shifter.

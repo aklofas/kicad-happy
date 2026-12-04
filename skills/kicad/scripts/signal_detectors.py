@@ -1111,6 +1111,15 @@ def _dnp_cap_beside_fitted(ctx: AnalysisContext, ref: str) -> bool:
     return parallel_groups(ctx, "capacitor").get(ref, {}).get("excluded", False)
 
 
+# Active-oscillator words, read in the value and the whole lib_id (the stock "Oscillator" library).
+_OSC_WORDS = ("oscillator", "tcxo", "vcxo", "mems_osc", "abracon")
+# Oscillator part-number stems, read at a word start in the value and the symbol name only: a
+# library nickname (gsg-symbols, Luckfox) or an order suffix (AP1509-50SG-13) names no oscillator.
+# SiTime SiT2xxx / SiT8xxx, Microchip DSC1xxx / DSC6xxx, Epson SG-2xx..SG-9xxx (SG-8018, SG-210STF),
+# Abracon ASFL / ASCO / ASDM, Fox FOXnnn, ECS-.
+_OSC_PART = re.compile(r"(?<![a-z0-9])(?:sit[28]|dsc[16]|sg-[2-9]|asfl|asco|asdm|fox\d|ecs-)")
+
+
 def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
     """Detect crystal oscillator circuits."""
     crystal_circuits: list[dict] = []
@@ -1260,16 +1269,15 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
         crystal_circuits.append(xtal_entry)
 
     # Detect active oscillators (TCXO, VCXO, MEMS, etc.)
-    _osc_keywords = ("oscillator", "tcxo", "vcxo", "mems_osc", "sit2", "sit8",
-                     "dsc6", "dsc1", "sg-", "asfl", "asco", "asdm", "fox",
-                     "ecs-", "abracon")
     for comp in ctx.components:
         if comp["type"] == "oscillator":
             pass  # always include
         elif comp["type"] in ("crystal", "ic"):
             val_lower = comp.get("value", "").lower()
             lib_lower = comp.get("lib_id", "").lower()
-            if not any(kw in val_lower or kw in lib_lower for kw in _osc_keywords):
+            if not (any(kw in val_lower or kw in lib_lower for kw in _OSC_WORDS)
+                    or _OSC_PART.search(val_lower)
+                    or _OSC_PART.search(symbol_name(comp.get("lib_id", "")).lower())):
                 continue
             # Exclude RF/analog ICs that happen to match oscillator keywords
             _osc_exclude = ("switch", "mux", "balun", "filter", "amplifier", "lna",
