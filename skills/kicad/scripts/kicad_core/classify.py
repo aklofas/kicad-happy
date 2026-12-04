@@ -102,9 +102,15 @@ _LOGIC_IC_VALUE = re.compile(r'^(sn|mc|cd|hef|hc|hd|m)?(74|40|45)[a-z]{0,3}\d{2,
 
 
 def _symbol_name(lib_low: str) -> tuple[str, str]:
-    """(library nickname, symbol name); a KiCad 5 rescue copy (CP-Device) loses its suffix."""
+    """(library nickname, symbol name); a KiCad 5 rescue copy (CP-Device, C-RESCUE-<project>)
+    loses its suffix."""
     nick, _, sym = lib_low.rpartition(":")
-    if "-" in sym and (sym.endswith("-device") or nick.endswith(("-rescue", "_rescue"))):
+    if "-rescue-" in sym:
+        sym = sym.split("-rescue-", 1)[0]
+    elif sym.endswith("-rescue"):
+        # rescued twice: <name>-<library>-<project>-rescue
+        sym = sym.split("-", 1)[0]
+    elif "-" in sym and (sym.endswith("-device") or nick.endswith(("-rescue", "_rescue"))):
         sym = sym.rsplit("-", 1)[0]
     return nick, sym
 
@@ -132,6 +138,10 @@ def _pot_evidence(lib_low: str, fp_low: str, desc_low: str) -> bool:
     return ("trim" in _symbol_name(lib_low)[1] or fp_low.startswith("potentiometer")
             or bool(_POT_DESCRIPTION.search(desc_low)))
 
+
+# An Espressif module or chip named in a value or symbol (ESP32-WROOM-32, WROOM32, ESP-12E,
+# ESP32-C6); a development board (ESP32-DEVKIT-V1, ESP32_Thing) is not one.
+_ESPRESSIF_MODULE = re.compile(r"wroom|wrover|(?<![a-z])esp-?(01|07|12)(?!\d)|esp32-[chs]\d(?!\d)")
 
 _REGULATOR_WORD = re.compile(r"(?<![a-z])(ldo|regulator)(?![a-z])")
 
@@ -517,6 +527,10 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
     # A Regulator_Switching symbol is a regulator, whatever its library name contains; a KiCad 5
     # rescue copy names its library after the symbol (TPS560430-Regulator_Switching)
     if lib_prefix.startswith("regulator_") or _rescue_library(lib_lower).startswith("regulator_"):
+        return "ic"
+    # An Espressif module (M401 valued WROOM32) on a reference no type is mapped to
+    if prefix[:1] not in type_map and _ESPRESSIF_MODULE.search(
+            val_lower + " " + _symbol_name(lib_lower)[1]):
         return "ic"
     # Catch MX/Cherry/Kailh keyboard switches before relay detection
     if "switch" in lib_lower or "button" in lib_lower:

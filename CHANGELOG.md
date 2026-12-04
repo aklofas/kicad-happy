@@ -205,6 +205,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Trimmers and potentiometers on RV, V or VR references, and capacitors drawn on CR or RS references, get their real part type.
 - Resistors, capacitors and headers whose symbol name or description mentions an oscillator (an imported symbol named after its sheet) are no longer reported as oscillators.
 - Regulators on V or VR references, and regulators whose KiCad 5 rescue symbol came from the switching-regulator library, are found as regulators.
+- Espressif modules and chips (WROOM, WROVER, ESP-12E, ESP32-C6) on M or other unmapped references are recognised as ICs, so the wireless-module checks see them; development boards are left alone. A KiCad 4/5 rescue symbol name no longer lends its project's words to the part type.
 
 ### Documentation
 
