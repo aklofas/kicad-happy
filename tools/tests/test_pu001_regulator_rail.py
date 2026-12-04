@@ -4,7 +4,7 @@ at another regulator's output. An enable on a signal net still gets its pull-up 
 """
 import unittest
 
-from tools.tests.test_validation_w4 import ctx_of, ic, res, rule, vd
+from tools.tests.test_validation_w4 import ctx_of, ic, rule, vd
 
 
 def _findings(nets, regulators, parts=()):

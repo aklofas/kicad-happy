@@ -33,6 +33,7 @@ _TOUCH_MARKERS = ("touch", "capacitive", "captouch", "cap_touch")
 #   XL7015  XLSEMI XL7015 datasheet Rev 1.7, Table 1 (p. 2): EN works at low level, shuts down at
 #           high level, floating reads low.
 #   BQ25628, BQ25629  TI SLUSEG4C, Table 6-1 (p. 6): CE "Active Low Charge Enable Pin".
+#   BQ25628E          TI SLUSFA4C (rev. Feb 2025), Table 6-1 (p. 6): CE "Active Low Charge Enable Pin".
 _ACTIVE_LOW_EN_PARTS = re.compile(r"^(?:XL1509|XL7015|BQ2562[89])", re.IGNORECASE)
 
 
