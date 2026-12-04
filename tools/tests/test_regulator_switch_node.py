@@ -54,6 +54,17 @@ class SwitchNodeInductor(unittest.TestCase):
         regs = _regulators("TPS54325", "Regulator_Switching:TPS54325", pins, parts)
         self.assertEqual([(r["ref"], r.get("inductor")) for r in regs], [("U1", "L1")])
 
+    def test_boost_finds_its_inductor_on_its_input(self):
+        # Both SW pins drawn on the output rail; the inductor runs from VIN to the diode's anode, so
+        # only the input pin reaches it
+        pins = [("1", "GND", "GND"), ("2", "EN", "VIN_SEL"), ("3", "SW", "BOOST_OUT"),
+                ("4", "VIN", "VIN_SEL"), ("5", "FB", "FB"), ("6", "SW", "BOOST_OUT")]
+        parts = [("L1", "inductor", "33uH", "VIN_SEL", "SW_A"), ("D1", "diode", "SS54", "SW_A", "BOOST_OUT"),
+                 ("R1", "resistor", "47k", "BOOST_OUT", "FB"), ("R2", "resistor", "4.7k", "FB", "GND"),
+                 ("C1", "capacitor", "22uF", "VIN_SEL", "GND"), ("C2", "capacitor", "22uF", "BOOST_OUT", "GND")]
+        regs = _regulators("XL6019E1", "Regulator_Switching:XL6019", pins, parts)
+        self.assertEqual([(r["ref"], r.get("inductor")) for r in regs], [("U1", "L1")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2212,8 +2212,9 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
 
 
 # Regulator pin names (digits and a trailing _ stripped) through which the switch-node search may
-# reach the inductor on another net of the part: a second switch pin, an input, an output, a
-# feedback or a bootstrap pin. Not an RF output, a supply or a data pin.
+# reach the inductor on another net of the part: a second switch pin (also any name starting with SW
+# or LX, such as SWN or LXA), an input, an output, a feedback or a bootstrap pin. Not an RF output,
+# an IC supply (VDD, VCC) or a data pin.
 _REGULATOR_ROLE_PINS = frozenset({"SW", "LX", "PH", "VLX", "VIN", "IN", "VI", "PVIN", "AVIN", "INPUT",
                                   "VOUT", "VO", "OUT", "OUTPUT", "FB", "VFB", "BST", "BOOT", "CBST"})
 
