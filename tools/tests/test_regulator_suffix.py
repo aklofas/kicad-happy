@@ -509,6 +509,15 @@ class Names(unittest.TestCase):
                                      ("VR1", "Regulator_Linear:LM7805_TO220", 5.0)]:
             self.assertEqual(lookup_regulator_vref(value, lib_id), (volts, "fixed_suffix"), value)
 
+    def test_input_voltage_in_a_label_does_not_veto(self):
+        for value in ["VIN 12V", "IN 12V", "12V in", "input 12V", "12V->5V", "5V Reg 24V"]:
+            self.assertEqual(lookup_regulator_vref(value, "Regulator_Linear:L7805"), (5.0, "fixed_suffix"), value)
+        self.assertEqual(lookup_regulator_vref("12V", "Regulator_Linear:L7805"), (None, ""))
+
+    def test_angle_in_a_symbol_name_is_no_voltage(self):
+        for value in ["D4", "SW1", ""]:
+            self.assertEqual(lookup_regulator_vref(value, "Switch:SW_Push_45deg"), (None, ""), value)
+
     def test_label_voltage_is_never_a_vout(self):
         for value in ["3.3V Reg", "3V3 PSU", "1V15REG", "5V Regulator"]:
             self.assertEqual(lookup_regulator_vref(value, ""), (None, ""), value)

@@ -472,6 +472,9 @@ _DESIGNATOR_VALUE = re.compile(r"(?:IC|REG|VR|PS|Q|D)\d{1,2}")
 # A voltage a label Value states (3.3V Reg, 3V3 PSU, 1V15REG): <n>V, <n>.<n>V or <n>V<n>, not
 # glued to a part number before it (L4940V5).
 _STATED_VOLTAGE = re.compile(r"(?<![A-Z0-9.,])(\d+)(?:[.,](\d+)V|V(\d+)|V)(?![\d.,])")
+# a voltage the Value marks as the input (VIN 12V, input: 12V, 12V in) is not the output it names
+_INPUT_BEFORE = re.compile(r"(?:^|[^A-Z])V?IN(?:PUT)?\s*[:=]?\s*$")
+_INPUT_AFTER = re.compile(r"\s*(?:IN|INPUT)(?![A-Z])")
 
 
 def _names_another_part(earlier: list[str], later: str) -> bool:
@@ -487,7 +490,10 @@ def _names_another_part(earlier: list[str], later: str) -> bool:
 def _stated_voltages(value: str) -> set[float]:
     """The voltages a label Value writes out (3.3V Reg -> {3.3}, 1V15REG -> {1.15})."""
     out = set()
-    for m in _STATED_VOLTAGE.finditer(value.upper()):
+    value = value.upper()
+    for m in _STATED_VOLTAGE.finditer(value):
+        if _INPUT_BEFORE.search(value[:m.start()]) or _INPUT_AFTER.match(value, m.end()):
+            continue
         frac = m.group(2) or m.group(3)
         out.add(float(f"{m.group(1)}.{frac}") if frac else float(m.group(1)))
     return out
@@ -614,7 +620,7 @@ def _lookup_vref(candidates: list[str], bare_codes: bool = True,
             fixed_v = float(m.group(1))
             if 0.5 <= fixed_v <= 60:
                 return fixed_v, "fixed_suffix"
-        m = re.search(r'[-_](\d{2})(?=[^0-9.]|$)', candidate)
+        m = re.search(r'[-_](\d{2})(?!DEG)(?=[^0-9.]|$)', candidate)
         if m and m.group(1) in _AMBIGUOUS_SUFFIXES:
             family = next((f for f in _FIXED_SUFFIX_FAMILIES if re.match(f + r"(?!\d)", candidate)), None)
             if family and m.group(1) in _FIXED_SUFFIX_FAMILIES[family]:
