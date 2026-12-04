@@ -87,6 +87,22 @@ class SeriesCapacitorIsNotAFilter(unittest.TestCase):
                     "+5V_BST": [_p("C5", "2"), ("U1", "2", "BTST1", "power_in")]})
         self.assertEqual(_pairs(ctx), [])
 
+    def test_bootstrap_pin_named_by_its_capacitor_on_a_rail_named_net_is_not_a_filter(self):
+        # LMR51430: C5 from SW to the CB pin, whose net is named like a rail
+        ctx = _ctx([_l("L1", "2.2u"), _c("C5", "100n"), _ic("U1", "LMR51430")],
+                   {"SW": [_p("L1", "1"), _p("C5", "1"), ("U1", "1", "SW", "power_out")],
+                    "+5V": [_p("L1", "2")],
+                    "+5V_CB": [_p("C5", "2"), ("U1", "2", "CB", "power_in")]})
+        self.assertEqual(_pairs(ctx), [])
+
+    def test_lettered_bootstrap_pin_on_a_rail_named_net_is_not_a_filter(self):
+        # BTST_A on net +5V_BTST, C5 to the same part's SW
+        ctx = _ctx([_l("L1", "2.2u"), _c("C5", "47n"), _ic("U1", "BQ25798")],
+                   {"SW": [_p("L1", "1"), _p("C5", "1"), ("U1", "1", "SW1", "power_out")],
+                    "+5V": [_p("L1", "2")],
+                    "+5V_BTST": [_p("C5", "2"), ("U1", "2", "BTST_A", "power_in")]})
+        self.assertEqual(_pairs(ctx), [])
+
     def test_band_switched_tank_capacitor_is_dropped(self):
         # Known loss: the tank capacitor C1 reaches ground through the switching diode D1,
         # so its far net is not an AC ground by name and the tank L1 + C1 is not listed
@@ -135,6 +151,29 @@ class ShuntCapacitorStays(unittest.TestCase):
                     "AUDIO_F": [_p("L1", "2"), _p("C1", "1")],
                     "GND": [_p("C1", "2"), ("U1", "44", "BOOT0", "input"),
                             ("U1", "47", "VSS", "power_in")]},
+                   rails=("+3V3",))
+        self.assertEqual(_pairs(ctx), [("L1", "C1", "AUDIO_F", 159154.94)])
+
+    def test_boot_mode_pin_on_the_supply_does_not_hide_filters(self):
+        # The MCU's BOOT0 is tied to +3V3; L1 + C1 to +3V3 is a filter on the audio node
+        ctx = _ctx([_l("L1", "10u"), _c("C1", "100n"), _ic("U1", "STM32F103C8T6")],
+                   {"+3V3": [_p("C1", "2"), ("U1", "1", "VDD", "power_in"),
+                             ("U1", "44", "BOOT0", "input")],
+                    "DAC_OUT": [_p("L1", "1"), ("U1", "14", "PA4", "bidirectional")],
+                    "AUDIO_F": [_p("L1", "2"), _p("C1", "1")],
+                    "GND": [("U1", "47", "VSS", "power_in")]},
+                   rails=("+3V3",))
+        self.assertEqual(_pairs(ctx), [("L1", "C1", "AUDIO_F", 159154.94)])
+
+    def test_microcontroller_boot_pin_on_the_supply_does_not_hide_filters(self):
+        # As above, with the MCU also sampling the filtered node on PA0
+        ctx = _ctx([_l("L1", "10u"), _c("C1", "100n"), _ic("U1", "STM32F103C8T6")],
+                   {"+3V3": [_p("C1", "2"), ("U1", "1", "VDD", "power_in"),
+                             ("U1", "44", "BOOT0", "input")],
+                    "DAC_OUT": [_p("L1", "1"), ("U1", "14", "PA4", "bidirectional")],
+                    "AUDIO_F": [_p("L1", "2"), _p("C1", "1"), ("U1", "10", "PA0", "bidirectional")],
+                    "LED": [("U1", "20", "PB0", "bidirectional")],
+                    "GND": [("U1", "47", "VSS", "power_in")]},
                    rails=("+3V3",))
         self.assertEqual(_pairs(ctx), [("L1", "C1", "AUDIO_F", 159154.94)])
 

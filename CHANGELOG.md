@@ -212,6 +212,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A label Value that states its own voltage (for example `3.3V Reg`) no longer takes a different voltage from the regulator symbol it borrows, and a bare `79L05` or `7833` Value is read as that part, not as the symbol's.
 - A current rating in a regulator name (`LM2596_5A`) is no longer read as its output voltage, and a voltage written with an underscore (`AMS1117-3_3`) is read like `AMS1117-3.3`; an `SPX1117` fixed-voltage name outside the order codes gives no voltage, and a decimal suffix on a positive-only family (`LM2596S-5.0`) gives its sign.
 - An IC supply pin whose net is driven by a power output pin or an IC output, or carries a PWR_FLAG beside a part, a pin or a sheet label that can bring the supply in, no longer reports 'no DC path to a power rail' because the net's name is not a rail name. A PWR_FLAG on a net that holds only capacitors and IC pins keeps the error. A supply fed through an on/off switch from a battery or a rail is no longer reported as AC-coupled.
+- Gate-driver and converter bootstrap pins named HB, CB, BS, BOOST or VB no longer get 'no DC path to a power rail' when a capacitor joins them to the part's own switch pin; converters with such a pin (or BTST, VBST, CBOOT) now report a bootstrap. A microcontroller's boot pin tied to a supply no longer hides an LC filter that returns to that supply.
 
 ### Documentation
 

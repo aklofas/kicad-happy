@@ -1,5 +1,7 @@
 """RS-001 on a rail whose only power_in pins are bootstrap pins is name-based, not deterministic.
-BTST, VBST and CBOOT pins are bootstrap pins: fed by their capacitor, so no PP-001 or RS-001."""
+BTST, VBST and CBOOT pins are bootstrap pins: fed by their capacitor, so no PP-001 or RS-001.
+HB, CB, BS, BOOST and VB pins are bootstrap pins only with a capacitor to their own part's
+switch node."""
 import sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,23 +59,36 @@ class BootstrapOnlyRail(unittest.TestCase):
         self.assertEqual(f["confidence"], "deterministic")
 
 
-def _bootstrap_pin(pin_name, net="BOOT_NODE"):
-    """PP-001 and RS-001 records on *net*: U1's power_in *pin_name* there, fed by C1 from the
-    switch node, which L1 joins to +5V."""
-    comps = [{"reference": "U1", "type": "ic", "value": "BQ25798"},
+def _bootstrap_pin(pin_name, value="BQ25798", far="switch", switch_pin="SW1", series=None):
+    """PP-001 and RS-001 records on BOOT_NODE, where U1 (*value*) has its power_in *pin_name*
+    and C1 47 nF leaves for *far*: "switch" = SW, U1's *switch_pin*, which L1 joins to +5V;
+    "other" = U2's output Y; "ground" = GND. *series* puts a resistor of that value between
+    the pin and C1."""
+    comps = [{"reference": "U1", "type": "ic", "value": value},
+             {"reference": "U2", "type": "ic", "value": "74HC04"},
              {"reference": "C1", "type": "capacitor", "value": "47n"},
              {"reference": "L1", "type": "inductor", "value": "2.2u"}]
-    pins = {net: [("U1", "4", pin_name, "power_in"), ("C1", "1", "", "passive")],
-            "SW": [("U1", "5", "SW1", "power_out"), ("C1", "2", "", "passive"),
-                   ("L1", "1", "", "passive")],
-            "+5V": [("L1", "2", "", "passive"), ("U1", "1", "VBUS", "power_in")]}
+    pins = {"BOOT_NODE": [("U1", "4", pin_name, "power_in")],
+            "SW": [("U1", "5", switch_pin, "power_out"), ("L1", "1", "", "passive")],
+            "+5V": [("L1", "2", "", "passive"), ("U1", "1", "VBUS", "power_in"),
+                    ("U2", "14", "VCC", "power_in")],
+            "Y": [("U2", "2", "Y", "output")],
+            "GND": [("U1", "6", "GND", "power_in"), ("U2", "7", "GND", "power_in")]}
+    cap_net = "BOOT_NODE"
+    if series:
+        comps.append({"reference": "R1", "type": "resistor", "value": series})
+        pins["BOOT_NODE"].append(("R1", "1", "", "passive"))
+        pins["BOOT_RC"] = [("R1", "2", "", "passive")]
+        cap_net = "BOOT_RC"
+    pins[cap_net].append(("C1", "1", "", "passive"))
+    pins[{"switch": "SW", "other": "Y", "ground": "GND"}[far]].append(("C1", "2", "", "passive"))
     full = {n: {"name": n, "pins": [dict(component=r, pin_number=pn, pin_name=nm, pin_type=t)
                                     for r, pn, nm, t in pp],
                 "point_count": 0, "no_connect": False, "has_pwr_flag": n == "+5V", "labels": []}
             for n, pp in pins.items()}
     ctx = build_analysis_context(comps, full, {}, known_power_rails={"+5V"})
     found = [f for f in audit_power_pin_dc_paths(ctx) + audit_rail_sources(ctx)
-             if f["rule_id"] in ("PP-001", "RS-001") and net in (f.get("nets") or [])]
+             if f["rule_id"] in ("PP-001", "RS-001") and "BOOT_NODE" in (f.get("nets") or [])]
     return sorted(f["rule_id"] for f in found)
 
 
@@ -83,9 +98,32 @@ class BootstrapPinNames(unittest.TestCase):
             self.assertEqual(_bootstrap_pin(name), [], name)
 
     def test_other_names_with_those_letters_keep_their_records(self):
-        # A 6522's CB1 and a bridge output WF_HB8 are not bootstrap pins
-        for name in ("CB1", "WF_HB8", "VDD"):
-            self.assertEqual(_bootstrap_pin(name), ["PP-001", "RS-001"], name)
+        # A 6522's CB1 and a 6809's BS are bus lines, a TMC5160's HB1 a gate-drive output and
+        # WF_HB8 a bridge output: with no capacitor to another pin of their own part they are
+        # not bootstrap pins. A capacitor to the part's own switch pin does not make VDD one.
+        for value, name, far in (("W65C22", "CB1", "ground"), ("MC6809", "BS", "ground"),
+                                 ("TMC5160", "HB1", "ground"), ("DRV8908", "WF_HB8", "ground"),
+                                 ("BQ25798", "VDD", "switch")):
+            self.assertEqual(_bootstrap_pin(name, value, far), ["PP-001", "RS-001"], name)
+
+
+class BootstrapPinByItsCapacitor(unittest.TestCase):
+    def test_bootstrap_pins_with_a_capacitor_to_their_own_switch_node_need_no_rail(self):
+        # Each datasheet's bootstrap capacitor: HB-HS, CB-SW, CB1-BMB1, VB-VS, BOOST-SW
+        for value, name, switch_pin in (("UCC27211", "HB", "HS"), ("LMR51430", "CB", "SW"),
+                                        ("TMC5160", "CB1", "BMB1"), ("IR2110", "VB", "VS"),
+                                        ("MCP16331", "BOOST", "SW")):
+            self.assertEqual(_bootstrap_pin(name, value, switch_pin=switch_pin), [], name)
+
+    def test_bootstrap_capacitor_behind_a_small_series_resistor_counts(self):
+        # TX4138: BS - 5.1 ohm - C1 - SW
+        self.assertEqual(_bootstrap_pin("BS", "TX4138", switch_pin="SW", series="5.1"), [])
+
+    def test_capacitor_behind_a_larger_resistor_is_not_a_bootstrap(self):
+        self.assertEqual(_bootstrap_pin("BS", "TX4138", switch_pin="SW", series="1k"), ["RS-001"])
+
+    def test_capacitor_to_another_parts_pin_is_not_a_bootstrap(self):
+        self.assertEqual(_bootstrap_pin("BS", "TX4138", far="other"), ["PP-001", "RS-001"])
 
 
 if __name__ == "__main__":

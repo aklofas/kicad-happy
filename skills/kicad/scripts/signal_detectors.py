@@ -59,6 +59,10 @@ _BOOTSTRAP_PIN_TOKENS = frozenset({"BST", "BOOT", "BOOTSTRAP", "CBST"})
 # D-CAP converters, CBOOT on LM5xxx / LM6xxxx). Regulator detection keeps the shorter set:
 # with these names BQ chargers would be read as regulators.
 _BOOTSTRAP_CAP_PIN_TOKENS = _BOOTSTRAP_PIN_TOKENS | {"BTST", "VBST", "CBOOT"}
+# Bootstrap pin names that also name other pins (a 6522's CB1, a 6809's BS, a display's BS0, a
+# bridge driver's HB1 gate output): such a pin is a bootstrap only when a capacitor joins it to
+# another pin of its own part, the switch node (HB-HS, CB-SW, VB-VS, BOOST-SW).
+_BOOTSTRAP_CAP_ONLY_TOKENS = frozenset({"HB", "CB", "BS", "BOOST", "VB"})
 # Net names of a return that is not the board ground (POE_RTN, AD_RETURN)
 _RETURN_NET_TOKENS = frozenset({"RTN", "RET", "RETURN"})
 
@@ -975,17 +979,10 @@ def detect_lc_filters(ctx: AnalysisContext) -> list[dict]:
             cap_other_net = (c_nets - {shared_net_lc}).pop()
             if not _is_ac_ground(ctx, cap_other_net):
                 continue
-            # Skip bootstrap capacitors on a net named like a rail (VBST, BOOT_5V): cap between
-            # the BST/BOOT pin and the SW/LX node. A boot-mode pin strapped to ground is not one.
-            is_bootstrap = False
-            if not ctx.is_ground(cap_other_net) and cap_other_net in ctx.nets:
-                for p in ctx.nets[cap_other_net]["pins"]:
-                    pn = p.get("pin_name", "").upper().rstrip("0123456789").rstrip("_")
-                    pn_parts = {pp.strip() for pp in pn.split("/")}
-                    if pn_parts & _BOOTSTRAP_CAP_PIN_TOKENS:
-                        is_bootstrap = True
-                        break
-            if is_bootstrap:
+            # Skip a bootstrap capacitor whose bootstrap net is named like a rail (VBST): it joins
+            # a part's bootstrap pin to that part's own switch node, the inductor's node. A
+            # boot-mode pin strapped to ground or to a rail (an MCU's BOOT0) is not one.
+            if _is_bootstrap_node(ctx, cap_other_net, shared_net_lc):
                 continue
 
             l_val = group_value(ctx, ind["reference"])
@@ -1854,6 +1851,7 @@ class _RegulatorCandidate:
     has_reg_keyword: bool
     fb_candidates: tuple = ()  # every FB/ADJ pin as (name, net), in natural name order
     pass_controller: bool = False  # drives an external pass transistor from its BASE pin
+    bootstrap_pin: bool = False  # boot_pin, or any pin _is_bootstrap_pin reads as a bootstrap
 
 
 # A dash between a negative-supply word and a voltage is a sign there (V-5V, VEE-12V, V-3V3, VEE-12),
@@ -2187,6 +2185,8 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
         vout_pin=vout_pin, boot_pin=boot_pin, lib_part_name=lib_part_name,
         desc_lower=desc_lower, lib_val_lower=lib_val_lower, has_reg_keyword=has_reg_keyword,
         fb_candidates=tuple(fb_candidates), pass_controller=pass_controller,
+        bootstrap_pin=bool(boot_pin) or (not is_mcu and any(
+            _is_bootstrap_pin(ctx, ref, net, pname) for pname, (net, _) in ic_pins.items() if net)),
     )
 
 
@@ -2310,7 +2310,7 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
             reg_info["topology"] = "switching"
             reg_info["inductor"] = inductor_ref
             reg_info["sw_net"] = sw_net
-            if boot_pin:
+            if cand.bootstrap_pin:
                 reg_info["has_bootstrap"] = True
             # Trace through inductor to find output rail
             if inductor_ref and not vout_pin:
@@ -5344,7 +5344,8 @@ def audit_rail_sources(ctx: AnalysisContext,
         if is_power_net_name(net_name, None) and net_name not in ctx.pin_guarded_signals:
             return True
         return any(p.get("pin_type") == "power_in"
-                   and not _is_bootstrap_pin_name(p.get("pin_name") or "")
+                   and not _is_bootstrap_pin(ctx, p.get("component") or "", net_name,
+                                             p.get("pin_name") or "")
                    for p in net_info.get("pins", []))
 
     for net_name, net_info in nets.items():
@@ -5638,6 +5639,60 @@ def _is_bootstrap_pin_name(pin_name: str) -> bool:
     return any(t.rstrip("0123456789") in _BOOTSTRAP_CAP_PIN_TOKENS for t in tokens)
 
 
+def _bootstrap_capacitor(ctx: AnalysisContext, ref: str, net: str) -> bool:
+    """A capacitor from *net*, directly or behind one resistor of at most 100 ohm, to a net that
+    is not ground and carries another pin of *ref*: a bootstrap capacitor to the switch node."""
+    def _own_pin_on(n):
+        return any(p.get("component") == ref for p in ctx.nets.get(n, {}).get("pins", []))
+
+    def _cap_to_own_pin(n, depth):
+        for p in ctx.nets.get(n, {}).get("pins", []):
+            other_ref = p.get("component") or ""
+            kind = (ctx.comp_lookup.get(other_ref) or {}).get("type")
+            if kind not in ("capacitor", "resistor") or other_ref == ref:
+                continue
+            n1, n2 = ctx.get_two_pin_nets(other_ref)
+            far = n2 if n1 == n else n1
+            if not far or far in (n, net) or ctx.is_ground(far):
+                continue
+            if kind == "capacitor" and _own_pin_on(far):
+                return True
+            if kind == "resistor" and depth == 0:
+                ohms = ctx.parsed_values.get(other_ref)
+                if ohms is not None and ohms <= 100 and _cap_to_own_pin(far, 1):
+                    return True
+        return False
+
+    return _cap_to_own_pin(net, 0)
+
+
+def _is_bootstrap_pin(ctx: AnalysisContext, ref: str, net: str, pin_name: str) -> bool:
+    """A gate-drive bootstrap pin: named only as one (BST, BTST, VBST, CBOOT, BOOT1), or named
+    HB / CB / BS / BOOST / VB with a capacitor to the part's own switch-node pin."""
+    if _is_bootstrap_pin_name(pin_name):
+        return True
+    tokens = {t.rstrip("0123456789") for t in re.split(r"[^0-9A-Z]+", (pin_name or "").upper()) if t}
+    return bool(tokens & _BOOTSTRAP_CAP_ONLY_TOKENS) and _bootstrap_capacitor(ctx, ref, net)
+
+
+def _is_bootstrap_node(ctx: AnalysisContext, net: str, switch_net: str) -> bool:
+    """*net* carries a bootstrap pin of an IC that also has a pin on *switch_net* (the inductor's
+    node) and is not a microcontroller."""
+    if ctx.is_ground(net) or net not in ctx.nets:
+        return False
+    switch_refs = {p.get("component") for p in ctx.nets.get(switch_net, {}).get("pins", [])}
+    for p in ctx.nets[net]["pins"]:
+        ref = p.get("component")
+        if (ref in switch_refs and (ctx.comp_lookup.get(ref) or {}).get("type") == "ic"
+                and _is_bootstrap_pin(ctx, ref, net, p.get("pin_name") or "")
+                and not gpio_port_pins(q.get("pin_name") or ""
+                                       for n in {n for n, _ in ctx.ref_pins.get(ref, {}).values() if n}
+                                       for q in ctx.nets.get(n, {}).get("pins", [])
+                                       if q.get("component") == ref)):
+            return True
+    return False
+
+
 def _output_drives_net(ctx: AnalysisContext, pin: dict) -> bool:
     """An IC or diode output pin that drives its net: not named as a supply input (VCC typed
     output) and not a control or status strap (EN, ~{RESET}, CLKOUT)."""
@@ -5835,7 +5890,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             if any(ctx.is_ground(n) for n in conductor_of(ties, net_name)):
                 continue
 
-            if _is_bootstrap_pin_name(pin_name):
+            if _is_bootstrap_pin(ctx, ref, net_name, pin_name):
                 continue
 
             # If a connector is on this net, external DC supply is plausible.
