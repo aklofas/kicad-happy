@@ -111,10 +111,13 @@ def _symbol_name(lib_low: str) -> tuple[str, str]:
 _POT_DESCRIPTION = re.compile(r"trimmer|trim\s*pot|trimpot|potentiometer|(?<![a-z])poti?(?![a-z])")
 
 
-def _pot_evidence(sym: str, fp_low: str, desc_low: str) -> bool:
+def _pot_evidence(lib_low: str, fp_low: str, desc_low: str) -> bool:
     """A trimmable resistor or potentiometer: a trim symbol (Device:R_Trim), a Potentiometer_*
-    footprint library, or a description that says trimmer or potentiometer."""
-    return ("trim" in sym or fp_low.startswith("potentiometer")
+    footprint library, or a description that says trimmer or potentiometer. A trimmer capacitor
+    or trimmable inductor symbol (C_Trim, L_Trim) is not one."""
+    if _symbol_designator(lib_low) in ("C", "L"):
+        return False
+    return ("trim" in _symbol_name(lib_low)[1] or fp_low.startswith("potentiometer")
             or bool(_POT_DESCRIPTION.search(desc_low)))
 
 
@@ -155,7 +158,7 @@ def _v_letter_part(prefix: str, lib_low: str, val_low: str, fp_low: str, desc_lo
     nick, sym = _symbol_name(lib_low)
     if _VARISTOR_WORD.search(" ".join((lib_low, val_low, fp_low, desc_low))) or sym == "vr":
         return None
-    if _pot_evidence(sym, fp_low, desc_low):
+    if _pot_evidence(lib_low, fp_low, desc_low):
         return "R"
     if _SPICE_SOURCE_SYMBOL.match(sym):
         return "other"
@@ -314,7 +317,7 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             if ("r_pot" in lib_low or "pot" in lib_low or "potentiometer" in lib_low
                     or "potentiometer" in val_low
                     or (not _VARISTOR_WORD.search(" ".join((lib_low, val_low, fp_low, _desc_low)))
-                        and _pot_evidence(_symbol_name(lib_low)[1], fp_low, _desc_low))):
+                        and _pot_evidence(lib_low, fp_low, _desc_low))):
                 return "resistor"
             not_varistor = _v_prefix_jumper_or_connector(val_low, lib_low, fp_low)
             if not_varistor:

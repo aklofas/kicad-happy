@@ -7,7 +7,7 @@ ferrite bead. A capacitor symbol outranks an RS / CR / RT / RN prefix, and a val
 farad unit outranks an R first letter, but a bare R keeps its letter: EMC passes a footprint
 library to the same classifier. A trimmer or potentiometer (R_Trim, a Potentiometer_*
 footprint, a trimmer description) on an RV / V / VR reference is a resistor unless a varistor
-word says otherwise. An oscillator word in a resistor, capacitor or connector's symbol (an
+word says otherwise; a trimmer capacitor or inductor symbol (C_Trim, L_Trim) is not a pot. An oscillator word in a resistor, capacitor or connector's symbol (an
 Altium sheet name glued to the symbol) does not make it an oscillator; a crystal word still
 makes a crystal on any reference."""
 import sys, unittest
@@ -94,6 +94,18 @@ class TrimmerOnVaristorReference(unittest.TestCase):
                                             description="Varistor"), "varistor")
         self.assertEqual(classify_component("RV4", "x:TRIM", "S10K275",
                                             footprint="Potentiometer_THT:x"), "varistor")
+
+    def test_trimmer_capacitor_symbol_on_v_or_vr_stays_a_capacitor(self):
+        for ref, lib, val in (("VR1", "Device:C_Trim", "10pF"), ("V1", "Device:C_Trim", "10pF"),
+                              ("VR1", "Device:C_Trim_Small", "2-10p"),
+                              ("VR2", "Device:C_Trim_Differential", "5-30p")):
+            self.assertEqual(classify_component(ref, lib, val), "capacitor", (ref, lib))
+        self.assertNotEqual(classify_component("RV1", "Device:C_Trim", "10pF"), "resistor")
+
+    def test_trimmable_inductor_symbol_on_v_or_vr_stays_an_inductor(self):
+        for ref in ("VR1", "V1"):
+            self.assertEqual(classify_component(ref, "Device:L_Trim", "1uH"), "inductor", ref)
+        self.assertNotEqual(classify_component("RV1", "Device:L_Trim", "1uH"), "resistor")
 
     def test_vr_without_pot_evidence_is_unchanged(self):
         self.assertEqual(classify_component("VR2", "T93YA104KT20:T93YA104KT20", "T93YA104KT20"),
