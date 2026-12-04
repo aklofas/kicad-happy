@@ -59,8 +59,39 @@ class ValueNotation(unittest.TestCase):
         self.assertIsNone(parse_value("0402,100nF,50V,X7R", component_type="capacitor"))
         self.assertFalse(ambiguous_separator("0402,100nF,50V,X7R"))
 
-    def test_exponent_e_stays_an_exponent(self):
-        self.check([("4E7", "resistor", 4e7)])
+    def test_trailing_e_on_a_resistor_is_ohms(self):
+        self.check([("100E", "resistor", 100.0), ("4.7E", "resistor", 4.7),
+                    ("33E 1%", "resistor", 33.0), ("220e", "resistor", 220.0),
+                    ("39.2E_1%", "resistor", 39.2)])
+        self.assertEqual(parse_value("0E", component_type="resistor"), 0.0)
+
+    def test_e_between_digits_on_a_resistor_is_the_decimal_mark(self):
+        self.check([("4E7", "resistor", 4.7), ("0E05", "resistor", 0.05), ("0E12 1W", "resistor", 0.12),
+                    ("4E7", None, 4e7)])
+
+    def test_lowercase_exponent_keeps_its_reading(self):
+        self.check([("4e7", "resistor", 4e7), ("1e-3", "resistor", 0.001), ("1e6", "resistor", 1e6),
+                    ("10e3", "resistor", 1e4), ("1E-12", "resistor", 1e-12), ("1E3", None, 1000.0)])
+        self.assertIsNone(parse_value("4E7", component_type="capacitor"))
+
+    def test_e_stays_unread_off_a_resistor(self):
+        for text, ctype in (("49E", None), ("49E", "ic"), ("106E_16V", "capacitor"), ("120E", "ferrite_bead")):
+            self.assertIsNone(parse_value(text, component_type=ctype), msg=(text, ctype))
+
+    def test_plain_number_fields_on_a_resistor_are_ohms(self):
+        self.check([("R_100", "resistor", 100.0), ("R_68", "resistor", 68.0), ("R_4.7", "resistor", 4.7),
+                    ("49.9_1%", "resistor", 49.9), ("100_0402", "resistor", 100.0),
+                    ("330_0402", "resistor", 330.0), ("10_1W", "resistor", 10.0),
+                    ("100_ohm_resistor", "resistor", 100.0)])
+        self.assertEqual(parse_value("R_0_0402", component_type="resistor"), 0.0)
+
+    def test_plain_number_fields_that_are_names_stay_unread(self):
+        for text, ctype in (("R_0603", "resistor"), ("R_1206", "resistor"), ("R_1", "resistor"),
+                            ("R_4", "resistor"), ("9_R_01X10", "resistor"), ("0_LINK", "resistor"),
+                            ("R_Small", "resistor"), ("4_100K", "resistor_network"),
+                            ("32768_1206_12.5pF", "crystal"), ("1_3", None),
+                            ("104_Ceramic", "capacitor"), ("C_100", "capacitor")):
+            self.assertIsNone(parse_value(text, component_type=ctype), msg=(text, ctype))
 
     def test_unchanged_notations(self):
         self.check([("10k 1%", "resistor", 1e4), ("4K7", "resistor", 4700.0), ("0R1", "resistor", 0.1),
@@ -184,7 +215,7 @@ class ValueNotation(unittest.TestCase):
                     ("100mR", "resistor", 0.1), ("1MR", "resistor", 1e6), ("12kR", None, 12000.0)])
 
     def test_symbol_name_forms_that_stay_unread(self):
-        for text, ctype in (("R_0603", "resistor"), ("R_100", "resistor"), ("R_Small", "resistor"),
+        for text, ctype in (("R_0603", "resistor"), ("R_Small", "resistor"),
                             ("R2R", "resistor"), ("C0G", "capacitor"), ("R_10k_0402", "capacitor"),
                             ("C_100n", "resistor"), ("9_R_01X10", "resistor"), ("9_R_01X10", None)):
             self.assertIsNone(parse_value(text, component_type=ctype), msg=(text, ctype))
@@ -197,7 +228,7 @@ class ValueNotation(unittest.TestCase):
             self.assertIsNone(parse_value(text, component_type=ctype), msg=(text, ctype))
 
     def test_underscore_is_not_a_digit_separator(self):
-        for text, ctype in (("330_0402", "resistor"), ("4_100K", "resistor_network"),
+        for text, ctype in (("4_100K", "resistor_network"),
                             ("32768_1206_12.5pF", "crystal"), ("1_3", "test_point"), ("1_3", None)):
             self.assertIsNone(parse_value(text, component_type=ctype), msg=(text, ctype))
 

@@ -68,6 +68,10 @@ class SeriesResistorSupply(unittest.TestCase):
         for value in ("10", "100", "1k"):
             self.assertEqual(self._fed_through({"value": value}), [], value)
 
+    def test_a_filter_resistor_written_with_e_feeds_the_pin(self):
+        for value in ("0E", "100E", "4E7"):
+            self.assertEqual(self._fed_through({"value": value}), [], value)
+
     def test_a_large_resistor_from_a_rail_does_not(self):
         self.assertEqual(len(self._fed_through({"value": "10k"})), 1)
 

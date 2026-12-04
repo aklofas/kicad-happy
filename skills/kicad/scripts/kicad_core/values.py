@@ -61,13 +61,27 @@ _GLUED_RATING = re.compile(r"([0-9.]*[0-9])([pnuNUP])([0-9]{2,})")
 # A value written the way KiCad's library symbols are named: the type letter, then the value,
 # then package or rating fields ("R_5k1_0402", "R-5k1-0402", "R5k1", "C_100n_0402"), or a value
 # with package fields and no letter ("10k_0603"). The value field needs a prefix or unit letter,
-# so a package code ("R_0603") or a plain number ("R_100") is not read as a value.
+# so a package code ("R_0603") is not read as a value. A resistor's plain number ("R_100",
+# "49.9_1%", "100_0402") is ohms when a package, tolerance or power field follows.
 _TYPE_LETTER = {"resistor": "R", "capacitor": "C", "inductor": "L"}
 _FIELD_VALUE = {
-    "resistor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[kKMmR][0-9]*R?|Ω|[Oo]hms?)(?:Ω|[Oo]hms?)?"),
+    "resistor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[kKMmR][0-9]*R?|Ω|[Oo]hms?|E)(?:Ω|[Oo]hms?)?"),
     "capacitor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[pnuNUP][0-9]*F?|F)"),
     "inductor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[pnumNU][0-9]*H?|H)"),
 }
+# A plain number in a resistor's symbol-style value is ohms when the field after it is a
+# package size, a tolerance, a power rating or an ohm word. Alone after the letter it needs two
+# digits or a decimal mark: "R_1" .. "R_4" name resistors on a sheet.
+_PLAIN_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_PACKAGE_SIZE = re.compile(
+    r"01005|0201|0402|0603|0805|1008|1206|1210|1806|1812|1825|2010|2220|2512|2816|0612|1218")
+_RATING_FIELD = re.compile(
+    _PACKAGE_SIZE.pattern + r"|[0-9]+(?:\.[0-9]+)?%|[0-9]+(?:[./][0-9]+)?W|[Oo]hms?|Ω")
+# Ohms written with E, as on Indian schematics ("100E", "4.7E", "0E"): a trailing E on a
+# resistor, or an uppercase E between digits read as the decimal mark ("4E7" = 4.7, "0E05" =
+# 0.05). Lowercase and signed exponents ("1e6", "10e3", "1E-12") stay exponents.
+_E_OHM = re.compile(r"([0-9]+(?:\.[0-9]+)?)[Ee]")
+_E_DECIMAL = re.compile(r"([0-9]+)E([0-9]{1,2})")
 # A capacitance or inductance on a resistor symbol ("0.1uF", "470 nH") is not a resistance. A
 # bare F after a number or an M is a tolerance letter ("1MF", "0F").
 _CAP_OR_IND_UNIT = re.compile(r"[+-]?[0-9.]+(?:[pnu][Ff]|[pnum][Hh])")
@@ -147,6 +161,9 @@ def parse_value(value_str: str, component_type: str | None = None) -> float | No
     A typed resistor, capacitor or inductor written like a library symbol name
     reads its value field ("R_5k1_0402", "C_100n_0402", "10k_0603"); an SI prefix
     followed by R is ohms ("10kR", "100mR") on any part but a capacitor or inductor.
+    On a resistor a trailing E is ohms ("100E"), an uppercase E between digits is the decimal
+    mark ("4E7" = 4.7), and a plain number followed by a package, tolerance or power field
+    ("R_100", "49.9_1%", "100_0402") is ohms.
     """
     try:
         return _parse_value(value_str, component_type)
@@ -177,7 +194,15 @@ def _symbol_field_value(value: str, component_type: str | None) -> str:
             glued, body = True, value[1:]
     elif "_" not in value:
         return value
-    field = body.split(sep)[0]
+    fields = body.split(sep)
+    field = fields[0]
+    if component_type == "resistor" and not glued and _PLAIN_NUMBER.fullmatch(field):
+        if len(fields) > 1:
+            return field if _RATING_FIELD.fullmatch(fields[1]) else value
+        if value[0] == letter and not _PACKAGE_SIZE.fullmatch(field) and (
+                "." in field or len(field) >= 2):
+            return field
+        return value
     if not _FIELD_VALUE[component_type].fullmatch(field):
         return value
     # Without a separator the letter may be the decimal mark of a European value ("R330" is
@@ -229,6 +254,11 @@ def _parse_value(value_str: str, component_type: str | None) -> float | None:
     # SPICE "Meg" is mega.
     s = re.sub(r"(?<=[0-9.,])[mM][eE][gG]", "M", s)
     if component_type == "resistor":
+        e_decimal = _E_DECIMAL.fullmatch(s)
+        if e_decimal:
+            s = e_decimal.group(1) + "R" + e_decimal.group(2)
+        elif _E_OHM.fullmatch(s):
+            s = s[:-1]
         if _CAP_OR_IND_UNIT.fullmatch(s):
             return None
     elif component_type == "inductor" and (
