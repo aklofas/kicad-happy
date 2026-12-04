@@ -486,6 +486,40 @@ class OrderCodes(unittest.TestCase):
             self.assertEqual(lookup_regulator_vref(value, "", mpn), expected, (value, mpn))
 
 
+class Names(unittest.TestCase):
+    def test_label_voltage_vetoes_another_voltage_from_the_symbol(self):
+        for value, lib_id in [("3.3V Reg", "Regulator_Linear:L7805"), ("3V3 PSU", "Regulator_Linear:L7805"),
+                              ("LF33CV 3.3v linear reg", "Regulator_Linear:L78L09_SOT89"),
+                              ("DC/DC 5V out", "Converter_DCDC:OKI-78SR-3.3_1.5-W36-C"),
+                              ("1V15REG", "Regulator_Linear:MIC5504-1.8YM5"),
+                              ("7833", "Regulator_Linear:L7805"), ("79L05", "Regulator_Linear:LM7812_TO220")]:
+            volts = lookup_regulator_vref("", lib_id)[0]
+            self.assertNotEqual(lookup_regulator_vref(value, lib_id), (volts, "fixed_suffix"), value)
+
+    def test_label_that_agrees_or_states_no_voltage_keeps_the_symbol(self):
+        for value, lib_id, volts in [("3V3REG", "Regulator_Linear:AMS1117-3.3", 3.3),
+                                     ("Transfo 5V -> 3.3V", "Regulator_Linear:LM3940IMP-3.3", 3.3),
+                                     ("MC7809CTG 9v linear reg", "Regulator_Linear:L78L09_SOT89", 9.0),
+                                     ("LDO", "Regulator_Linear:AMS1117-3.3", 3.3),
+                                     ("L4940V5 / K7805-2000R3L", "Regulator_Linear:L7805", 5.0),
+                                     ("5V Regulator", "Regulator_Linear:uA7805", 5.0),
+                                     ("U2", "Regulator_Switching:R-78E5.0-0.5", 5.0),
+                                     ("REG1", "Regulator_Linear:AMS1117-3.3", 3.3),
+                                     ("IC1", "Regulator_Linear:AMS1117-3.3", 3.3),
+                                     ("VR1", "Regulator_Linear:LM7805_TO220", 5.0)]:
+            self.assertEqual(lookup_regulator_vref(value, lib_id), (volts, "fixed_suffix"), value)
+
+    def test_label_voltage_is_never_a_vout(self):
+        for value in ["3.3V Reg", "3V3 PSU", "1V15REG", "5V Regulator"]:
+            self.assertEqual(lookup_regulator_vref(value, ""), (None, ""), value)
+
+    def test_borrowed_symbol_still_says_nothing(self):
+        for value, lib_id in [("LF33CV", "Regulator_Linear:LM7805_TO220"), ("CJ78M09", "Regulator_Linear:LM78M05_TO252"),
+                              ("LM323-K", "Regulator_Linear:LM7812_TO220"), ("TPS7A0309", "Regulator_Linear:MIC5365-1.8YC5"),
+                              ("TL431", "Regulator_Linear:LM7805_TO220"), ("PS508", "X:PS508-Analog_Switch")]:
+            self.assertNotEqual(lookup_regulator_vref(value, lib_id)[1], "fixed_suffix", value)
+
+
 class TableCode(unittest.TestCase):
     def test_data_sheet_codes_give_their_sign(self):
         for part in ["L78L33_SO8", "LM7805", "MC7912CTG", "LM2596S-12", "NCP1117ST33T3G", "R-78E5.0-0.5"]:

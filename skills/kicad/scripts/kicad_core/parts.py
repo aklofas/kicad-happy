@@ -259,6 +259,12 @@ def _regulator_candidates(value: str, lib_id: str, mpn: str) -> tuple[list[str],
     if ":" in lib_id:
         candidates.append(lib_id.split(":")[-1].upper())
     result = _lookup_vref(candidates)
+    # A label Value that writes out its own voltage (3.3V Reg on an L7805 symbol) makes a different
+    # fixed voltage read from the symbol no evidence.
+    if (result[1] == "fixed_suffix" and len(candidates) > 1 and _lookup_vref(candidates[:1])[1] != "fixed_suffix"
+            and (stated := _stated_voltages(candidates[0]))
+            and not any(abs(v - result[0]) < 0.05 for v in stated)):
+        result = None, ""
     if mpn:
         mpn_candidates = [mpn.upper()]
         mpn_result = _lookup_vref(mpn_candidates)
@@ -459,13 +465,32 @@ def is_r78_module(value: str, lib_id: str) -> bool:
         part_number_core(v) and not is_label_like_value(v))
 
 
+# A Value that is only a 78xx / 79xx code names a part (79L05 on an LM7812 symbol is not the LM7812).
+_BARE_7X_CODE = re.compile(r"7[89][LMS]?\d{2}(?![\d.])")
+# A <letters><digits> Value shaped like a reference designator (IC1, REG2, VR1) names no part.
+_DESIGNATOR_VALUE = re.compile(r"(?:IC|REG|VR|PS|Q|D)\d{1,2}")
+# A voltage a label Value states (3.3V Reg, 3V3 PSU, 1V15REG): <n>V, <n>.<n>V or <n>V<n>, not
+# glued to a part number before it (L4940V5).
+_STATED_VOLTAGE = re.compile(r"(?<![A-Z0-9.,])(\d+)(?:[.,](\d+)V|V(\d+)|V)(?![\d.,])")
+
+
 def _names_another_part(earlier: list[str], later: str) -> bool:
     """True when one of the *earlier* candidates (the value) names a part that *later* (the lib_id
     part name) is not: the symbol is then borrowed for another part and says nothing about it (LF33CV
     on an LM7805 symbol, TPS54202 on a TPS563200 symbol). A value the symbol name starts with names
     the same part (LM2586S on LM2586S-5.0)."""
-    return any(part_number_core(c) and not is_label_like_value(c) and not later.startswith(c)
+    return any(((part_number_core(c) and not is_label_like_value(c) and not _DESIGNATOR_VALUE.fullmatch(c))
+                or _BARE_7X_CODE.match(c)) and not later.startswith(c)
                for c in earlier)
+
+
+def _stated_voltages(value: str) -> set[float]:
+    """The voltages a label Value writes out (3.3V Reg -> {3.3}, 1V15REG -> {1.15})."""
+    out = set()
+    for m in _STATED_VOLTAGE.finditer(value.upper()):
+        frac = m.group(2) or m.group(3)
+        out.add(float(f"{m.group(1)}.{frac}") if frac else float(m.group(1)))
+    return out
 
 
 def _fixed_part_vout(candidates: list[str]) -> float | None:
