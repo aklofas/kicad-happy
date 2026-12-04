@@ -61,7 +61,13 @@ _BOOTSTRAP_PIN_TOKENS = frozenset({"BST", "BOOT", "BOOTSTRAP", "CBST"})
 _BOOTSTRAP_CAP_PIN_TOKENS = _BOOTSTRAP_PIN_TOKENS | {"BTST", "VBST", "CBOOT"}
 # Bootstrap pin names that also name other pins (a 6522's CB1, a 6809's BS, a display's BS0, a
 # bridge driver's HB1 gate output): such a pin is a bootstrap only when a capacitor joins it to
-# another pin of its own part, the switch node (HB-HS, CB-SW, VB-VS, BOOST-SW).
+# another pin of its own part, the switch node (HB-HS, CB-SW, VB-VS, BOOST-SW). Each name as a
+# datasheet's pin-function table gives it:
+#   HB     UCC27211 (TI SLUSAT7H, Table 4-1 Pin Functions, p4): bootstrap capacitor HB to HS
+#   CB     LMR51430 (TI SLUSEF4A, Table 6-1 Pin Functions, p3): 100 nF from CB to SW
+#   BS     AP3503 (Diodes DS41526 Rev. 2-2, Pin Descriptions, p2): capacitor from BS to SW
+#   BOOST  MCP16331 (Microchip DS20005308D, Table 3-1, p11): capacitor from BOOST to SW
+#   VB     IR2110 (Infineon PD60147 rev.V, Lead Definitions, p4): floating supply, VS its return
 _BOOTSTRAP_CAP_ONLY_TOKENS = frozenset({"HB", "CB", "BS", "BOOST", "VB"})
 # Net names of a return that is not the board ground (POE_RTN, AD_RETURN)
 _RETURN_NET_TOKENS = frozenset({"RTN", "RET", "RETURN"})

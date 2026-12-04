@@ -62,8 +62,8 @@ class BootstrapOnlyRail(unittest.TestCase):
 def _bootstrap_pin(pin_name, value="BQ25798", far="switch", switch_pin="SW1", series=None):
     """PP-001 and RS-001 records on BOOT_NODE, where U1 (*value*) has its power_in *pin_name*
     and C1 47 nF leaves for *far*: "switch" = SW, U1's *switch_pin*, which L1 joins to +5V;
-    "other" = U2's output Y; "ground" = GND. *series* puts a resistor of that value between
-    the pin and C1."""
+    "other" = U2's output Y; "ground" = GND; "own" = BOOT_NODE itself. *series* puts a resistor
+    of that value between the pin and C1."""
     comps = [{"reference": "U1", "type": "ic", "value": value},
              {"reference": "U2", "type": "ic", "value": "74HC04"},
              {"reference": "C1", "type": "capacitor", "value": "47n"},
@@ -81,7 +81,8 @@ def _bootstrap_pin(pin_name, value="BQ25798", far="switch", switch_pin="SW1", se
         pins["BOOT_RC"] = [("R1", "2", "", "passive")]
         cap_net = "BOOT_RC"
     pins[cap_net].append(("C1", "1", "", "passive"))
-    pins[{"switch": "SW", "other": "Y", "ground": "GND"}[far]].append(("C1", "2", "", "passive"))
+    pins[{"switch": "SW", "other": "Y", "ground": "GND", "own": "BOOT_NODE"}[far]].append(
+        ("C1", "2", "", "passive"))
     full = {n: {"name": n, "pins": [dict(component=r, pin_number=pn, pin_name=nm, pin_type=t)
                                     for r, pn, nm, t in pp],
                 "point_count": 0, "no_connect": False, "has_pwr_flag": n == "+5V", "labels": []}
@@ -124,6 +125,11 @@ class BootstrapPinByItsCapacitor(unittest.TestCase):
 
     def test_capacitor_to_another_parts_pin_is_not_a_bootstrap(self):
         self.assertEqual(_bootstrap_pin("BS", "TX4138", far="other"), ["PP-001", "RS-001"])
+
+    def test_capacitor_across_the_series_resistor_is_not_a_bootstrap(self):
+        # VB - (10 ohm in parallel with C1) - a node with no other pin of U1: C1 returns to the
+        # pin's own net, which is not the part's switch node.
+        self.assertEqual(_bootstrap_pin("VB", "IR2110", far="own", series="10"), ["PP-001", "RS-001"])
 
 
 if __name__ == "__main__":
