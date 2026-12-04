@@ -46,6 +46,11 @@ class RegulatorOnVReference(unittest.TestCase):
         self.assertEqual(classify_component("V3", "Valve:ECC83", "ECC83"), "other")
         self.assertEqual(classify_component("VR5", "Device:Varistor", "14D561K"), "varistor")
 
+    def test_diode_and_varistor_symbols_keep_their_type_whatever_the_description_says(self):
+        self.assertEqual(classify_component(
+            "V2", "Device:D_Zener", "BZX84C5V1", description="Zener diode, voltage regulator"), "diode")
+        self.assertEqual(classify_component("MOV1", "Device:Varistor", "MP1584"), "varistor")
+
 
 if __name__ == "__main__":
     unittest.main()

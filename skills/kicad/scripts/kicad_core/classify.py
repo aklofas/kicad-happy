@@ -133,18 +133,21 @@ def _pot_evidence(lib_low: str, fp_low: str, desc_low: str) -> bool:
             or bool(_POT_DESCRIPTION.search(desc_low)))
 
 
-_LDO_WORD = re.compile(r"(?<![a-z])(ldo|regulator)(?![a-z])")
+_REGULATOR_WORD = re.compile(r"(?<![a-z])(ldo|regulator)(?![a-z])")
 
 
 def _names_regulator(value: str, lib_id: str, val_low: str, lib_low: str, fp_low: str,
                      desc_low: str) -> bool:
     """A voltage regulator: a regulator library, footprint or description, or a part number the
-    regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 module)."""
-    if ("regulator" in lib_low or "regulator" in fp_low or "vreg" in fp_low
-            or _LDO_WORD.search(desc_low)
-            or _LDO_WORD.search(val_low + " " + _symbol_name(lib_low)[1])):
+    regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 module).
+    A diode or varistor symbol keeps its own type whatever its description says."""
+    if ("regulator" in lib_low or "regulator" in fp_low
+            or any(x in val_low for x in ("ams1117", "lm78", "lm317", "ld1117", "lm1117", "ap1117"))):
         return True
-    if any(x in val_low for x in ("ams1117", "lm78", "lm317", "ld1117", "lm1117", "ap1117")):
+    if _symbol_designator(lib_low) == "D" or _VARISTOR_WORD.search(_symbol_name(lib_low)[1]):
+        return False
+    if ("vreg" in fp_low or _REGULATOR_WORD.search(desc_low)
+            or _REGULATOR_WORD.search(val_low + " " + _symbol_name(lib_low)[1])):
         return True
     return bool(regulator_vref_key(value, lib_id) or fixed_vout_is_table_code(value, lib_id)
                 or is_r78_module(value, lib_id) or match_known_switching(value, lib_id))
