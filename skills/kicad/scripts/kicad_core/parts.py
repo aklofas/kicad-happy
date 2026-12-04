@@ -187,6 +187,8 @@ _REGULATOR_VREF: dict[str, float] = {
     "ISL854": 0.6,      "ISL850": 0.8,                            # ISL85410 = 0.6V, ISL85003 = 0.8V
     # XL (XLSEMI)
     "XL70": 1.25,                                                  # XL7015 VFB = 1.25V
+    "XL6009": 1.25,                                                # VFB 1.25 V typ (XL6009 Rev 1.1 p5)
+    "XL6019": 1.25,                                                # VFB 1.25 V typ (XL6019 Rev 1.5 p5)
     # TI misc
     "TPS6291": 0.8,                                                # TPS62912 VFB = 0.8V
     "LM2267": 1.285,                                               # LM22676 VFB = 1.285V (adj variant)
@@ -297,19 +299,21 @@ _FIXED_SUFFIX_FAMILIES: dict[str, dict[str, float]] = {
     "LM2576": {"5": 5.0, "12": 12.0, "15": 15.0},    # SNVS107G: 3.3-V, 5-V, 12-V, 15-V and adjustable
     "LM2940": {"10": 10.0, "12": 12.0, "15": 15.0},  # SNVS769J ordering table: -5.0, -8.0, -9.0, -10, -12, -15
     "TL780": {"05": 5.0, "12": 12.0, "15": 15.0},    # SLVS055M: TL780-05, -12, -15
-    "NCP1117": {"12": 12.0, "15": 1.5},              # onsemi NCP1117 ordering table: ST12T3G 12 V, ST15T3G 1.5 V
+    "NCP1117": {"5": 5.0, "12": 12.0, "15": 1.5},    # NCP1117/D Rev. 31 p12 ordering table: ST50T3G 5.0 V, ST12T3G 12 V, ST15T3G 1.5 V
     "XL1509": {"12": 12.0},                          # XLSEMI XL1509: 3.3 V, 5 V, 12 V and adjustable versions
     "AP7361": {"10": 1.0, "12": 1.2, "15": 1.5},     # DS37274: AP7361C-10 1.0 V, -12 1.2 V, -15 1.5 V
     "LM2678": {"12": 12.0},                          # SNVS029L p1: 3.3 V, 5 V and 12 V fixed output and adjustable
     "LM2676": {"12": 12.0},                          # SNVS031N p1: 3.3 V, 5 V, 12 V fixed output and adjustable
     "LM2575": {"5": 5.0, "12": 12.0, "15": 15.0},    # SNVS106E p1 (LM2575/LM2575HV): 3.3 V, 5 V, 12 V, 15 V and adjustable
-    "LM2595": {"5": 5.0},                            # SNVS122C p1: 3.3-V, 5-V, 12-V, and adjustable output versions
-    "LM2574": {"5": 5.0},                            # SNVS104F p1: 3.3-V, 5-V, 12-V, 15-V, and adjustable output versions
-    "LM2675": {"5": 5.0},                            # SNVS129G p1: 3.3V, 5V, 12V, and adjustable output versions
+    "LM2595": {"5": 5.0, "12": 12.0},                # SNVS122C p1: 3.3-V, 5-V, 12-V, and adjustable output versions
+    "LM2574": {"5": 5.0, "12": 12.0, "15": 15.0},    # SNVS104F p1: 3.3-V, 5-V, 12-V, 15-V, and adjustable output versions
+    "LM2675": {"5": 5.0, "12": 12.0},                # SNVS129G p1: 3.3V, 5V, 12V, and adjustable output versions
     "LM22676": {"5": 5.0},                           # SNVS587L p1: -5.0 (output fixed to 5 V)
     "LM22678": {"5": 5.0},                           # SNVS585M p1: -5.0 (output fixed to 5 V)
     "LM1085": {"12": 12.0},                          # SNVS038H p1: 3.3 V, 5.0 V, 12 V and adjustable
     "LM340": {"12": 12.0, "15": 15.0},               # SNOSBT0L p1: fixed 5 V, 12 V and 15 V options
+    "AMS1117": {"5": 5.0},                           # AMS1117 data sheet p1: 1.5V, 1.8V, 2.5V, 2.85V, 3.3V and 5.0V
+    "LM4040": {"3": 3.0, "5": 5.0, "10": 10.0},      # SLOS456Q p3 device comparison table: 2.048 ... 3, 4.096, 5, 8.192, 10 V
 }
 # Fixed-output members of families whose adjustable members have a Vref key (part-number prefix -> Vout).
 _FIXED_OUTPUT_PARTS: dict[str, float] = {
@@ -388,6 +392,59 @@ _NEGATIVE_79XX_CODES: dict[str, frozenset[str]] = {
 # R-78HB-0.5 REV 5/2019; R-78K-1.0 Rev 6-2025 p2; R-78AA-0.5 REV.: 5/2019 p1. Some libraries write R_78.
 _R78_NAME = re.compile(r"R[-_]78[A-Z]{0,2}\d")
 _R78_CODE = re.compile(r"R[-_]78(?:AA|CK|HB|[BCEK])?(\d{1,2}(?:\.\d)?)(?![\d.])")
+# Murata OKI-78SR modules: OKI-78SR-<Vout>/<Iout>-W36[H]-C, 3.3 V, 5 V and 12 V (MDC_OKI-78SR-W36.C07 p1
+# ordering guide). Libraries write the slash as '_'; neither the 78 nor the current is a voltage.
+_OKI78_NAME = re.compile(r"OKI-78SR")
+_OKI78_CODE = re.compile(r"OKI-78SR-(3\.3|5|12)(?![\d.])")
+# Other makers' positive 78xx regulators, maker prefix + series -> {code: Vout}: onsemi MC7800/D Rev. 29
+# pp21-24 and MC78L00A/D Rev. 21 pp9-12 ordering information, MC78M00/D Rev. 29 pp2-6; TI uA7800 SLVS056P
+# pp5-10, UA78L SLVS010X pp4-12 (UA78L33 is 3.3 V), UA78M SLVS059V pp5-10 (UA78M33 is 3.3 V); Fairchild
+# KA78XXE Rev. 1.9 p1, KA78M05 Rev. 2.5 p1, KA78LXXA Rev. 1.0.5 p1; Nisshinbo NJM7800 Ver.1.2 pp2-5; Wuxi
+# I-Core AiP78xx 2025-05-B7 pp8-14. A bare code (7805, 78L05, 78M33) is any of these makers' or ST's L78
+# parts (above) with that code. µA upper-cases to a Greek capital mu.
+_POSITIVE_78XX = re.compile(r"(MC|[U\u039c]A|KA|NJM|AIP)?78([LM]?)(\d{2})(?![\d.])")
+_POSITIVE_78XX_CODES: dict[str, dict[str, float]] = {
+    "MC": {c: float(c) for c in ("05", "08", "09", "12", "15", "18", "24")},
+    "MCL": {c: float(c) for c in ("05", "08", "09", "12", "15", "18", "24")},
+    "MCM": {c: float(c) for c in ("05", "06", "08", "09", "12", "15", "18", "20", "24")},
+    "UA": {c: float(c) for c in ("05", "08", "10", "12", "15", "24")},
+    "UAL": {**{c: float(c) for c in ("05", "06", "08", "09", "10", "12", "15")}, "33": 3.3},
+    "UAM": {**{c: float(c) for c in ("05", "06", "08", "09", "10", "12")}, "33": 3.3},
+    "KA": {c: float(c) for c in ("05", "06", "08", "09", "10", "12", "15", "18", "24")},
+    "KAM": {"05": 5.0},
+    "KAL": {c: float(c) for c in ("05", "06", "08", "09", "10", "12", "15", "18", "24")},
+    "NJM": {c: float(c) for c in ("05", "06", "08", "09", "10", "12", "15", "18", "20", "24")},
+    "AIP": {c: float(c) for c in ("05", "06", "07", "08", "09", "10", "12", "15", "18", "20", "22", "24")},
+}
+_POSITIVE_78XX_CODES[""] = {k: v for p in ("MC", "UA", "KA", "NJM", "AIP")
+                            for k, v in _POSITIVE_78XX_CODES[p].items()} | _ST78_CODES["8"]
+_POSITIVE_78XX_CODES["L"] = (_POSITIVE_78XX_CODES["MCL"] | _POSITIVE_78XX_CODES["UAL"] | _POSITIVE_78XX_CODES["KAL"]
+                             | _ST78_CODES["8L"])
+_POSITIVE_78XX_CODES["M"] = (_POSITIVE_78XX_CODES["MCM"] | _POSITIVE_78XX_CODES["UAM"] | _POSITIVE_78XX_CODES["KAM"]
+                             | _ST78_CODES["8M"])
+# Torex order codes, (code, lowest voltage code): XC6206P<VV><1|2> (ETR03005-009 p2), XC6210<A-D><VV><2|A>
+# (ETR0317_007 p3) and XC6220<A-D><VV><1|B> (ETR0341-008 p3) ordering information. VV is tenths of a
+# volt up to 5.0 V; the accuracy letter A or B adds 0.05 V (XC6210B30AMR is 3.05 V).
+_TOREX_CODES = ((re.compile(r"XC6206P(\d\d)([12])"), 12),
+                (re.compile(r"XC6210[A-D](\d\d)([2A])"), 8),
+                (re.compile(r"XC6220[A-D](\d\d)([1B])"), 8))
+# Order codes whose last group of digits is the output voltage, two digits in tenths (33 = 3.3 V) and
+# three in hundredths (285 = 2.85 V): Microne ME6211<A|C|H><VV> (ME6211 V14 p3 selection guide), Holtek
+# HT73<VV> (HT73xx-1 Rev. 1.20 p1 selection table), TI TLV1117LV<VV> (SBVS160C Table 9-1), TLV755<VV(V)>P
+# (SBVS320D Table 8-1), TLV757<VV(V)>P (SBVS322C Table 8-1) and TLV743<VV(V)>P (SBVS310C Table 3).
+_VOLTAGE_DIGIT_CODES = (re.compile(r"ME6211[ACH]([1-5]\d)(?!\d)"),
+                        re.compile(r"HT73(21|23|25|27|30|33|36|40|44|50)(?!\d)"),
+                        re.compile(r"TLV1117LV(12|15|18|25|28|30|33)(?!\d)"),
+                        re.compile(r"TLV(?:755|757|743)(\d{2,3})(?![\d.])"))
+# TI LP5912Q<V.V> (LP5912-Q1 SNVSAA8C package option addendum)
+_LP5912_CODE = re.compile(r"LP5912Q(\d\.\d)")
+# TI LM4040<grade A-D><VV> shunt references (SLOS456Q p3 device comparison table)
+_LM4040_CODE = re.compile(r"LM4040[A-D](20|25|30|41|50|82|10)(?!\d)")
+_LM4040_VOLTS = {"20": 2.048, "25": 2.5, "30": 3.0, "41": 4.096, "50": 5.0, "82": 8.192, "10": 10.0}
+# MaxLinear SPX3819 fixed members -L-1-2 ... -L-5-0 (SPX3819 Rev. 2.0.5 p4 ordering information); any
+# other -L-<d>-<d> is a fixed part of unknown voltage
+_SPX3819_CODE = re.compile(r"SPX3819[A-Z0-9]*-L-(1-2|1-5|1-8|2-5|3-0|3-3|5-0)(?!\d)")
+_SPX3819_FIXED_NAME = re.compile(r"SPX3819[A-Z0-9]*-L-\d-\d")
 
 
 def is_r78_module(value: str, lib_id: str) -> bool:
@@ -441,6 +498,30 @@ def _fixed_part_vout(candidates: list[str]) -> float | None:
         m = _R78_CODE.match(candidate)
         if m:
             return float(m.group(1))
+        m = _OKI78_CODE.match(candidate)
+        if m:
+            return float(m.group(1))
+        m = _POSITIVE_78XX.match(candidate)
+        series = m and (m.group(1) or "").replace("\u039c", "U") + m.group(2)
+        if m and m.group(3) in _POSITIVE_78XX_CODES.get(series, {}):
+            return _POSITIVE_78XX_CODES[series][m.group(3)]
+        for code, lowest in _TOREX_CODES:
+            m = code.match(candidate)
+            if m and lowest <= int(m.group(1)) <= 50:
+                return round(int(m.group(1)) / 10 + (0.05 if m.group(2) in "AB" else 0.0), 2)
+        for code in _VOLTAGE_DIGIT_CODES:
+            m = code.match(candidate)
+            if m:
+                return float(m.group(1)[0] + "." + m.group(1)[1:])
+        m = _LP5912_CODE.match(candidate)
+        if m:
+            return float(m.group(1))
+        m = _LM4040_CODE.match(candidate)
+        if m:
+            return _LM4040_VOLTS[m.group(1)]
+        m = _SPX3819_CODE.match(candidate)
+        if m:
+            return float(m.group(1).replace("-", "."))
         m = _SPX1117_CODE.match(candidate)
         if m:
             return float(m.group(1).replace("-", "."))
@@ -493,8 +574,9 @@ def _lookup_vref(candidates: list[str], bare_codes: bool = True,
     for i, candidate in enumerate(candidates):
         if i and _names_another_part(candidates[:i], candidate):
             break
-        # an R-78 module's -<Iout> suffix is its current (R-78E5.0-0.5)
-        if _R78_NAME.match(candidate):
+        # an R-78 or OKI-78SR module's -<Iout> suffix is its current (R-78E5.0-0.5, OKI-78SR-5/1.5), and
+        # an SPX3819 -L-<d>-<d> name outside the order codes is a fixed part of unknown voltage
+        if _R78_NAME.match(candidate) or _OKI78_NAME.match(candidate) or _SPX3819_FIXED_NAME.match(candidate):
             continue
         raw = candidate
         candidate = _PACKAGE_TOKEN.sub("", candidate)

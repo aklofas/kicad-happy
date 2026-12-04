@@ -76,7 +76,7 @@ class FixedSuffix(unittest.TestCase):
 
     def test_package_name_does_not_hide_a_real_suffix(self):
         self.assertEqual(lookup_regulator_vref("AMS1117-3.3_SOT-223", ""), (3.3, "fixed_suffix"))
-        self.assertEqual(lookup_regulator_vref("XC6206P332MR(SOT-23)", ""), (None, ""))
+        self.assertEqual(lookup_regulator_vref("XC6206P332MR(SOT-23)", ""), (3.3, "fixed_suffix"))
 
     def test_one_digit_family_codes(self):
         # each data sheet lists the 5 V version: LM2596 SNVS124G p1, LM2576 SNVS107G p1, LM2575 SNVS106E p1,
@@ -280,6 +280,13 @@ class FeedbackReference(unittest.TestCase):
     def test_ltc3558_feedback_is_0v8(self):
         self.assertEqual(lookup_regulator_vref("LTC3558", ""), (0.8, "lookup"))
 
+    def test_xlsemi_boost_reference(self):
+        # XL6009 Rev 1.1 p5 and XL6019 Rev 1.5 p5: VFB 1.25 V typ, VOUT = 1.25 x (1 + R2/R1)
+        for part in ["XL6009", "XL6009E1", "XL6019E1"]:
+            self.assertEqual(lookup_regulator_vref(part, ""), (1.25, "lookup"), part)
+        self.assertEqual(lookup_regulator_vref("XL7015E1", ""), (1.25, "lookup"))
+        self.assertNotEqual(lookup_regulator_vref("XL60", "")[1], "lookup")
+
 
 class OrderCodes(unittest.TestCase):
     def test_onsemi_ncp1117_order_codes(self):
@@ -381,9 +388,11 @@ class OrderCodes(unittest.TestCase):
                                      ("L7805", "Regulator_Linear:LM7812_TO220", 5.0),
                                      ("", "Regulator_Linear:L7805", 5.0)]:
             self.assertEqual(lookup_regulator_vref(value, lib_id), (volts, "fixed_suffix"), value)
-        # an MC, uA or AIP 78xx code is not an ST order code
-        for value in ["MC7809CTG", "UA7805UC", "AIP78M05"]:
-            self.assertEqual(lookup_regulator_vref(value, "Regulator_Linear:LM7805_TO220"), (None, ""), value)
+        # another maker's 78xx code reads its own table, not the symbol's; AIP78M05 is in none
+        for value, volts in [("MC7809CTG", 9.0), ("UA7805UC", 5.0)]:
+            self.assertEqual(lookup_regulator_vref(value, "Regulator_Linear:LM7805_TO220"), (volts, "fixed_suffix"),
+                             value)
+        self.assertEqual(lookup_regulator_vref("AIP78M05", "Regulator_Linear:LM7805_TO220"), (None, ""))
 
     def test_other_makers_79xx_codes_read_negative(self):
         # onsemi MC7900/D Rev. 21 pp2-7, MC79L00/D Rev. 12 pp2-4, MC79M00/D Rev. 16 p1; TI uA7900
@@ -407,6 +416,71 @@ class OrderCodes(unittest.TestCase):
                          (-15.0, "fixed_suffix"))
         # a value naming another part takes nothing from a 79xx symbol
         self.assertEqual(lookup_regulator_vref("TA7900S", "Custom:MC7905"), (None, ""))
+
+    def test_ldo_families_read_their_voltage_code(self):
+        # Torex XC6206 ETR03005-009 p2, XC6210 ETR0317_007 p3, XC6220 ETR0341-008 p3 ordering information;
+        # Microne ME6211 V14 p3 selection guide; Holtek HT73xx-1 Rev. 1.20 p1 selection table; TI TLV1117LV
+        # SBVS160C Table 9-1, TLV755P SBVS320D Table 8-1, TLV757P SBVS322C Table 8-1, TLV743P SBVS310C
+        # Table 3, LP5912-Q1 SNVSAA8C package option addendum, LM4040 SLOS456Q device comparison table;
+        # MaxLinear SPX3819 Rev. 2.0.5 p4; AMS1117 data sheet p1; onsemi NCP1117/D Rev. 31 p12 (ST50T3G);
+        # LM2595 SNVS122C p1, LM2574 SNVS104F p1, LM2675 SNVS129G p1; Murata MDC_OKI-78SR-W36.C07 p1
+        for part, volts in [("XC6206P332MR", 3.3), ("XC6206P182MR-G", 1.8), ("XC6210B332MR-G", 3.3),
+                            ("XC6210B302AMR", 3.0), ("XC6210B30AMR", 3.05), ("XC6220B331MR", 3.3),
+                            ("XC6220B281MR-G", 2.8), ("ME6211C33M5G-N", 3.3), ("ME6211A33M3G-N", 3.3),
+                            ("ME6211C18M5G-N", 1.8), ("HT7333", 3.3), ("HT7333-A", 3.3), ("HT7350", 5.0),
+                            ("TLV1117LV33DCYR", 3.3), ("TLV1117LV12DCY", 1.2), ("TLV75533PDBVR", 3.3),
+                            ("TLV75733PDRV", 3.3), ("TLV74311PDBVR", 1.1), ("TLV743285PDBVR", 2.85),
+                            ("SPX3819M5-L-3-3/TR", 3.3), ("SPX3819M5-L-5-0", 5.0), ("LP5912Q3.3DRVRQ1", 3.3),
+                            ("LM4040B25IDCKR", 2.5), ("LM4040D30IDBZR", 3.0), ("LM4040A41I", 4.096),
+                            ("LM4040DBZ-5", 5.0), ("LM4040DBZ-10", 10.0), ("AMS1117-5", 5.0),
+                            ("NCP1117-5v", 5.0), ("LM2595S-12", 12.0), ("LM2574N-15", 15.0),
+                            ("LM2675M-12", 12.0), ("OKI-78SR-5/1.5-W36H-C", 5.0),
+                            ("OKI-78SR-3.3_1.5-W36-C", 3.3), ("OKI-78SR-12_1.0-W36H-C", 12.0)]:
+            self.assertEqual(lookup_regulator_vref(part, ""), (volts, "fixed_suffix"), part)
+            self.assertTrue(fixed_vout_is_explicit(part, ""), part)
+
+    def test_other_makers_78xx_codes(self):
+        # onsemi MC7800/D Rev. 29 pp21-24, MC78L00A/D Rev. 21 pp9-12 ordering information, MC78M00/D Rev. 29
+        # pp2-6; TI uA7800 SLVS056P pp5-10, UA78L SLVS010X pp4-12, UA78M SLVS059V pp5-10; Fairchild
+        # KA78XXE Rev. 1.9 p1, KA78M05 Rev. 2.5 p1, KA78LXXA Rev. 1.0.5 p1; Nisshinbo NJM7800 Ver.1.2 pp2-5;
+        # Wuxi I-Core AiP78xx 2025-05-B7 pp8-14. A bare code is any of these makers' or ST's parts.
+        for part, volts in [("MC7815C", 15.0), ("MC7805BTG", 5.0), ("MC78L08_TO92", 8.0), ("MC78M12CDTG", 12.0),
+                            ("uA7805", 5.0), ("\u00b5A7812", 12.0), ("\u03bcA7815", 15.0), ("UA78M33CDCYR", 3.3),
+                            ("UA78L05ACLPR", 5.0), ("KA78M05_TO252", 5.0), ("KA7812", 12.0), ("KA78L05AZ", 5.0), ("NJM7805SDL1-TE1", 5.0),
+                            ("AIP7805", 5.0), ("7805", 5.0), ("78L05", 5.0), ("78M09", 9.0), ("7815", 15.0)]:
+            self.assertEqual(lookup_regulator_vref(part, ""), (volts, "fixed_suffix"), part)
+            self.assertTrue(fixed_vout_is_table_code(part, ""), part)
+
+    def test_codes_outside_the_tables_read_nothing(self):
+        for part in ["XC6206", "XC6206PxxxMR", "XC6206P082MR", "XC6210B33BMR", "XC6220", "HT7300", "HT7319",
+                     "TLV757P", "SPX3819M5-L", "SPX3819M5-L/TR", "LM4040", "OKI-78SR", "OKI-78SR-W36H-C",
+                     "MC78L06", "UA78M24", "KA78M12", "AIP78M05", "7833", "78L07", "KA7905", "NJM78L05A",
+                     "HX6306P332MR"]:
+            self.assertNotEqual(lookup_regulator_vref(part, "")[1], "fixed_suffix", part)
+
+    def test_spx3819_fixed_name_outside_the_codes_reads_nothing(self):
+        # SPX3819 Rev. 2.0.5 p4: -L-<volts with the point written as a dash>; -L-3-30 is none of them
+        self.assertEqual(lookup_regulator_vref("SPX3819M5-L-3-30", ""), (None, ""))
+
+    def test_right_fixed_vout_today_stays(self):
+        for part, lib_id, volts in [("AMS1117-3.3", "", 3.3), ("LM7805", "", 5.0), ("L7805CV", "", 5.0),
+                                    ("LM2596S-5", "", 5.0), ("AP2112K-3.3TRG1", "", 3.3), ("R-78E5.0-0.5", "", 5.0),
+                                    ("SPX1117M3-L-3-3/TR", "", 3.3), ("NCP1117ST33T3G", "", 3.3),
+                                    ("AMS1117", "Regulator_Linear:AMS1117-3.3", 3.3)]:
+            self.assertEqual(lookup_regulator_vref(part, lib_id), (volts, "fixed_suffix"), part)
+
+    def test_value_and_mpn_disagree_keeps_todays_precedence(self):
+        # the Value field is read first and the MPN only when the Value gives nothing (or a longer
+        # Vref key); the order codes the MPN now decodes do not change which field wins
+        for value, mpn, expected in [("AMS1117-3.3", "AMS1117-5.0", (3.3, "fixed_suffix")),
+                                     ("AMS1117-5.0", "AMS1117-3.3", (5.0, "fixed_suffix")),
+                                     ("LM7805", "MC7812CTG", (5.0, "fixed_suffix")),
+                                     ("AMS1117", "AMS1117-5", (1.25, "lookup")),
+                                     ("AMS1117-3.3", "XC6206P182MR", (3.3, "fixed_suffix")),
+                                     ("", "AMS1117-5.0", (5.0, "fixed_suffix")),
+                                     ("NCP1117ST33T3G", "TLV75550PDBVR", (3.3, "fixed_suffix")),
+                                     ("TPS54202", "XL6009E1", (0.596, "lookup"))]:
+            self.assertEqual(lookup_regulator_vref(value, "", mpn), expected, (value, mpn))
 
 
 class TableCode(unittest.TestCase):
@@ -459,13 +533,14 @@ class BorrowedSymbol(unittest.TestCase):
     def test_fixed_voltage_of_a_borrowed_symbol_is_not_read(self):
         for value, lib_id in [("LF33CV", "Regulator_Linear:LM7805_TO220"),
                               ("CJ78M09", "Regulator_Linear:LM78M05_TO252"),
-                              ("AMS1117-5", "Regulator_Linear:AMS1117-3.3"),
                               ("LM323-K", "Regulator_Linear:LM7812_TO220"),
                               ("TPS7A0309", "Regulator_Linear:MIC5365-1.8YC5"),
                               ("CL9293A33", "Regulator_Linear:AP2127K-1.2"),
                               ("AMS1117", "X:SPX1117M3-L-3-3")]:
             self.assertNotEqual(lookup_regulator_vref(value, lib_id)[1], "fixed_suffix", value)
             self.assertFalse(fixed_vout_is_explicit(value, lib_id), value)
+        # AMS1117-5 is the 5 V member (AMS1117 data sheet p1): its own code wins over the 3.3 V symbol
+        self.assertEqual(lookup_regulator_vref("AMS1117-5", "Regulator_Linear:AMS1117-3.3"), (5.0, "fixed_suffix"))
 
     def test_divider_sets_vout_under_a_borrowed_fixed_symbol(self):
         self.assertEqual(lookup_regulator_vref("LM2596S-ADJ", "Regulator_Switching:LM2596S-12"), (1.23, "lookup"))

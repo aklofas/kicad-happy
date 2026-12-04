@@ -33,6 +33,12 @@ class RegulatorOnVReference(unittest.TestCase):
         self.assertEqual(classify_component(
             "Z1", "proj-rescue:LM2596S-5-Regulator_Switching", "LM2596S-5"), "ic")
 
+    def test_regulator_order_code_on_a_v_reference_is_an_ic(self):
+        for ref, lib, val in (("VR802", "custom:MC78M08CDTRKG", ""), ("VR301", "custom:ME6211A33M3G-N", ""),
+                              ("VR1", "78L05", "78L05"), ("V1", "4ms-vreg:KA78L05", "KA78L05")):
+            with self.subTest(ref=ref):
+                self.assertEqual(classify_component(ref, lib, val), "ic")
+
     def test_regulator_symbols_on_reg_ps_and_v_references(self):
         for ref, lib, val in (("REG1", "Regulator_Switching:LM2596S-5", "LM2596S-5"),
                               ("PS1", "Regulator_Linear:AMS1117-3.3", "AMS1117-3.3"),
