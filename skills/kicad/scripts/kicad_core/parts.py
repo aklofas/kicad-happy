@@ -580,7 +580,13 @@ def fixed_vout_is_table_code(value: str, lib_id: str, mpn: str = "") -> bool:
     table (an LM78xx/LM79xx or order code, a family's suffix: L78L33, LM2596S-12), which gives
     its sign, rather than from a bare suffix (LM2990SX-5.0, AP1117-33), which does not."""
     candidates, result = _regulator_candidates(value, lib_id, mpn)
-    return result[1] == "fixed_suffix" and _lookup_vref(candidates, bare_suffixes=False) == result
+    if result[1] != "fixed_suffix":
+        return False
+    # a family that is only made with positive outputs gives the sign however its suffix is
+    # written (LM2596S-5.0 as well as LM2596S-5)
+    if any(re.match(f + r"(?!\d)", c) for c in candidates[:1] for f in _FIXED_SUFFIX_FAMILIES):
+        return True
+    return _lookup_vref(candidates, bare_suffixes=False) == result
 
 
 def _lookup_vref(candidates: list[str], bare_codes: bool = True,
@@ -607,8 +613,9 @@ def _lookup_vref(candidates: list[str], bare_codes: bool = True,
         if i and _names_another_part(candidates[:i], candidate):
             break
         # an R-78 or OKI-78SR module's -<Iout> suffix is its current (R-78E5.0-0.5, OKI-78SR-5/1.5), and
-        # an SPX3819 -L-<d>-<d> name outside the order codes is a fixed part of unknown voltage
-        if _R78_NAME.match(candidate) or _OKI78_NAME.match(candidate) or _SPX3819_FIXED_NAME.match(candidate):
+        # an SPX1117 / SPX3819 -L-<d>-<d> name outside the order codes is a fixed part of unknown voltage
+        if (_R78_NAME.match(candidate) or _OKI78_NAME.match(candidate)
+                or _SPX3819_FIXED_NAME.match(candidate) or _SPX1117_FIXED_NAME.match(candidate)):
             continue
         raw = candidate
         candidate = _PACKAGE_TOKEN.sub("", candidate)
@@ -616,11 +623,14 @@ def _lookup_vref(candidates: list[str], bare_codes: bool = True,
         if m and bare_suffixes:
             return float(f"{m.group(1)}.{m.group(2)}"), "fixed_suffix"
         m = re.search(r'[-_](\d+\.\d+)(?:V)?(?=[^0-9]|$)', candidate)
+        # -3_3 is -3.3 in a name written without dots (AMS1117-3_3, AP2112K-3_3TRG1)
+        m = m or re.search(r'-(\d)_(\d{1,2})(?=[^0-9.A]|A[A-Z0-9]|$)', candidate)
         if m and bare_suffixes:
-            fixed_v = float(m.group(1))
+            fixed_v = float(m.group(1)) if m.lastindex == 1 else float(f"{m.group(1)}.{m.group(2)}")
             if 0.5 <= fixed_v <= 60:
                 return fixed_v, "fixed_suffix"
-        m = re.search(r'[-_](\d{2})(?!DEG)(?=[^0-9.]|$)', candidate)
+        # a code followed by A is a current (LM2596_5A, -3A), not a voltage
+        m = re.search(r'[-_](\d{2})(?!DEG)(?=[^0-9.A]|A[A-Z0-9]|$)', candidate)
         if m and m.group(1) in _AMBIGUOUS_SUFFIXES:
             family = next((f for f in _FIXED_SUFFIX_FAMILIES if re.match(f + r"(?!\d)", candidate)), None)
             if family and m.group(1) in _FIXED_SUFFIX_FAMILIES[family]:
@@ -632,7 +642,7 @@ def _lookup_vref(candidates: list[str], bare_codes: bool = True,
         elif not m:
             # a one-digit code is a voltage only where the family's data sheet lists it (LM2596S-5),
             # and only in the part number, not in a description after a space
-            m = re.search(r'[-_](\d)(?=[^0-9.]|$)', candidate)
+            m = re.search(r'[-_](\d)(?=[^0-9.A]|A[A-Z0-9]|$)', candidate)
             family = m and " " not in candidate[:m.start()] and next(
                 (f for f in _FIXED_SUFFIX_FAMILIES if re.match(f + r"(?!\d)", candidate)), None)
             if family and m.group(1) in _FIXED_SUFFIX_FAMILIES[family]:

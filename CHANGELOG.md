@@ -209,6 +209,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Espressif modules and chips (WROOM, WROVER, ESP-12E, ESP32-C6) on M or other unmapped references are recognised as ICs, so the wireless-module checks see them; development boards are left alone. A KiCad 4/5 rescue symbol name no longer lends its project's words to the part type.
 - Fixed-output regulators whose order code carries the voltage (Torex XC6206 / XC6210 / XC6220, Microne ME6211, Holtek HT73xx, TI TLV755 / TLV757 / TLV743 / TLV1117LV / LP5912, MaxLinear SPX3819, onsemi MC78xx, TI µA78xx, Fairchild KA78xx, Nisshinbo NJM78xx, I-Core AiP78xx and bare 7805 / 78L05 codes), AMS1117-5 and NCP1117-5, LM4040 references and the 12 V / 15 V LM2595, LM2574 and LM2675 now report their output voltage. Murata OKI-78SR modules read 3.3, 5 or 12 V instead of their 78 or current rating. XLSEMI XL6009 and XL6019 boost converters use their 1.25 V feedback reference.
 - A label Value that states its own voltage (for example `3.3V Reg`) no longer takes a different voltage from the regulator symbol it borrows, and a bare `79L05` or `7833` Value is read as that part, not as the symbol's.
+- A current rating in a regulator name (`LM2596_5A`) is no longer read as its output voltage, and a voltage written with an underscore (`AMS1117-3_3`) is read like `AMS1117-3.3`; an `SPX1117` fixed-voltage name outside the order codes gives no voltage, and a decimal suffix on a positive-only family (`LM2596S-5.0`) gives its sign.
 
 ### Documentation
 

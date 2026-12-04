@@ -110,6 +110,23 @@ class FixedSuffix(unittest.TestCase):
         self.assertEqual(lookup_regulator_vref("AP1509-50SG-13", ""), (5.0, "fixed_suffix"))
 
 
+class SuffixGuards(unittest.TestCase):
+    def test_current_suffix_is_never_a_voltage(self):
+        for part in ["LM2596_5A", "LM2596S-12A", "XYZ-3A", "XYZ-03A"]:
+            self.assertEqual(lookup_regulator_vref(part, "")[1] == "fixed_suffix", False, part)
+        self.assertEqual(lookup_regulator_vref("LM2596S-5_3A", ""), (5.0, "fixed_suffix"))
+        self.assertEqual(lookup_regulator_vref("LD1117AG-33A01UHT9", ""), (3.3, "fixed_suffix"))
+
+    def test_underscore_written_decimal(self):
+        for part, volts in [("AMS1117-3_3", 3.3), ("AMS1117-5_0", 5.0), ("AP2112K-3_3TRG1_C23380830", 3.3),
+                            ("LM1117IMPX-3_3_NOPB", 3.3), ("AP2210N-3_3TRE1", 3.3), ("LTC3240EDC-3_3", 3.3)]:
+            self.assertEqual(lookup_regulator_vref(part, ""), (volts, "fixed_suffix"), part)
+
+    def test_spx_fixed_name_outside_the_codes_reads_nothing(self):
+        self.assertEqual(lookup_regulator_vref("SPX1117M3-L-3-30", ""), (None, ""))
+        self.assertEqual(lookup_regulator_vref("SPX1117M3-L-3-3", "")[0], 3.3)
+
+
 class ExplicitFixedVoltage(unittest.TestCase):
     def test_explicit_forms_state_the_output_voltage(self):
         for value, lib_id, mpn in [("LM1117-3.3", "", ""), ("AMS1117-3.3_SOT-223", "", ""),
@@ -535,8 +552,12 @@ class TableCode(unittest.TestCase):
             self.assertTrue(fixed_vout_is_table_code(part, ""), part)
 
     def test_bare_suffixes_carry_no_sign(self):
-        for part in ["LM2990SX-5.0", "LT3015EQ-2.5", "AP1117-33", "AMS1117-3V3", "LM317"]:
+        for part in ["LM2990SX-5.0", "LT3015EQ-2.5", "AP1117-33", "LM317"]:
             self.assertFalse(fixed_vout_is_table_code(part, ""), part)
+
+    def test_positive_family_decimal_suffix_gives_its_sign(self):
+        for part in ["LM2596S-5.0", "LM2575-5.0"]:
+            self.assertTrue(fixed_vout_is_table_code(part, ""), part)
 
 
 class BorrowedSymbol(unittest.TestCase):
