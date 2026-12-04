@@ -175,6 +175,30 @@ class PowerFlagSource(unittest.TestCase):
                 "GND": [("C1", "2", "passive"), ("J1", "2", "passive")]}
         self.assertEqual(_pp001(parts, nets, flagged={"__unnamed_2"}), [])
 
+    def test_pwr_flag_reached_only_through_the_walked_part_keeps_the_error(self):
+        # The flag sits on a net the walk reaches through a ferrite, a feed resistor or a
+        # switch, and that part leads back to the pin's own net: nothing brings DC in.
+        for part in ({"reference": "FB1", "type": "ferrite_bead", "value": "600R"},
+                     {"reference": "FB1", "type": "resistor", "value": "100"},
+                     {"reference": "FB1", "type": "switch", "value": "SW_SPST"}):
+            nets = {"__unnamed_0": [("U1", "12", "power_in", "VCC"), ("C1", "1", "passive"), ("FB1", "2", "passive")],
+                    "__unnamed_7": [("FB1", "1", "passive")],
+                    "GND": [("C1", "2", "passive")]}
+            with self.subTest(part["type"]):
+                self.assertEqual(len(_pp001([U, C, part], nets, flagged={"__unnamed_7"})), 1)
+
+    def test_pwr_flag_reached_through_a_part_is_fed_by_another_feed_beside_it(self):
+        fb = {"reference": "FB1", "type": "ferrite_bead", "value": "600R"}
+        nets = {"__unnamed_0": [("U1", "12", "power_in", "VCC"), ("C1", "1", "passive"), ("FB1", "2", "passive")],
+                "__unnamed_7": [("FB1", "1", "passive"), ("D1", "1", "passive")],
+                "__unnamed_8": [("D1", "2", "passive")],
+                "GND": [("C1", "2", "passive")]}
+        parts = [U, C, fb, {"reference": "D1", "type": "diode", "value": "SS34"}]
+        self.assertEqual(_pp001(parts, nets, flagged={"__unnamed_7"}), [])
+        nets["__unnamed_7"] = [("FB1", "1", "passive")]
+        labels = {"__unnamed_7": [{"name": "VBUS_IN", "type": "global_label"}]}
+        self.assertEqual(_pp001([U, C, fb], nets, flagged={"__unnamed_7"}, labels=labels), [])
+
 
 class PowerSwitchSupply(unittest.TestCase):
     SW = {"reference": "SW1", "type": "switch", "value": "SW_SPDT"}

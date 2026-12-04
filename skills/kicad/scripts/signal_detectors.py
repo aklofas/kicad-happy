@@ -5676,9 +5676,9 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     1 Ω and up to 1 kΩ whose other end is a rail feeds the pin; the walk does not cross it.
     A net with a source of its own is a rail whatever its name: a power_out pin, an IC or
     diode output that is not a supply-named or strap pin, a regulator output, or a PWR_FLAG
-    beside a part, pin or label that can bring DC in (``_DC_FEED_PART_TYPES``). A switch
-    with another pin on a rail or a supply connector feeds the pin; the walk does not
-    cross it.
+    beside a part, pin or label that can bring DC in (``_DC_FEED_PART_TYPES``; not the part
+    the walk reached that net through). A switch with another pin on a rail or a supply
+    connector feeds the pin; the walk does not cross it.
     A net known as a rail only from its pins (a supply pin and a capacitor to ground)
     counts as reached unless it is AC-coupled: only IC pins and capacitors sit on it,
     a two-pin capacitor joins it to another rail, and it shows no source of its own
@@ -5703,18 +5703,20 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
         return bool(info.get("has_pwr_flag")) or any(
             (p.get("component") or "").startswith("#FLG") for p in info.get("pins", []))
 
-    def _flag_beside_feed(net: str) -> bool:
+    def _flag_beside_feed(net: str, via: str = "") -> bool:
+        # *via*: the part the walk reached the net through. It leads back to a net already
+        # found unfed, so it does not feed the flag.
         info = nets.get(net, {})
         if any(lbl.get("type") in ("global_label", "hierarchical_label") for lbl in info.get("labels") or []):
             return True
-        return any(not (p.get("component") or "#").startswith("#")
+        return any(not (p.get("component") or "#").startswith("#") and p.get("component") != via
                    and ((components.get(p["component"]) or {}).get("type") in _DC_FEED_PART_TYPES
                         or str(p.get("pin_type") or "").split("+")[0] in ("power_out", "output"))
                    for p in info.get("pins", []))
 
-    def _has_source(net: str) -> bool:
+    def _has_source(net: str, via: str = "") -> bool:
         info = nets.get(net, {})
-        return (net in reg_output_nets or (_has_flag(net) and _flag_beside_feed(net))
+        return (net in reg_output_nets or (_has_flag(net) and _flag_beside_feed(net, via))
                 or any((str(p.get("pin_type") or "").split("+")[0] == "power_out"
                         and not (p.get("component") or "").startswith("#FLG"))
                        or _output_drives_net(ctx, p)
@@ -5737,10 +5739,10 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                 to_rail = to_rail or (ctx.is_power_net(far_net) and not ctx.is_ground(far_net))
         return to_rail
 
-    def _is_dc_rail(net: str) -> bool:
+    def _is_dc_rail(net: str, via: str = "") -> bool:
         if ctx.is_ground(net):
             return False
-        if _has_source(net):
+        if _has_source(net, via):
             return True
         if not ctx.is_power_net(net):
             return False
@@ -5775,7 +5777,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
         if c.get("dnp") or c.get("on_board") is False:
             return False
         return any(n != cur_net and not ctx.is_ground(n)
-                   and (_is_dc_rail(n) or n in nets_with_connector)
+                   and (_is_dc_rail(n, ref) or n in nets_with_connector)
                    for _pn, n, _pt in ref_pins.get(ref, []))
 
     def _switch_to_rail(ref: str, cur_net: str) -> bool:
@@ -5783,7 +5785,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
         if (components.get(ref) or {}).get("type") != "switch":
             return False
         return any(n != cur_net and not ctx.is_ground(n)
-                   and (_is_dc_rail(n) or n in nets_with_connector)
+                   and (_is_dc_rail(n, ref) or n in nets_with_connector)
                    for _pn, n, _pt in ref_pins.get(ref, []))
 
     def _is_capacitor(ref: str) -> bool:
@@ -5881,7 +5883,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                                 continue
                             visited.add(other_net)
                             next_frontier.add(other_net)
-                            if _is_dc_rail(other_net) or other_net in nets_with_connector:
+                            if _is_dc_rail(other_net, cref) or other_net in nets_with_connector:
                                 reached_rail = True
                 frontier = next_frontier
                 if not frontier:
