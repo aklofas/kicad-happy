@@ -254,13 +254,15 @@ def _has_internal_en_pullup(ic: dict, pin_name: str) -> bool:
     return any(prefix in val_mpn for prefix in _INTERNAL_EN_PULLUP_REGULATOR_PREFIXES)
 
 
-def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None = None) -> list[dict]:
+def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None = None,
+                     power_regulators: list[dict] | None = None) -> list[dict]:
     """PU-001: Check for missing pull-up/pull-down resistors on logic pins.
 
     Scans IC pins with names matching known open-drain, reset, enable, and
     interrupt patterns. For each, checks whether a pull-up or pull-down
     resistor exists on the same net. Emits findings for missing or
-    out-of-range resistors.
+    out-of-range resistors. A pin on a power net, ground or a regulator's
+    input or output rail (``power_regulators``) is tied, not pulled.
     """
     findings: list[dict] = []
 
@@ -270,6 +272,9 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
     ics = get_unique_ics(ctx)
     checked_nets: set[str] = set()
     divider_tops = _divider_top_arms(voltage_dividers)
+    # A regulator's input or output rail is a supply even when its name does not say so
+    # (VIN+, an unnamed net carrying VIN): a pin tied to it needs no pull resistor.
+    supply_nets = {n for r in power_regulators or () for n in (r.get("input_rail"), r.get("output_rail")) if n}
 
     cache_dir = getattr(ctx, 'cache_dir', None)
 
@@ -280,7 +285,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
         pins = ctx.ref_pins.get(ref, {})
 
         for pnum, (net, _) in pins.items():
-            if not net or ctx.is_power_net(net) or ctx.is_ground(net):
+            if not net or ctx.is_power_net(net) or ctx.is_ground(net) or net in supply_nets:
                 continue
             if net in checked_nets:
                 continue
