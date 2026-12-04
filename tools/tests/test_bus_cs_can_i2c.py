@@ -634,6 +634,135 @@ def _i2c_line(pullup_ohms, n_devices):
     return next(e for e in lines if e["net"] == "BUS_DATA")
 
 
+def _x(ref="U7", dnp=False):
+    c = _comp(ref, "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
+    return dict(c, dnp=True) if dnp else c
+
+
+def _choke(ref="L1", dnp=False):
+    c = _comp(ref, "inductor", "ACT45B-510-2P", "Device:L_CoupledCommonModeChoke",
+              [("1", "1", "passive"), ("2", "2", "passive"), ("3", "3", "passive"), ("4", "4", "passive")])
+    return dict(c, dnp=True) if dnp else c
+
+
+def _conn(ref="J1", n=2):
+    return _comp(ref, "connector", "Conn", "Connector:Conn_01x%02d" % n,
+                 [(str(i), str(i), "passive") for i in range(1, n + 1)])
+
+
+def _res_of(findings):
+    return sorted((tuple(f["nets"]), f["has_termination"], tuple(f["observations"] or ())) for f in findings)
+
+
+class ChokeSplit(unittest.TestCase):
+    def _nets(self, term_side="bus"):
+        nets = {"CAN_P": [("U7", "7", "CANH", "bidirectional"), ("L1", "1", "1", "passive")],
+                "CAN_N": [("U7", "6", "CANL", "bidirectional"), ("L1", "4", "4", "passive")],
+                "CAN_BUS_P": [("L1", "2", "2", "passive"), ("J1", "1", "1", "passive")],
+                "CAN_BUS_N": [("L1", "3", "3", "passive"), ("J1", "2", "2", "passive")]}
+        side = ("CAN_BUS_P", "CAN_BUS_N") if term_side == "bus" else ("CAN_P", "CAN_N")
+        nets[side[0]].append(("R1", "1", "~", "passive"))
+        nets[side[1]].append(("R1", "2", "~", "passive"))
+        return nets
+
+    def test_connector_side_terminator_is_credited_through_the_choke(self):
+        _, f = _can_findings([_x(), _choke(), _conn(), _res("R1", "120")], self._nets())
+        self.assertEqual([(tuple(x["nets"]), x["has_termination"]) for x in f], [(("CAN_BUS_P", "CAN_BUS_N"), True)])
+
+    def test_chip_side_terminator_stays_on_the_own_pair(self):
+        _, f = _can_findings([_x(), _choke(), _conn(), _res("R1", "120")], self._nets("chip"))
+        self.assertEqual([(tuple(x["nets"]), x["has_termination"]) for x in f], [(("CAN_P", "CAN_N"), True)])
+
+    def test_unfitted_choke_reaches_nothing(self):
+        _, f = _can_findings([_x(), _choke(dnp=True), _conn(), _res("R1", "120")], self._nets())
+        self.assertEqual([(tuple(x["nets"]), x["has_termination"]) for x in f], [(("CAN_P", "CAN_N"), False)])
+
+    def test_series_resistor_then_choke_is_reached(self):
+        nets = {"Net-(U7-Pad7)": [("U7", "7", "CANH", "bidirectional"), ("R5", "1", "~", "passive")],
+                "Net-(U7-Pad6)": [("U7", "6", "CANL", "bidirectional"), ("R6", "1", "~", "passive")],
+                "CAN_P": [("R5", "2", "~", "passive"), ("L1", "1", "1", "passive")],
+                "CAN_N": [("R6", "2", "~", "passive"), ("L1", "4", "4", "passive")],
+                "CAN_BUS_P": [("L1", "2", "2", "passive"), ("J1", "1", "1", "passive"), ("R1", "1", "~", "passive")],
+                "CAN_BUS_N": [("L1", "3", "3", "passive"), ("J1", "2", "2", "passive"), ("R1", "2", "~", "passive")]}
+        comps = [_x(), _res("R5", "0"), _res("R6", "0"), _choke(), _conn(), _res("R1", "120")]
+        _, f = _can_findings(comps, nets)
+        self.assertEqual([(tuple(x["nets"]), x["has_termination"]) for x in f], [(("CAN_BUS_P", "CAN_BUS_N"), True)])
+
+    def test_jumper_between_two_buses_credits_nothing(self):
+        nets = {"CANA+": [("U7", "7", "CANH", "bidirectional"), ("JP1", "1", "1", "passive")],
+                "CANA-": [("U7", "6", "CANL", "bidirectional"), ("JP2", "1", "1", "passive")],
+                "CANB+": [("U8", "7", "CANH", "bidirectional"), ("JP1", "2", "2", "passive"), ("R2", "1", "~", "passive")],
+                "CANB-": [("U8", "6", "CANL", "bidirectional"), ("JP2", "2", "2", "passive"), ("R2", "2", "~", "passive")]}
+        jp = [_comp(r, "jumper", "SolderJumper_2_Open", "Jumper:SolderJumper_2_Open",
+                    [("1", "1", "passive"), ("2", "2", "passive")]) for r in ("JP1", "JP2")]
+        _, f = _can_findings([_x(), _x("U8"), _res("R2", "120")] + jp, nets)
+        self.assertEqual([(n, t) for n, t, _ in _res_of(f)], [(("CANA+", "CANA-"), False), (("CANB+", "CANB-"), True)])
+
+    def test_series_resistor_of_unknown_value_reaches_nothing(self):
+        nets = {"CAN_P": [("U7", "7", "CANH", "bidirectional"), ("R5", "1", "~", "passive")],
+                "CAN_N": [("U7", "6", "CANL", "bidirectional"), ("R6", "1", "~", "passive")],
+                "CAN_BUS_P": [("R5", "2", "~", "passive"), ("J1", "1", "1", "passive"), ("R1", "1", "~", "passive")],
+                "CAN_BUS_N": [("R6", "2", "~", "passive"), ("J1", "2", "2", "passive"), ("R1", "2", "~", "passive")]}
+        comps = [_x(), _res("R5", "RC0603FR-07"), _res("R6", "RC0603FR-07"), _conn(), _res("R1", "120")]
+        _, f = _can_findings(comps, nets)
+        self.assertEqual([(tuple(x["nets"]), x["has_termination"]) for x in f], [(("CAN_P", "CAN_N"), False)])
+
+
+class SecondTransceiver(unittest.TestCase):
+    def test_unnamed_unterminated_bus_is_judged_beside_a_named_terminated_one(self):
+        nets = {"Net-(U7-Pad7)": [("U7", "7", "CANH", "bidirectional"), ("J1", "1", "1", "passive")],
+                "Net-(U7-Pad6)": [("U7", "6", "CANL", "bidirectional"), ("J1", "2", "2", "passive")],
+                "CANB+": [("U8", "7", "CANH", "bidirectional"), ("R2", "1", "~", "passive")],
+                "CANB-": [("U8", "6", "CANL", "bidirectional"), ("R2", "2", "~", "passive")]}
+        comps = [_x(), _x("U8"), _conn(), _res("R2", "120")]
+        for order in (comps, comps[::-1]):
+            _, f = _can_findings(order, nets)
+            self.assertEqual([(n, t) for n, t, _ in _res_of(f)],
+                             [(("CANB+", "CANB-"), True), (("Net-(U7-Pad7)", "Net-(U7-Pad6)"), False)])
+
+    def test_one_connector_carrying_two_buses_does_not_join_them(self):
+        nets = {"CANA+": [("U7", "7", "CANH", "bidirectional"), ("J1", "1", "1", "passive")],
+                "CANA-": [("U7", "6", "CANL", "bidirectional"), ("J1", "2", "2", "passive")],
+                "CANB+": [("U8", "7", "CANH", "bidirectional"), ("J1", "3", "3", "passive"), ("R2", "1", "~", "passive")],
+                "CANB-": [("U8", "6", "CANL", "bidirectional"), ("J1", "4", "4", "passive"), ("R2", "2", "~", "passive")]}
+        _, f = _can_findings([_x(), _x("U8"), _conn(n=4), _res("R2", "120")], nets)
+        self.assertEqual([(n, t) for n, t, _ in _res_of(f)], [(("CANA+", "CANA-"), False), (("CANB+", "CANB-"), True)])
+
+    def test_dnp_terminator_on_the_unnamed_pair_is_reported(self):
+        nets = {"Net-(U7-Pad7)": [("U7", "7", "CANH", "bidirectional"), ("R1", "1", "~", "passive"), ("J1", "1", "1", "passive")],
+                "Net-(U7-Pad6)": [("U7", "6", "CANL", "bidirectional"), ("R1", "2", "~", "passive"), ("J1", "2", "2", "passive")],
+                "CANB+": [("U8", "7", "CANH", "bidirectional"), ("R2", "1", "~", "passive")],
+                "CANB-": [("U8", "6", "CANL", "bidirectional"), ("R2", "2", "~", "passive")]}
+        comps = [_x(), _x("U8"), _conn(), dict(_res("R1", "120"), dnp=True), _res("R2", "120")]
+        _, f = _can_findings(comps, nets)
+        self.assertEqual(_res_of(f), [
+            (("CANB+", "CANB-"), True, ("CAN 120Ω termination present (verify remote end has matching termination)",)),
+            (("Net-(U7-Pad7)", "Net-(U7-Pad6)"), False, ("CAN termination R1 (120) is DNP (fit it on the bus-end nodes)",))])
+
+
+class UnfittedTransceiver(unittest.TestCase):
+    def _nets(self):
+        return {"Net-(U7-Pad7)": [("U7", "7", "CANH", "bidirectional"), ("R7", "1", "~", "passive"), ("J1", "1", "1", "passive")],
+                "Net-(U7-Pad6)": [("U7", "6", "CANL", "bidirectional"), ("R7", "2", "~", "passive"), ("J1", "2", "2", "passive")],
+                "BUS_A_CAN_P": [("U8", "7", "CANH", "bidirectional"), ("R10", "1", "~", "passive"), ("J2", "1", "1", "passive")],
+                "BUS_A_CAN_N": [("U8", "6", "CANL", "bidirectional"), ("R10", "2", "~", "passive"), ("J2", "2", "2", "passive")]}
+
+    def test_unfitted_transceiver_is_not_credited_by_the_fitted_bus(self):
+        comps = [_x(dnp=True), _x("U8"), _conn(), _conn("J2"), dict(_res("R7", "120"), dnp=True),
+                 dict(_res("R10", "120"), dnp=True)]
+        _, f = _can_findings(comps, self._nets())
+        # the fitted bus is judged on its own pair; the unfitted one is never judged on it
+        self.assertIn((("BUS_A_CAN_P", "BUS_A_CAN_N"), False,
+                       ("CAN termination R10 (120) is DNP (fit it on the bus-end nodes)",)), _res_of(f))
+        self.assertEqual(sum(1 for x in f if tuple(x["nets"]) == ("BUS_A_CAN_P", "BUS_A_CAN_N")), 1)
+
+    def test_a_board_whose_only_transceiver_is_unfitted_keeps_one_result(self):
+        nets = {k: v for k, v in self._nets().items() if k.startswith("Net-")}
+        _, f = _can_findings([_x(dnp=True), _conn(), dict(_res("R7", "120"), dnp=True)], nets)
+        self.assertEqual(_res_of(f), [(("Net-(U7-Pad7)", "Net-(U7-Pad6)"), False,
+                                       ("CAN termination R7 (120) is DNP (fit it on the bus-end nodes)",))])
+
+
 class I2cRiseTime(unittest.TestCase):
     def test_rise_past_standard_mode_has_no_mode_and_warns(self):
         # UM10204: tr = 0.8473 * Rp * Cb = 0.8473 * 10k * 150p = 1271 ns > 1000 ns (Standard-mode limit)

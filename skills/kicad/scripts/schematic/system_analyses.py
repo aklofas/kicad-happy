@@ -1170,6 +1170,10 @@ def _pull_up_rail_voltage(ctx: AnalysisContext, rail: str | None) -> float | Non
     return v
 
 
+# parts a CAN bus line passes through between the transceiver and the connector
+_CAN_SERIES_TYPES = frozenset({"resistor", "inductor", "ferrite_bead", "filter", "net_tie"})
+
+
 def analyze_protocol_compliance(components: list[dict], nets: dict,
                                 design_analysis: dict, signal_analysis: dict,
                                 pin_net: dict, *, ctx: AnalysisContext | None = None) -> dict:
@@ -1468,6 +1472,7 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
     findings_before_can = len(findings)
 
     values_by_ref = {c.get("reference"): c.get("value") or "" for c in components}
+    unfitted = {c.get("reference") for c in components if c.get("dnp")}
 
     def _judge(nets_of_bus, has_term, term_value, dnp_ref=None):
         issues, obs = [], []
@@ -1498,22 +1503,63 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
         split = bus_term or any(c.get("termination") for c in can_entries if c.get("net") in key)
         _judge(list(key), bool(terms) or split, terms[0].get("ohms") if terms else None, dnp)
 
+    def _reached(start):
+        # nets reached from a bus line through at most two fitted series parts (a common-mode
+        # choke, a filter, a ferrite, a net tie or a series resistor under 100 ohms); never through
+        # a connector, a jumper, an IC or a rail
+        seen, frontier = {start}, [start]
+        for _ in range(2):
+            nxt = []
+            for net in frontier:
+                for p in ctx.nets.get(net, {}).get("pins", []):
+                    ref = p["component"]
+                    comp = ctx.comp_lookup.get(ref)
+                    if not comp or comp.get("dnp") or comp.get("type") not in _CAN_SERIES_TYPES:
+                        continue
+                    ohms = ctx.parsed_values.get(ref)
+                    if comp["type"] == "resistor" and (ohms is None or ohms >= 100):
+                        continue
+                    for far, _ in ctx.ref_pins.get(ref, {}).values():
+                        if far and far not in seen and not ctx.is_ground(far) and not ctx.is_power_net(far):
+                            seen.add(far)
+                            nxt.append(far)
+            frontier = nxt
+        return seen
+
     def _judge_unnamed_bus(can):
-        # One result: on the CAN pair of the transceiver's own bus pins; with none, credited by a
-        # terminated CAN pair (fitted first, else a DNP option; a choke or connector can split one
-        # bus into two pairs); else judged on the transceiver's own bus pins, naming those nets
+        # One result per transceiver bus: its own pin pair, or a CAN pair reached from that pair
+        # through series parts (a choke splits one bus into two pairs) when that pair holds the
+        # terminator; another transceiver's pair is never credited. With no pin pair of its own
+        # (a placeholder), credited by a terminated CAN pair (fitted first, else a DNP option).
         own = []
         if ctx and can.get("transceiver"):
             own = list(can_pin_pair(ctx, can["transceiver"]) or ())
-        dp = (next((d for d in can_dps if set(own) & {d.get("positive"), d.get("negative")}), None)
-              or next((d for d in can_dps if d.get("has_termination")), None)
+        if own:
+            reach_h, reach_l = _reached(own[0]), _reached(own[1])
+            near = [d for d in can_dps
+                    if set(own) & {d.get("positive"), d.get("negative")}
+                    or (d.get("positive") in reach_h and d.get("negative") in reach_l)
+                    or (d.get("negative") in reach_h and d.get("positive") in reach_l)]
+            own_dp = next((d for d in near if set(own) & {d.get("positive"), d.get("negative")}), None)
+            fitted = bool(can.get("termination"))
+            dp = None
+            if not fitted:
+                dp = next((d for d in near if d.get("has_termination")), None)
+                if dp is None and not can.get("termination_dnp"):
+                    dp = next((d for d in near if d.get("termination")), None)
+            dp = dp or own_dp
+            if dp:
+                _judge_dp(dp, fitted and set(own) == {dp.get("positive"), dp.get("negative")})
+            elif tuple(own) not in judged:
+                judged.add(tuple(own))
+                _judge(own, fitted, None, can.get("termination_dnp"))
+            return
+        dp = (next((d for d in can_dps if d.get("has_termination")), None)
               or next((d for d in can_dps if d.get("termination")), None))
         if dp:
-            _judge_dp(dp, bool(can.get("termination"))
-                      and set(own) == {dp.get("positive"), dp.get("negative")})
-        elif tuple(own) not in judged or not own:
-            judged.add(tuple(own))
-            _judge(own or ([can_dps[0].get("positive"), can_dps[0].get("negative")] if can_dps else []),
+            _judge_dp(dp)
+        else:
+            _judge([can_dps[0].get("positive"), can_dps[0].get("negative")] if can_dps else [],
                    bool(can.get("termination")), None, can.get("termination_dnp"))
 
     for can in can_entries:
@@ -1527,7 +1573,9 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
                 judged.add(pair)
                 _judge(list(pair), bool(can.get("termination")), None, can.get("termination_dnp"))
         elif can.get("transceiver"):
-            _judge_unnamed_bus(can)
+            # an unfitted transceiver's bus is judged only when the board has no other CAN result
+            if can["transceiver"] not in unfitted:
+                _judge_unnamed_bus(can)
         elif net in canh or net in canl:
             # An unpaired bus line is judged alone only when its bus is unambiguous (at most one CANL net)
             if len(canl) <= 1 and (net,) not in judged:
@@ -1536,7 +1584,7 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
         # TX/RX nets are the transceiver's logic side: no termination of their own
     if can_entries and len(findings) == findings_before_can:
         # CAN on the board but no bus net named CANH/CANL (TX/RX only, or a CAN_P/CAN_N pair)
-        _judge_unnamed_bus(can_entries[0])
+        _judge_unnamed_bus(next((c for c in can_entries if c.get("transceiver")), can_entries[0]))
 
     if not findings:
         return {}
