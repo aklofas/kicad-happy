@@ -528,7 +528,7 @@ def _group_of(ctx: AnalysisContext, ref: str) -> dict | None:
 
 def group_reps(ctx: AnalysisContext, components: list[dict]) -> list[dict]:
     """``components`` with each parallel group reduced to its representative (first ref);
-    groups whose value is unknown and DNP parts beside fitted ones are dropped."""
+    groups whose value is unknown and unfitted parts beside fitted ones are dropped."""
     out = []
     seen: set[str] = set()
     for c in components:

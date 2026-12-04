@@ -399,7 +399,7 @@ def detect_voltage_dividers(ctx: AnalysisContext) -> dict:
                     # Not a divider, but its resistors stay claimed (see drop_series_input_pairs)
                     series_input = (not ctx.is_power_net(top_net)
                                     and _divider_fed_at_mid(ctx, top_net, mid_net, arm_refs))
-                    # The arms and any DNP part beside them are not mid-point connections
+                    # The arms and any unfitted part beside them are not mid-point connections
                     groups = parallel_groups(ctx, "resistor")
                     arm_nets = {groups[r]["nets"] for r in (r_top_ref, r_bot_ref) if r in groups}
                     if mid_net in ctx.nets:
@@ -1112,9 +1112,8 @@ def _load_legs(load_caps: list[dict]) -> list[float]:
 
 
 def _not_a_load_cap(ctx: AnalysisContext, ref: str) -> bool:
-    """An unfitted capacitor, or a DNP option beside a fitted one: it loads no crystal leg."""
-    return (parallel_groups(ctx, "capacitor").get(ref, {}).get("excluded", False)
-            or not is_fitted(ctx.comp_lookup.get(ref) or {}))
+    """An unfitted capacitor loads no crystal leg."""
+    return not is_fitted(ctx.comp_lookup.get(ref) or {})
 
 
 # Active-oscillator words, read in the value and the whole lib_id (the stock "Oscillator" library).

@@ -182,6 +182,17 @@ def _crystal(fit):
             [(f["rule_id"], f["components"]) for f in validate_crystal_load_caps(ctx, xtals)])
 
 
+def _ic_crystal_pins(fit, unfitted=("C1", "C2")):
+    """An MCU's OSC_IN / OSC_OUT pins with a 22 pF cap to GND on each, ``fit`` on ``unfitted``."""
+    comps = [_part("U1", "ic", "MCU")] + [_part(r, "capacitor", "22p", fit if r in unfitted else None)
+                                          for r in ("C1", "C2")]
+    ctx = _ctx(comps, [("XI", [("U1", "1", "OSC_IN", "input"), ("C1", "1", "", P)]),
+                       ("XO", [("U1", "2", "OSC_OUT", "output"), ("C2", "1", "", P)]),
+                       ("GND", [("C1", "2", "", P), ("C2", "2", "", P)])])
+    return [(x["reference"], x.get("type"), [c["ref"] for c in x["load_caps"]], x.get("effective_load_pF"))
+            for x in sd.detect_crystal_circuits(ctx)]
+
+
 def _rf_pi(fit):
     """Antenna AE1 -> C1 1p shunt, L1 3.9n series, C2 1p shunt (``fit``) -> SX1276 RFI."""
     comps = [_part("AE1", "other", "Antenna"), _part("U1", "ic", "SX1276"), _part("C1", "capacitor", "1p"),
@@ -249,6 +260,13 @@ class UnfittedPartsFormNoCircuit(unittest.TestCase):
         self.assertEqual(_crystal({}), ([("Y1", ["C1", "C2"], "out_of_spec")], [("XT-001", ["Y1", "C1", "C2"])]))
         self._each_unfitted(_crystal, ([("Y1", [], None)], []))
 
+    def test_crystal_pins_of_an_ic_leave_out_unfitted_load_caps(self):
+        # 22p per leg: 22 * 22 / 44 + 3 pF stray = 14 pF; one leg left is no crystal circuit
+        self.assertEqual(_ic_crystal_pins({}), [("U1", "ic_crystal_pins", ["C1", "C2"], 14.0)])
+        for unfitted in (("C1", "C2"), ("C2",)):
+            with self.subTest(unfitted=unfitted):
+                self._each_unfitted(lambda fit: _ic_crystal_pins(fit, unfitted), [])
+
     def test_rf_matching_network_leaves_out_an_unfitted_shunt(self):
         self.assertEqual(_rf_pi({}), [("pi_match", ["C1", "L1", "C2"], ["AE1", "U1", "C1", "L1", "C2"])])
         self._each_unfitted(_rf_pi, [("L_match", ["C1", "L1"], ["AE1", "U1", "C1", "L1"])])
@@ -264,8 +282,8 @@ class UnfittedPartsFormNoCircuit(unittest.TestCase):
 
     def test_part_left_out_of_the_bom_but_fitted_is_kept(self):
         # a test point, a mechanical part or a board-edge part is out of the BOM yet on the board
-        for build in (_sense_divider, _parallel_arm, _chain, _lc, lambda fit: _lc(fit, "C1"), _crystal, _rf_pi,
-                      _shunt, _derating):
+        for build in (_sense_divider, _parallel_arm, _chain, _lc, lambda fit: _lc(fit, "C1"), _crystal,
+                      _ic_crystal_pins, _rf_pi, _shunt, _derating):
             with self.subTest(build=build):
                 fitted = build({})
                 self.assertTrue(fitted)
