@@ -106,6 +106,25 @@ def _symbol_name(lib_low: str) -> tuple[str, str]:
     return nick, sym
 
 
+# A trimmer or potentiometer named by its footprint library or description (Bourns 3296W on
+# Potentiometer_THT, "Through Hole Trimmer Pot").
+_POT_DESCRIPTION = re.compile(r"trimmer|trim\s*pot|trimpot|potentiometer|(?<![a-z])poti?(?![a-z])")
+
+
+def _pot_evidence(sym: str, fp_low: str, desc_low: str) -> bool:
+    """A trimmable resistor or potentiometer: a trim symbol (Device:R_Trim), a Potentiometer_*
+    footprint library, or a description that says trimmer or potentiometer."""
+    return ("trim" in sym or fp_low.startswith("potentiometer")
+            or bool(_POT_DESCRIPTION.search(desc_low)))
+
+
+# An inductance written in the value: 22uH, 10 µH, or a bare 22u / 2u2 / 1m5.
+_INDUCTANCE_VALUE = re.compile(r"\d\s*[pnuµμm]?h\b|^\d+([.,]\d+)?\s*[nuµμm]$"
+                               r"|^\d+[nuµμm]\d+$")
+# A capacitance with its farad unit: 5pF, 0.1 uF, 100nF.
+_CAPACITANCE_VALUE = re.compile(r"^\d+([.,]\d+)?\s*[pnuµμ]f(?![a-z])")
+
+
 def _symbol_designator(lib_low: str) -> str | None:
     """The reference letter a symbol's own name stands for: C for Device:C or C_0402, D for a
     diode or LED_Small, Q for Q_NPN_BEC or BJT_NPN, R and L for the resistor and inductor
@@ -128,13 +147,16 @@ def _v_letter_part(prefix: str, lib_low: str, val_low: str, fp_low: str, desc_lo
     """What a part whose type comes from a bare V reference letter is. The letter alone does
     not make a varistor (KiCad's varistor is RV, its V symbols are sources): a varistor word
     in the symbol, value, footprint or description does (None keeps varistor). Otherwise a
-    SPICE source is "other"; a symbol that names a letter returns that letter; a logic,
-    protection or other IC library or a 74/40/45-family value is "ic"; GOST VD and VT name a
-    diode and a transistor on a part with at most 4 and 6 pins; an ESD/TVS/protection
-    nickname or value left over is "ic". A part nothing names is "other"."""
+    trimmer or potentiometer (a trim symbol, a Potentiometer footprint, a description that
+    says so) is a resistor; a SPICE source is "other"; a symbol that names a letter returns
+    that letter; a logic, protection or other IC library or a 74/40/45-family value is "ic";
+    GOST VD and VT name a diode and a transistor on a part with at most 4 and 6 pins; an
+    ESD/TVS/protection nickname or value left over is "ic". A part nothing names is "other"."""
     nick, sym = _symbol_name(lib_low)
     if _VARISTOR_WORD.search(" ".join((lib_low, val_low, fp_low, desc_low))) or sym == "vr":
         return None
+    if _pot_evidence(sym, fp_low, desc_low):
+        return "R"
     if _SPICE_SOURCE_SYMBOL.match(sym):
         return "other"
     letter = _symbol_designator(lib_low)
@@ -250,6 +272,12 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             return _override
         if "circuitbreaker" in lib_low or "circuit_breaker" in lib_low:
             return "switch"
+        # A capacitor symbol outranks a resistor, thermistor or diode prefix (RS.C3 or CR1 on
+        # Device:C). A bare R keeps its letter: EMC passes a footprint library here, and an
+        # R part on a capacitor footprint is a resistor.
+        if (prefix != "R" and result in ("resistor", "resistor_network", "thermistor", "diode")
+                and _symbol_designator(lib_low) == "C"):
+            return "capacitor"
         # Crystal/oscillator override: Q-prefix crystals (Q for quartz),
         # CR-prefix oscillators, or any prefix where lib_id clearly says crystal/oscillator
         if result not in ("crystal", "oscillator"):
@@ -257,10 +285,12 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             has_osc = "oscillator" in lib_low
             if has_xtal:
                 return "crystal"
-            if has_osc:
+            # an oscillator word in a resistor, capacitor or connector's library is the sheet or
+            # block it sits in (Altium "Local Oscillator_2_RES_0"), not the part
+            if has_osc and result not in ("resistor", "capacitor", "connector"):
                 return "oscillator"
         # Description-based oscillator detection for custom lib symbols
-        if result not in ("crystal", "oscillator"):
+        if result not in ("crystal", "oscillator", "resistor", "capacitor", "connector"):
             _desc_low = description.lower() if description else ""
             if any(x in _desc_low for x in ("oscillator", "clock oscillator",
                                               "mems oscillator", "tcxo", "vcxo", "ocxo")):
@@ -280,8 +310,11 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                         if pins is None or _has_clock_pin or len(pins) <= 4:
                             return "oscillator"
         if result == "varistor":
+            _desc_low = (description or "").lower()
             if ("r_pot" in lib_low or "pot" in lib_low or "potentiometer" in lib_low
-                    or "potentiometer" in val_low):
+                    or "potentiometer" in val_low
+                    or (not _VARISTOR_WORD.search(" ".join((lib_low, val_low, fp_low, _desc_low)))
+                        and _pot_evidence(_symbol_name(lib_low)[1], fp_low, _desc_low))):
                 return "resistor"
             not_varistor = _v_prefix_jumper_or_connector(val_low, lib_low, fp_low)
             if not_varistor:
@@ -328,7 +361,11 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                                                "sk9822", "ws2811", "neopixel")):
             return "led"
         if result == "inductor":
-            if any(x in lib_low or x in val_low for x in ("ferrite", "bead")):
+            # A ferrite-core inductor symbol (Device:L_Ferrite, L_Core_Ferrite) with an
+            # inductance in its value is an inductor; a bead word, or a ferrite symbol whose
+            # value states no inductance (600R, BLM18), is a bead.
+            if ("bead" in lib_low or "bead" in val_low or "ferrite" in val_low
+                    or ("ferrite" in lib_low and not _INDUCTANCE_VALUE.search(val_low.strip()))):
                 return "ferrite_bead"
             # Ferrite bead impedance notation (600R/200mA, 120R@100MHz, 330 OHM@100MHZ)
             # A value that states an inductance is an inductor, whatever DCR or rating follows.
@@ -496,6 +533,9 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             if letter and result not in ("capacitor", "varistor"):
                 return classify_component(letter + "1", lib_id, value, False, footprint,
                                           in_bom, description, pins)
+            # A value with a farad unit outranks an R first letter (RF-C10 valued 5pF)
+            if not letter and result == "resistor" and _CAPACITANCE_VALUE.match(val_lower.strip()):
+                return "capacitor"
             if result == "transformer":
                 if "tvs" in lib_lower or "tvs" in val_lower:
                     return "diode"

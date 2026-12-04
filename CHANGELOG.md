@@ -201,6 +201,9 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - An IC on the supply rail or ground behind a buzzer's series resistor is no longer named as its driver, and no longer marks the buzzer as driven straight from a GPIO.
 - PU-001 no longer asks for a pull-up on pins whose name merely ends in OD (QOD quick-output-discharge, VOD, FOD, RF_MOD, a battery protector's OD gate drive); names that end in a separate OD word (`PWRONRSTN_OD`) and `…GOOD` pins are still checked.
 - PU-001 no longer sizes the top resistor of a divider into a pin that is not an output (an enable-threshold divider) as a pull-up, too strong or too weak; on an output pin (an open-collector PG) the resistor is still the pull-up and is checked.
+- Inductors drawn with KiCad's ferrite-core inductor symbols are no longer reported as ferrite beads when their value gives an inductance.
+- Trimmers and potentiometers on RV, V or VR references, and capacitors drawn on CR or RS references, get their real part type.
+- Resistors, capacitors and headers whose symbol name or description mentions an oscillator (an imported symbol named after its sheet) are no longer reported as oscillators.
 
 ### Documentation
 
