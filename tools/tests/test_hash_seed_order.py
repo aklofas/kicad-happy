@@ -57,17 +57,19 @@ print(json.dumps(ctx.nq.trace_through("N_E", "U1")))
         self.assertSeedsAgree(code, ["N_A", "N_B", "N_C", "N_D", "N_F", "N_G", "N_H"])
 
     def test_regulator_inductor_found_through_the_ic(self):
-        # SW carries no inductor; NET_A..NET_D each carry a different one. The str-smallest
-        # other net with an inductor wins: NET_A -> L4, whose pin 1 (away from SW) is OUT_A.
+        # SW carries no inductor; NET_A..NET_D, each on another switch pin of the part, each
+        # carry a different one. The str-smallest such net with an inductor wins: NET_A -> L4,
+        # whose pin 1 (away from SW) is OUT_A.
         code = """
 from signal_detectors import detect_power_regulators
 comps = [{"reference": "U1", "type": "ic", "value": "BUCK1", "pins": [1]}]
 nets = {"+5V": [("U1", "1", "VIN", "power_in")],
         "GND": [("U1", "2", "GND", "power_in")],
         "SWN": [("U1", "3", "SW", "output")]}
-for i, (net, ind) in enumerate((("NET_B", "L1"), ("NET_D", "L2"), ("NET_C", "L3"), ("NET_A", "L4"))):
+for i, (net, ind, pin) in enumerate((("NET_B", "L1", "SW2"), ("NET_D", "L2", "LX2"),
+                                     ("NET_C", "L3", "SW3"), ("NET_A", "L4", "LX3"))):
     comps.append({"reference": ind, "type": "inductor", "value": "10u"})
-    nets[net] = [("U1", str(4 + i), "IO%d" % i, "passive"), (ind, "2", "~", "passive")]
+    nets[net] = [("U1", str(4 + i), pin, "passive"), (ind, "2", "~", "passive")]
     nets["OUT_" + net[-1]] = [(ind, "1", "~", "passive")]
 regs = detect_power_regulators(ctx_of(comps, nets), [])
 print(json.dumps([[r["ref"], r.get("inductor"), r.get("output_rail")] for r in regs]))

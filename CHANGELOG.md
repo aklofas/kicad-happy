@@ -229,6 +229,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - More P-channel MOSFETs named only by their part number (Si7463DP, BSS308PE, DMG3415U, AOD417, SQJ407EP and others) or by a generic P symbol name such as MOSFET-P_DFN2015 are read as P-channel, and a P-channel MOSFET whose source sits on ground no longer reports its drain as a power net.
 - A diode across a MOSFET's drain and source counts as its flyback diode only on a bridge leg; a lone switch's flyback diode must run from its drain to the supply (or from ground to a P-channel drain). Diodes whose pins are named A and C are now judged by direction, and BZY zeners are treated as clamps.
 - An RS-485 transceiver, level translator, analog switch or regulator whose description mentions its own ESD or overcurrent protection keeps its own function class instead of `protection`; Si533xx clock buffers, FSUSB USB switches, ADuM isolators and TP4056 chargers are no longer credited as a differential pair's ESD clamp.
+- A part with a pin named SW or PH that is not a converter (a PLL's fast-lock switch, a motor driver's phase pin, a clock pin) is no longer reported as a regulator because an inductor sits on one of its other pins; a converter's inductor is looked for on its switch, input and output pins only.
 
 ### Documentation
 

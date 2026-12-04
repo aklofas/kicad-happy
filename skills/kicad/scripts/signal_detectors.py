@@ -2193,8 +2193,8 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
             sw_net_name = sw_pin[1]
             sw_has_inductor = bool(ctx.nq and ctx.nq.inductors_on_net(sw_net_name, exclude_ref=ref))
             if not sw_has_inductor and ctx.nq:
-                # Try 1-hop through connectors/hierarchical pins
-                for other_net in ctx.nq.trace_through(sw_net_name, ref):
+                # Try the part's other switch, input and output pins (SW1 / SW2 on separate nets)
+                for other_net in _other_switch_pin_nets(ctx, ref, sw_net_name):
                     if ctx.nq.inductors_on_net(other_net):
                         sw_has_inductor = True
                         break
@@ -2209,6 +2209,31 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
         bootstrap_pin=bool(boot_pin) or (not is_mcu and any(
             _is_bootstrap_pin(ctx, ref, net, pname) for pname, (net, _) in ic_pins.items() if net)),
     )
+
+
+# Regulator pin names (digits and a trailing _ stripped) through which the switch-node search may
+# reach the inductor on another net of the part: a second switch pin, an input, an output, a
+# feedback or a bootstrap pin. Not an RF output, a supply or a data pin.
+_REGULATOR_ROLE_PINS = frozenset({"SW", "LX", "PH", "VLX", "VIN", "IN", "VI", "PVIN", "AVIN", "INPUT",
+                                  "VOUT", "VO", "OUT", "OUTPUT", "FB", "VFB", "BST", "BOOT", "CBST"})
+
+
+def _other_switch_pin_nets(ctx: AnalysisContext, ref: str, sw_net: str) -> list[str]:
+    """The part's other nets whose pin plays a regulator role (SW2 on its own net, a buck's VIN or
+    VOUT, a mis-wired BST), sorted: where the switch-node search may find the inductor."""
+    out = set()
+    for net, _ in ctx.ref_pins.get(ref, {}).values():
+        if not net or net == sw_net:
+            continue
+        for p in ctx.nets.get(net, {}).get("pins", []):
+            if p.get("component") != ref:
+                continue
+            name = (p.get("pin_name") or "").upper()
+            base = name.rstrip("0123456789").rstrip("_")
+            if (({x.strip() for x in name.split("/")} | {base}) & _REGULATOR_ROLE_PINS
+                    or base.startswith(("SW", "LX"))):
+                out.add(net)
+    return sorted(out)
 
 
 # Common feedback reference voltages, tried in order when the part is not known.
@@ -2319,8 +2344,8 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
         inductor_ref = None
         inductors = ctx.nq.inductors_on_net(sw_net, exclude_ref=ref) if ctx.nq else []
         if not inductors and ctx.nq:
-            # Try 1-hop through connectors for modular designs
-            for other_net in ctx.nq.trace_through(sw_net, ref):
+            # Try the part's other switch, input and output pins (SW1 / SW2 on separate nets)
+            for other_net in _other_switch_pin_nets(ctx, ref, sw_net):
                 inductors = ctx.nq.inductors_on_net(other_net)
                 if inductors:
                     break
