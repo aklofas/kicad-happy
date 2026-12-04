@@ -287,6 +287,11 @@ def _is_isolated_rail_name(net: str) -> bool:
     return _ISOLATED_RAIL.search(net.upper()) is not None
 
 
+# TRACO's isolated converters carry TEN or TMR series names; its TSR regulators and chokes do not.
+# TMR 2WISM and TEN 5WI datasheets: "I/O isolation 1500 VDC"; TSR 1E datasheet: "Non-Isolated DC/DC Converter".
+_TRACO_ISOLATED = re.compile(r"(?<![a-z])(?:ten|tmr)[\s_-]?\d")
+
+
 def detect_isolation_barriers(ctx: AnalysisContext) -> list[dict]:
     """Detect galvanic isolation domains."""
     isolation_barriers: list[dict] = []
@@ -311,16 +316,22 @@ def detect_isolation_barriers(ctx: AnalysisContext) -> list[dict]:
             # maker names (Converter_DCDC_Isolated, recom) from the whole lib_id.
             iso_keywords = (
                 "adum", "iso7", "iso15", "adm268", "adm248",
-                "pc817", "tlp", "r1sx", "am1s", "tmu", "iec",
+                "pc817", "tlp", "r1sx", "am1s",
             )
             iso_words = ("optocoupl", "opto_isolat", "isolated", "isol_dc", "dcdc_iso",
-                         "traco", "recom", "murata")
+                         "recom", "murata")
 
             isolation_components = []
             for c in ctx.components:
-                part = (c.get("value", "") + " " + symbol_name(c.get("lib_id", ""))).lower()
-                val = (c.get("value", "") + " " + c.get("lib_id", "")).lower()
+                if c["type"] == "power_symbol":
+                    continue
+                lib_id = c.get("lib_id", "")
+                part = (c.get("value", "") + " " + symbol_name(lib_id)).lower()
+                # A rescue library's nickname names the project, not a part category.
+                lib_text = symbol_name(lib_id) if lib_id.split(":", 1)[0].lower().endswith("-rescue") else lib_id
+                val = (c.get("value", "") + " " + lib_text).lower()
                 if (any(k in part for k in iso_keywords) or any(k in val for k in iso_words)
+                        or ("traco" in val and _TRACO_ISOLATED.search(part))
                         or c["type"] == "optocoupler"):
                     isolation_components.append({
                         "reference": c["reference"],
@@ -4509,7 +4520,8 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
 
 _AUDIO_AMP_KEYWORDS = (
     "tpa31", "tpa32", "tpa62", "tpa60",
-    "max983", "max984",
+    # MAX97220 datasheet (headphone amplifier), MAX9716/MAX9717 datasheet (BTL audio power amplifier).
+    "max983", "max984", "max97",
     "lm386", "lm48",
     "pam84", "pam83",
     "tas57", "tas21", "tas58",
@@ -6018,7 +6030,7 @@ def detect_transformer_feedback(ctx: AnalysisContext) -> list[dict]:
     results: list[dict] = []
     controllers = [ic for ic in get_unique_ics(ctx) if match_ic_keywords(ic, _FLYBACK_CONTROLLER_KEYWORDS)]
     optocouplers = [c for c in ctx.components
-                    if match_ic_keywords(c, _OPTOCOUPLER_KEYWORDS)
+                    if c.get('type') == 'optocoupler' or match_ic_keywords(c, _OPTOCOUPLER_KEYWORDS)
                     or 'optocoupler' in (c.get('lib_id', '') + c.get('value', '')).lower()]
     tl431s = [c for c in ctx.components
               if match_ic_keywords(c, _TL431_KEYWORDS) or 'tl431' in c.get('value', '').lower()]
@@ -6316,7 +6328,7 @@ _AUDIO_CODEC_KEYWORDS = (
     'wm8', 'wm8960', 'wm8978', 'wm8731', 'wm8994',
     'sgtl5000', 'tlv320', 'cs42', 'cs43', 'cs47',
     'es8388', 'es8311', 'es7210',
-    'max9', 'max98',
+    'max98',
     'ssm26', 'adau17',
     'ak4', 'ak5',
     'pcm51', 'pcm17', 'pcm29', 'pcm31',
