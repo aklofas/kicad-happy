@@ -264,6 +264,17 @@ class DiffPairEsdCredit(unittest.TestCase):
         self.assertFalse(p["has_esd"])
         self.assertNotIn("esd_protection", p)
 
+    def test_part_keywords_for_clock_buffer_usb_switch_and_isolator_are_not_clamps(self):
+        # Only ground and the two pair lines touch each part, as for an unnamed array.
+        for ref, value, lib in (("U12", "Si53322-B-GM", "project:Si53322"),
+                                ("U13", "FSUSB42UMX", "project:FSUSB42"),
+                                ("U14", "ADUM4160BRWZ", "project:ADUM4160")):
+            p = self._switch_pair(_comp(ref, "ic", value, lib,
+                                        [("1", "D+", "passive"), ("2", "D-", "passive"),
+                                         ("3", "GND", "passive")]), steered=False)
+            self.assertFalse(p["has_esd"], value)
+            self.assertNotIn("esd_protection", p)
+
 
 if __name__ == "__main__":
     unittest.main()

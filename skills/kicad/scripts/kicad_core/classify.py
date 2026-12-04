@@ -641,6 +641,11 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
     return "other"
 
 
+# Words naming an IC's own function ahead of a "protection" it mentions.
+_OWN_FUNCTION_WORDS = ("transceiver", "rs-485", "rs485", "rs-422", "translator", "mux",
+                       "isolator", "regulator", "ldo", "buck", "boost", "load switch")
+
+
 def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
     """Classify an IC's functional role from its lib_id, value, and description.
 
@@ -700,7 +705,9 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
     # Clock / oscillator / PLL
     if any(k in combined for k in ("clock", "pll", "si5351", "cdce", "lmk0",
                                     "ics5", "clock_generator", "clock_buffer",
-                                    "timer_", "si544", "ds1085")):
+                                    "timer_", "si544", "ds1085",
+                                    # Skyworks Si53320-28 data sheet Rev 1.2 p.1: fanout clock buffers
+                                    "si533")):
         return "clock"
 
     # Sensor
@@ -711,10 +718,13 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
                                     "ina3", "max31", "thermocouple", "rtd")):
         return "sensor"
 
-    # Protection (ESD, TVS array, overvoltage, overcurrent)
+    # Protection (ESD, TVS array, overvoltage, overcurrent). A bare "protection" does not
+    # count when the text names the part's own function: transceivers, translators,
+    # switches, isolators and regulators mention their own ESD or overcurrent protection.
     if any(k in combined for k in ("esd_protection", "tvs_array", "usblc",
                                     "tpd4e", "prtr5v", "sp0505", "pesd",
-                                    "ip4220", "sn65220", "protection")):
+                                    "ip4220", "sn65220", "power_protection:")) or (
+            "protection" in combined and not any(k in combined for k in _OWN_FUNCTION_WORDS)):
         return "protection"
 
     # Communication (after MCU to avoid false positives on MCU descriptions)
@@ -733,7 +743,10 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
                                     "power_supervisor", "supervisor", "voltage_reference",
                                     "ams1117", "lm317", "tps5", "tps6", "tps7",
                                     "mp1584", "mp2359", "lt308", "ltc36",
-                                    "mcp1640", "mcp1603")):
+                                    "mcp1640", "mcp1603",
+                                    # NanJing Top Power TP4056 data sheet p.1: 1A standalone
+                                    # linear Li-ion battery charger
+                                    "tp4056")):
         return "power_management"
 
     # Interface (level shifters, buffers, muxes, I/O expanders)
@@ -741,7 +754,10 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
                                     "multiplexer", "demux", "io_expander",
                                     "logic_level", "74hc", "74lvc", "74ahc",
                                     "txb0", "txs0", "pca953", "pca955",
-                                    "mcp23", "pcf857", "tca6")):
+                                    "mcp23", "pcf857", "tca6",
+                                    # onsemi FSUSB42/D Rev 3 p.1: two-port USB 2.0 switch;
+                                    # ADI ADuM4160 data sheet Rev E p.1: USB digital isolator
+                                    "fsusb", "adum")):
         return "interface"
 
     return "other_ic"
