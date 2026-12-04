@@ -282,8 +282,9 @@ def detect_voltage_dividers(ctx: AnalysisContext) -> dict:
 
     # ---- Voltage Dividers ----
     # Two resistors in series between different nets, with a mid-point net; parallel
-    # resistors on one arm count as one equivalent resistor
-    resistors = group_reps(ctx, get_components_by_type(ctx, "resistor", with_parsed_values=True))
+    # resistors on one arm count as one equivalent resistor. Unfitted parts form no divider.
+    resistors = group_reps(ctx, [c for c in get_components_by_type(ctx, "resistor", with_parsed_values=True)
+                                 if is_fitted(c)])
     resistor_nets, net_to_resistors = index_two_pin_components(ctx, resistors)
 
     # Check pairs of resistors that share a net (potential dividers)
@@ -525,8 +526,9 @@ def _merge_series_dividers(voltage_dividers: list[dict], ctx: AnalysisContext) -
     to exactly 2 resistors and no IC/active pins), extend the chain through
     it, combining series resistances.
     """
-    # Build resistor-net index (one entry per parallel group)
-    all_resistors = group_reps(ctx, get_components_by_type(ctx, "resistor", with_parsed_values=True))
+    # Build resistor-net index (one entry per parallel group, fitted parts only)
+    all_resistors = group_reps(ctx, [c for c in get_components_by_type(ctx, "resistor", with_parsed_values=True)
+                                     if is_fitted(c)])
     resistor_nets, net_to_resistors = index_two_pin_components(ctx, all_resistors)
 
     # An IC placed without its pins (an unresolved legacy symbol) may sit on any net.
@@ -924,9 +926,11 @@ def _is_ac_ground(ctx: AnalysisContext, net: str) -> bool:
 
 
 def detect_lc_filters(ctx: AnalysisContext) -> list[dict]:
-    """Detect LC filters."""
-    capacitors = group_reps(ctx, get_components_by_type(ctx, "capacitor", with_parsed_values=True))
-    inductors = group_reps(ctx, get_components_by_type(ctx, ("inductor", "ferrite_bead"), with_parsed_values=True))
+    """Detect LC filters. Unfitted parts form no filter."""
+    capacitors = group_reps(ctx, [c for c in get_components_by_type(ctx, "capacitor", with_parsed_values=True)
+                                  if is_fitted(c)])
+    inductors = group_reps(ctx, [c for c in get_components_by_type(ctx, ("inductor", "ferrite_bead"),
+                                                                   with_parsed_values=True) if is_fitted(c)])
 
     # Collect LC pairs grouped by (inductor, shared_net). Multiple caps on
     # the same inductor output node are parallel decoupling, not separate
@@ -1107,8 +1111,10 @@ def _load_legs(load_caps: list[dict]) -> list[float]:
     return [leg["farads"] for leg in crystal_load_legs(load_caps)]
 
 
-def _dnp_cap_beside_fitted(ctx: AnalysisContext, ref: str) -> bool:
-    return parallel_groups(ctx, "capacitor").get(ref, {}).get("excluded", False)
+def _not_a_load_cap(ctx: AnalysisContext, ref: str) -> bool:
+    """An unfitted capacitor, or a DNP option beside a fitted one: it loads no crystal leg."""
+    return (parallel_groups(ctx, "capacitor").get(ref, {}).get("excluded", False)
+            or not is_fitted(ctx.comp_lookup.get(ref) or {}))
 
 
 # Active-oscillator words, read in the value and the whole lib_id (the stock "Oscillator" library).
@@ -1159,7 +1165,7 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
             for p in ctx.nets[net_name]["pins"]:
                 if (p["component"] != xtal["reference"]
                         and ctx.comp_lookup.get(p["component"], {}).get("type") == "capacitor"
-                        and not _dnp_cap_beside_fitted(ctx, p["component"])):
+                        and not _not_a_load_cap(ctx, p["component"])):
                     cap_ref = p["component"]
                     cap_val = ctx.parsed_values.get(cap_ref)
                     if cap_val:
@@ -1369,7 +1375,7 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
                 if not comp or comp["type"] != "capacitor":
                     continue
                 cap_ref = p["component"]
-                if cap_ref in detected_refs or _dnp_cap_beside_fitted(ctx, cap_ref):
+                if cap_ref in detected_refs or _not_a_load_cap(ctx, cap_ref):
                     continue
                 cap_val = ctx.parsed_values.get(cap_ref)
                 if cap_val and 5e-12 <= cap_val <= 50e-12:
@@ -1561,9 +1567,10 @@ def _opposite_input_reaches(ctx: AnalysisContext, ref: str, pin_key: str,
 def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
     """Detect current sense circuits."""
     current_sense: list[dict] = []
-    # Parallel shunts are one equivalent shunt
+    # Parallel shunts are one equivalent shunt; an unfitted shunt senses nothing
     shunt_candidates = [
-        c for c in group_reps(ctx, get_components_by_type(ctx, "resistor", with_parsed_values=True))
+        c for c in group_reps(ctx, [r for r in get_components_by_type(ctx, "resistor", with_parsed_values=True)
+                                    if is_fitted(r)])
         if 0 < group_value(ctx, c["reference"]) <= 0.5
     ]
 

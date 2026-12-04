@@ -923,7 +923,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
 
     # ---- Capacitor voltage derating ----
     for comp in components:
-        if comp["type"] != "capacitor":
+        if comp["type"] != "capacitor" or not is_fitted(comp):
             continue
         rated_v = _parse_voltage_rating(comp.get("value", ""))
         if not rated_v:
@@ -1069,7 +1069,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
 
     # ---- Resistor power dissipation check ----
     for comp in components:
-        if comp["type"] != "resistor":
+        if comp["type"] != "resistor" or not is_fitted(comp):
             continue
         pv = comp.get("parsed_value") or parse_value(comp.get("value", ""), "resistor")
         if not pv or pv <= 0:

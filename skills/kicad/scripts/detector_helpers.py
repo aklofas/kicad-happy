@@ -471,9 +471,9 @@ def parallel_groups(ctx: AnalysisContext, comp_type: str) -> dict[str, dict]:
     A group is ``{"refs": [sorted refs], "nets": (n1, n2), "value": float | None}``;
     ``refs[0]`` represents it.  Resistors and inductors combine as 1/sum(1/x), capacitors
     as sum(x); a lone member keeps its parsed value.  A member whose value did not parse
-    makes the value None.  A DNP part beside a fitted one maps to a one-ref group marked
-    ``"excluded"``.  Potentiometers and networks (not two pins) and parts sharing a
-    reference with another part have no group.
+    makes the value None.  An unfitted part (DNP or off the board) beside a fitted one maps
+    to a one-ref group marked ``"excluded"``.  Potentiometers and networks (not two pins)
+    and parts sharing a reference with another part have no group.
     """
     cache = ctx.parallel_group_cache
     if comp_type in cache:
@@ -492,7 +492,7 @@ def parallel_groups(ctx: AnalysisContext, comp_type: str) -> dict[str, dict]:
         if not n1 or not n2 or n1 == n2:
             continue
         key = frozenset((n1, n2))
-        by_nets.setdefault(key, {})[ref] = not comp.get("dnp")
+        by_nets.setdefault(key, {})[ref] = is_fitted(comp)
         nets_of.setdefault(key, (n1, n2))
     groups: dict[str, dict] = {}
     for key, members in by_nets.items():

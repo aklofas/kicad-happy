@@ -20,9 +20,9 @@ from kicad_core.classify import is_active_low_enable
 from kicad_core.parts import LED_VF_BY_COLOR, is_load_switch_part, led_color, lookup_regulator_vref
 from kicad_core.values import format_frequency, parse_value
 from kicad_core.netnames import parse_voltage_from_net_name
-from detector_helpers import (is_addressable_led, is_led_rail, is_type_c_rd, led_forward_voltage, led_string,
-                              match_family, match_ic_keywords, get_unique_ics, get_pin_net, part_label, symbol_name,
-                              type_c_cc_controller, type_c_rp, type_c_rp_rows)
+from detector_helpers import (is_addressable_led, is_fitted, is_led_rail, is_type_c_rd, led_forward_voltage,
+                              led_string, match_family, match_ic_keywords, get_unique_ics, get_pin_net, part_label,
+                              symbol_name, type_c_cc_controller, type_c_rp, type_c_rp_rows)
 from finding_schema import make_finding, make_provenance
 
 
@@ -1502,6 +1502,10 @@ def detect_rf_matching(ctx: AnalysisContext) -> list[dict]:
                         continue
                     comp = ctx.comp_lookup.get(cref)
                     if not comp:
+                        continue
+                    if comp["type"] in ("capacitor", "inductor", "ferrite_bead") and not is_fitted(comp):
+                        # an unfitted position is not part of the network, and nothing passes through it
+                        visited_refs.add(cref)
                         continue
                     if comp["type"] in ("capacitor", "inductor", "ferrite_bead"):
                         # Skip ferrite beads (EMI filtering, not RF matching)
