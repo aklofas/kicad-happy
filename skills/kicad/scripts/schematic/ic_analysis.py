@@ -4,6 +4,7 @@ from __future__ import annotations
 from kicad_types import (
     AnalysisContext,
 )
+from detector_helpers import is_fitted
 from kicad_core.coords import to_iu
 from schematic.connectivity import (
     get_net_neighbors,
@@ -330,7 +331,9 @@ def analyze_ic_pinouts(ctx: AnalysisContext,
                         })
 
             # Classify what's connected
-            connected_caps = [n for n in neighbor_summary if n["type"] == "capacitor"]
+            # an unfitted capacitor decouples nothing on the assembled board
+            connected_caps = [n for n in neighbor_summary if n["type"] == "capacitor"
+                              and is_fitted(comp_lookup.get(n["ref"]) or {})]
             connected_resistors = [n for n in neighbor_summary if n["type"] == "resistor"]
             connected_inductors = [n for n in neighbor_summary if n["type"] == "inductor"]
 

@@ -2683,7 +2683,7 @@ def _attach_regulator_capacitors(ctx: AnalysisContext, power_regulators: list[di
                 if cref == reg_ref or cref in seen_refs:
                     continue
                 comp = ctx.comp_lookup.get(cref)
-                if not comp or comp["type"] != "capacitor":
+                if not comp or comp["type"] != "capacitor" or not is_fitted(comp):
                     continue
                 # the cap's other pin must be ground -- a
                 # feedforward cap wired rail->FB (or similar) isn't a
@@ -2725,7 +2725,7 @@ def _attach_regulator_capacitors(ctx: AnalysisContext, power_regulators: list[di
                 if cref == reg_ref or cref in seen_refs_in:
                     continue
                 comp = ctx.comp_lookup.get(cref)
-                if not comp or comp["type"] != "capacitor":
+                if not comp or comp["type"] != "capacitor" or not is_fitted(comp):
                     continue
                 # same shunt-only guard as the output-cap collector.
                 other = [n for n in ctx.get_two_pin_nets(cref) if n != input_rail]
