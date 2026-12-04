@@ -3673,12 +3673,19 @@ def detect_bridge_circuits(ctx: AnalysisContext) -> tuple[list[dict], set, dict]
             if hi["source"] == lo["drain"]:
                 mid_net = hi["source"]
                 # A half bridge drives a load from its middle node. Two FETs stacked in a
-                # logic gate (an NMOS NAND pull-down) share a node nothing else reaches.
+                # logic gate (an NMOS NAND pull-down) share a node that reaches only other
+                # transistors of the gate, labelled or not; a label alone (the load on
+                # another sheet) counts when nothing else is on the node or the high side
+                # sits on a rail.
                 mid = ctx.nets.get(mid_net, {})
+                others = [p["component"] for p in mid.get("pins", [])
+                          if p["component"] not in (hi_ref, lo_ref)]
+                part_load = any((ctx.comp_lookup.get(c) or {}).get("type") != "transistor"
+                                for c in others)
+                label_load = bool(mid.get("labels")) and (
+                    not others or ctx.is_power_net(hi["drain"]))
                 if ((ctx.is_power_net(hi["drain"]) or ctx.is_ground(lo["source"]))
-                        and (mid.get("labels")
-                             or any(p["component"] not in (hi_ref, lo_ref)
-                                    for p in mid.get("pins", [])))):
+                        and (part_load or label_load)):
                     half_bridges.append({
                         "high_side": hi_ref,
                         "low_side": lo_ref,

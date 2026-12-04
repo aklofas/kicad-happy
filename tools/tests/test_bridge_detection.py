@@ -14,10 +14,10 @@ import signal_detectors as sd  # noqa: E402
 
 
 def _stack(top_drain="+12V", low_source="GND", mid_load=None, mid_label=False,
-           shunt_on=None, rails=("+12V", "+5V", "GND")):
+           shunt_on=None, mid_fet=False, rails=("+12V", "+5V", "GND")):
     """Q1 over Q2: Q1 drain on `top_drain`, Q1 source = Q2 drain = MID, Q2 source on
     `low_source`. `mid_load` adds an inductor L1 from MID to `top_drain`'s rail side;
-    `shunt_on` adds a shunt R2 from that net to GND; a top drain that is not a rail gets a
+    `mid_fet` adds a third NMOS Q3 from MID to ground; `shunt_on` adds a shunt R2 from that net to GND; a top drain that is not a rail gets a
     pull-up R1 to +5V."""
     comps = [
         {"reference": "Q1", "type": "transistor", "value": "2N7002",
@@ -43,6 +43,12 @@ def _stack(top_drain="+12V", low_source="GND", mid_load=None, mid_label=False,
                       "lib_id": "Device:L"})
         nets["MID"].append(("L1", "1", "~", "passive"))
         nets.setdefault(mid_load, []).append(("L1", "2", "~", "passive"))
+    if mid_fet:
+        comps.append({"reference": "Q3", "type": "transistor", "value": "2N7002",
+                      "lib_id": "Device:Q_NMOS_GDS"})
+        nets["GATE_C"] = [("Q3", "1", "G", "input")]
+        nets["MID"].append(("Q3", "3", "D", "passive"))
+        nets["GND"].append(("Q3", "2", "S", "passive"))
     if shunt_on:
         comps.append({"reference": "R2", "type": "resistor", "value": "0.01",
                       "lib_id": "Device:R"})
@@ -82,6 +88,23 @@ class HalfBridgeDetection(unittest.TestCase):
 
     def test_stack_whose_middle_node_carries_a_label_is_kept(self):
         pairs, _ = _stack(top_drain="Y", mid_label=True)
+        self.assertEqual(pairs, [("Q1", "Q2")])
+
+    def test_middle_node_reaching_only_a_third_fet_is_not_a_bridge(self):
+        pairs, switches = _stack(top_drain="Y", mid_fet=True)
+        self.assertEqual(pairs, [])
+        self.assertEqual(switches, {"Q1", "Q2", "Q3"})
+
+    def test_labelled_middle_node_reaching_only_fets_needs_a_rail_high_side(self):
+        pairs, _ = _stack(top_drain="Y", mid_label=True, mid_fet=True)
+        self.assertEqual(pairs, [])
+
+    def test_labelled_middle_node_reaching_only_fets_on_a_rail_is_kept(self):
+        pairs, _ = _stack(top_drain="+12V", mid_label=True, mid_fet=True)
+        self.assertEqual(pairs, [("Q1", "Q2")])
+
+    def test_paralleled_fets_driving_an_inductor_are_kept(self):
+        pairs, _ = _stack(top_drain="+12V", mid_load="LOAD", mid_fet=True)
         self.assertEqual(pairs, [("Q1", "Q2")])
 
     def test_bridge_on_a_supply_without_a_rail_name_is_kept(self):
