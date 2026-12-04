@@ -124,7 +124,7 @@ class RealDividersStay(unittest.TestCase):
         self.assertEqual(self._sense_with_top(top, labels), ["Voltage divider R1/R2"])
 
     def test_input_pins_named_like_sources_stay(self):
-        for name in ("MICBIAS", "VREF"):
+        for name in ("MICBIAS", "VREF", "VO", "VO1"):
             with self.subTest(pin=name):
                 top = [("U1", "CODEC", "1", name, "TOP", "input")]
                 self.assertEqual(self._sense_with_top(top), ["Voltage divider R1/R2"])

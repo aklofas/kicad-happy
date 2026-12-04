@@ -281,6 +281,48 @@ class GroundByEvidence(unittest.TestCase):
         self.assertNotIn("IN", by_net)
 
 
+class NegativeLabelOnVss(unittest.TestCase):
+    """A VSS net a label or a power symbol names as a negative voltage is that negative
+    supply; a board-ground symbol on it still makes it ground."""
+
+    def _ctx(self, label=None, symbol=None, ground_symbol=False):
+        comps = [_part("U1", "ic", "ADC", "A:A", [("1", "AVDD"), ("2", "VSSA")])]
+        vss = [_pin("U1", "2", "VSSA", "power_in")]
+        if symbol:
+            comps.append(_part("#PWR01", "power_symbol", symbol, "power:" + symbol, [("1", symbol)]))
+            vss.append(_pin("#PWR01", "1", symbol, "power_in"))
+        if ground_symbol:
+            comps.append(_part("#PWR02", "power_symbol", "GND", "power:GND", [("1", "GND")]))
+            vss.append(_pin("#PWR02", "1", "GND", "power_in"))
+        nets = {"+5V": [_pin("U1", "1", "AVDD", "power_in")], "VSSA": vss}
+        full = {n: {"name": n, "pins": ps, "point_count": 0, "no_connect": False,
+                    "has_pwr_flag": False, "labels": []} for n, ps in nets.items()}
+        if label:
+            full["VSSA"]["labels"] = [{"name": label, "type": "label"}]
+        return build_analysis_context(comps, full, {}, known_power_rails={"+5V", "VSSA"},
+                                      source="test")
+
+    def test_negative_label_makes_the_net_a_supply(self):
+        ctx = self._ctx(label="-5VA")
+        self.assertEqual(ctx.vss_supply_rails, {"VSSA"})
+        self.assertFalse(ctx.is_ground("VSSA"))
+
+    def test_negative_power_symbol_makes_the_net_a_supply(self):
+        ctx = self._ctx(symbol="-5V")
+        self.assertEqual(ctx.vss_supply_rails, {"VSSA"})
+        self.assertFalse(ctx.is_ground("VSSA"))
+
+    def test_positive_label_keeps_it_ground(self):
+        ctx = self._ctx(label="5VA")
+        self.assertEqual(ctx.vss_supply_rails, frozenset())
+        self.assertTrue(ctx.is_ground("VSSA"))
+
+    def test_a_ground_symbol_keeps_a_negative_label_ground(self):
+        ctx = self._ctx(label="-5VA", ground_symbol=True)
+        self.assertEqual(ctx.vss_supply_rails, frozenset())
+        self.assertTrue(ctx.is_ground("VSSA"))
+
+
 class EsdGapOnAZeroVoltNet(unittest.TestCase):
     """The ESD gap check reads nets by name; the schematic's 0 V rail entry tells it a net
     named otherwise (the SPICE ground 0, a board ground a label renames) is ground."""

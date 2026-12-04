@@ -458,8 +458,8 @@ def detect_voltage_dividers(ctx: AnalysisContext) -> dict:
 
 
 # An input-typed pin with one of these names may still source its net (a library that types
-# an output, a supply or a contact as an input): OUT, MICBIAS, VREF, a jack's TIP, VCC, V+.
-_SOURCE_LIKE_PIN = re.compile(r"OUT|BIAS|REF|TIP|RING|SLEEVE|^SW|^[AD]?V(?:CC|DD|IN|BAT|BUS|S|\+)")
+# an output, a supply or a contact as an input): OUT, MICBIAS, VREF, a jack's TIP, VCC, V+, VO.
+_SOURCE_LIKE_PIN = re.compile(r"OUT|BIAS|REF|TIP|RING|SLEEVE|^SW|^VO\d*$|^[AD]?V(?:CC|DD|IN|BAT|BUS|S|\+)")
 
 
 def _net_has_source(ctx: AnalysisContext, net: str, own_refs) -> bool:

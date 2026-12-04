@@ -19,7 +19,8 @@ from kicad_core.model import PinNetEntry
 from kicad_core.netquery import build_pin_to_net_map
 from kicad_core.netnames import (
     configured_rail_voltage, is_earth_name, is_ground_name, is_pin_gated_rail_name,
-    is_pin_guarded_signal, is_power_net_name, is_vss_name, names_own_pin, net_leaf, rail_matches,
+    is_pin_guarded_signal, is_power_net_name, is_vss_name, names_own_pin, net_leaf,
+    parse_voltage_from_net_name, rail_matches,
 )
 from kicad_core.diagnostics import record
 from kicad_core.values import AmbiguousValueSeparator, ambiguous_separator, parse_value
@@ -353,7 +354,8 @@ def vss_fed_from_negative_rail(ctx: AnalysisContext, name: str | None, feed_v: f
 
 def vss_supply_rail_nets(ctx: AnalysisContext) -> frozenset[str]:
     """Ground-named VSS nets that are a supply, not ground: a regulator output drives them or
-    the project config gives them a negative voltage.
+    the project config gives them a negative voltage, or a label or power symbol on the net
+    names a negative one (-5VA).
 
     A power output pin not itself named ground or VSS sits on the net, and its part has a
     pin on another, ground-named net (its own reference): a negative LDO's OUT on VSS, a
@@ -372,6 +374,12 @@ def vss_supply_rail_nets(ctx: AnalysisContext) -> frozenset[str]:
             found.add(name)
             continue
         if _carries_board_ground_symbol(ctx, info, shared_refs):
+            continue
+        evidence = ([lb.get("name") or "" for lb in info.get("labels") or []]
+                    + [p.get("pin_name") or "" for p in info.get("pins", [])
+                       if (p.get("component") or "").startswith("#PWR")])
+        if any((v := parse_voltage_from_net_name(x)) is not None and v < 0 for x in evidence):
+            found.add(name)
             continue
         for p in info.get("pins", []):
             pin_name = p.get("pin_name") or ""
