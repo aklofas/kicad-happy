@@ -770,6 +770,10 @@ def apply_capacitor_derating(results_dict, ctx: AnalysisContext | None = None):
     for rail_entry in results_dict.get("decoupling_analysis", []):
         rail_name = rail_entry.get("rail", "")
         v = rail_voltage.get(rail_name)
+        if not v and ctx is not None:
+            # No regulator output on the rail: take the rail map's voltage (its name, a config override)
+            rv = ctx.rail_voltage(rail_name)
+            v = abs(rv) if isinstance(rv, (int, float)) else None
         if not v:
             continue
         any_derated = False

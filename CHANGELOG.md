@@ -37,6 +37,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Fixed
 
+- Decoupling capacitors on a rail no regulator drives are derated at the voltage the rail's name (or a configured override) gives, so they get an applied voltage, derating factor and effective capacitance like the ones on a regulator output.
 - Net names such as `USB_2P0` or `PCIE_3P0` (a version) are no longer read as 2.0 V or 3.0 V, and a channel name such as `V-1` no longer marks a regulator output as negative.
 - Connectors whose symbol name counts N x 1 pins (CONN_3x1, JUMP_2x1, HEADER_2x01, Conn_02x01) are reported as single-row, not dual-row.
 - A VSS net that a label or a power symbol names as a negative voltage (-5VA) is read as that negative supply, not as ground, so the voltage dividers, RC filters and transistor circuits on it use the supply's voltage; a board-ground symbol on the net still makes it ground. A regulator's VO pin typed as an input no longer hides a feedback divider behind it.

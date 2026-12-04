@@ -133,5 +133,48 @@ class RailToRailDerating(unittest.TestCase):
         self.assertNotIn("SIG", f["summary"])
 
 
+class DecouplingRailDerating(unittest.TestCase):
+    PINS = {("C1", "1"): "+3V3", ("C1", "2"): "GND"}
+
+    def _run(self, regulators=(), rail_by_net=None, rail_ignore=(), rail_overrides=None):
+        ctx = _net_ctx(self.PINS)
+        ctx.rail_by_net = {"+3V3": 3.3} if rail_by_net is None else rail_by_net
+        ctx.rail_ignore = tuple(rail_ignore)
+        ctx.rail_overrides = rail_overrides or {}
+        cap = {"ref": "C1", "farads": 10e-6, "package": "0603", "dielectric": "X5R"}
+        results = {"power_regulators": list(regulators),
+                   "decoupling_analysis": [{"rail": "+3V3", "capacitors": [cap]}]}
+        apply_capacitor_derating(results, ctx)
+        return cap, results["decoupling_analysis"][0]
+
+    def test_rail_without_a_regulator_is_derated_at_its_rail_map_voltage(self):
+        cap, entry = self._run()
+        self.assertEqual(cap["applied_voltage_V"], 3.3)
+        self.assertLess(cap["effective_farads"], 10e-6)
+        self.assertLess(entry["total_effective_capacitance_uF"], 10.0)
+
+    def test_regulator_output_keeps_the_regulator_voltage(self):
+        reg = {"ref": "U1", "estimated_vout": 1.8, "output_rail": "+3V3", "output_capacitors": []}
+        cap, _ = self._run(regulators=[reg])
+        self.assertEqual(cap["applied_voltage_V"], 1.8)
+
+    def test_negative_rail_is_derated_at_its_magnitude(self):
+        cap, _ = self._run(rail_by_net={"+3V3": -5.0})
+        self.assertEqual(cap["applied_voltage_V"], 5.0)
+
+    def test_ignored_rail_is_not_derated(self):
+        cap, entry = self._run(rail_ignore=["+3V3"])
+        self.assertNotIn("applied_voltage_V", cap)
+        self.assertNotIn("total_effective_capacitance_uF", entry)
+
+    def test_configured_voltage_beats_the_rail_map(self):
+        cap, _ = self._run(rail_overrides={"+3V3": 3.0})
+        self.assertEqual(cap["applied_voltage_V"], 3.0)
+
+    def test_rail_without_a_voltage_is_left_alone(self):
+        cap, _ = self._run(rail_by_net={})
+        self.assertNotIn("applied_voltage_V", cap)
+
+
 if __name__ == "__main__":
     unittest.main()
