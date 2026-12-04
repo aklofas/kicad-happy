@@ -446,8 +446,11 @@ class OrderCodes(unittest.TestCase):
         # Wuxi I-Core AiP78xx 2025-05-B7 pp8-14. A bare code is any of these makers' or ST's parts.
         for part, volts in [("MC7815C", 15.0), ("MC7805BTG", 5.0), ("MC78L08_TO92", 8.0), ("MC78M12CDTG", 12.0),
                             ("uA7805", 5.0), ("\u00b5A7812", 12.0), ("\u03bcA7815", 15.0), ("UA78M33CDCYR", 3.3),
-                            ("UA78L05ACLPR", 5.0), ("KA78M05_TO252", 5.0), ("KA7812", 12.0), ("KA78L05AZ", 5.0), ("NJM7805SDL1-TE1", 5.0),
-                            ("AIP7805", 5.0), ("7805", 5.0), ("78L05", 5.0), ("78M09", 9.0), ("7815", 15.0)]:
+                            ("UA78L05ACLPR", 5.0), ("UA78L06ACLPR", 6.2), ("UA78L06CLP", 6.2), ("KA78M05_TO252", 5.0),
+                            ("KA7812", 12.0), ("KA78L05AZ", 5.0), ("NJM7805SDL1-TE1", 5.0), ("AIP7805", 5.0),
+                            ("7805", 5.0), ("78L05", 5.0), ("78M09", 9.0), ("7815", 15.0),
+                            # UA78L06 is 6.2 V (SLVS010X p8), KA78L06A and L78L06 6.0 V: the bare code reads 6.0
+                            ("78L06", 6.0)]:
             self.assertEqual(lookup_regulator_vref(part, ""), (volts, "fixed_suffix"), part)
             self.assertTrue(fixed_vout_is_table_code(part, ""), part)
 

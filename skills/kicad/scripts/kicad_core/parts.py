@@ -398,17 +398,18 @@ _OKI78_NAME = re.compile(r"OKI-78SR")
 _OKI78_CODE = re.compile(r"OKI-78SR-(3\.3|5|12)(?![\d.])")
 # Other makers' positive 78xx regulators, maker prefix + series -> {code: Vout}: onsemi MC7800/D Rev. 29
 # pp21-24 and MC78L00A/D Rev. 21 pp9-12 ordering information, MC78M00/D Rev. 29 pp2-6; TI uA7800 SLVS056P
-# pp5-10, UA78L SLVS010X pp4-12 (UA78L33 is 3.3 V), UA78M SLVS059V pp5-10 (UA78M33 is 3.3 V); Fairchild
-# KA78XXE Rev. 1.9 p1, KA78M05 Rev. 2.5 p1, KA78LXXA Rev. 1.0.5 p1; Nisshinbo NJM7800 Ver.1.2 pp2-5; Wuxi
-# I-Core AiP78xx 2025-05-B7 pp8-14. A bare code (7805, 78L05, 78M33) is any of these makers' or ST's L78
-# parts (above) with that code. µA upper-cases to a Greek capital mu.
+# pp5-10, UA78L SLVS010X pp4-12 (UA78L06 is 6.2 V, p8; UA78L33 is 3.3 V), UA78M SLVS059V pp5-10 (UA78M33 is
+# 3.3 V); Fairchild KA78XXE Rev. 1.9 p1, KA78M05 Rev. 2.5 p1, KA78LXXA Rev. 1.0.5 p1; Nisshinbo NJM7800 Ver.1.2
+# pp2-5; Wuxi I-Core AiP78xx 2025-05-B7 pp8-14. A bare code (7805, 78L05, 78M33) is any of these makers' or
+# ST's L78 parts (above) with that code; where they differ the later table wins (78L06 is 6.0 V as KA78L06A
+# and L78L06, not UA78L06's 6.2 V). µA upper-cases to a Greek capital mu.
 _POSITIVE_78XX = re.compile(r"(MC|[U\u039c]A|KA|NJM|AIP)?78([LM]?)(\d{2})(?![\d.])")
 _POSITIVE_78XX_CODES: dict[str, dict[str, float]] = {
     "MC": {c: float(c) for c in ("05", "08", "09", "12", "15", "18", "24")},
     "MCL": {c: float(c) for c in ("05", "08", "09", "12", "15", "18", "24")},
     "MCM": {c: float(c) for c in ("05", "06", "08", "09", "12", "15", "18", "20", "24")},
     "UA": {c: float(c) for c in ("05", "08", "10", "12", "15", "24")},
-    "UAL": {**{c: float(c) for c in ("05", "06", "08", "09", "10", "12", "15")}, "33": 3.3},
+    "UAL": {**{c: float(c) for c in ("05", "08", "09", "10", "12", "15")}, "06": 6.2, "33": 3.3},
     "UAM": {**{c: float(c) for c in ("05", "06", "08", "09", "10", "12")}, "33": 3.3},
     "KA": {c: float(c) for c in ("05", "06", "08", "09", "10", "12", "15", "18", "24")},
     "KAM": {"05": 5.0},
