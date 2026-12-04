@@ -68,6 +68,13 @@ _FIELD_VALUE = {
     "capacitor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[pnuNUP][0-9]*F?|F)"),
     "inductor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[pnumNU][0-9]*H?|H)"),
 }
+# A capacitance or inductance on a resistor symbol ("0.1uF", "470 nH") is not a resistance. A
+# bare F after a number or an M is a tolerance letter ("1MF", "0F").
+_CAP_OR_IND_UNIT = re.compile(r"[+-]?[0-9.]+(?:[pnu][Ff]|[pnum][Hh])")
+# An ohm value on an inductor ("220r 700mA", "600R", "120 ohm") is a ferrite's impedance at
+# frequency, not henries.
+_OHM_TAIL = re.compile(r"(?:[0-9.][kKmM]?[Rr]|Ω|[Oo]hms?)")
+_OHM_WORD = re.compile(r"[kKmM]?(?:[Oo]hms?|Ω|[Rr])[,;]?")
 # "10kR", "4k7R", "100mR": an SI prefix followed by R for ohms.
 _PREFIX_THEN_R = re.compile(r"([0-9.]*[0-9][kKmMG][0-9]*)[Rr]")
 _MANTISSA = re.compile(r"[+-]?[0-9][0-9.,]*|[+-]?[.,][0-9][0-9.,]*")
@@ -221,6 +228,13 @@ def _parse_value(value_str: str, component_type: str | None) -> float | None:
         s = fields.group(1)
     # SPICE "Meg" is mega.
     s = re.sub(r"(?<=[0-9.,])[mM][eE][gG]", "M", s)
+    if component_type == "resistor":
+        if _CAP_OR_IND_UNIT.fullmatch(s):
+            return None
+    elif component_type == "inductor" and (
+            _OHM_TAIL.search(s) and _OHM_TAIL.search(s).end() == len(s)
+            or len(parts) >= 2 and s == parts[0].rstrip(",") and _OHM_WORD.fullmatch(parts[1])):
+        return None
     m = _MANTISSA.match(s)
     if m and "," not in s[m.end():] and ("," in m.group() or m.group().count(".") > 1
                                          or re.search(r"\.\d{3}(?!\d)", m.group())):

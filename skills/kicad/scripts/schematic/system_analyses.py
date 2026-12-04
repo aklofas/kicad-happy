@@ -1071,7 +1071,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
     for comp in components:
         if comp["type"] != "resistor":
             continue
-        pv = comp.get("parsed_value") or parse_value(comp.get("value", ""))
+        pv = comp.get("parsed_value") or parse_value(comp.get("value", ""), "resistor")
         if not pv or pv <= 0:
             continue
         ref = comp["reference"]
