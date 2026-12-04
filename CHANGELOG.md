@@ -220,6 +220,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Gate-driver and converter bootstrap pins named HB, CB, BS, BOOST or VB no longer get 'no DC path to a power rail' when a capacitor joins them to the part's own switch pin; converters with such a pin (or BTST, VBST, CBOOT) now report a bootstrap. A microcontroller's boot pin tied to a supply no longer hides an LC filter that returns to that supply.
 - A power multiplexer or ideal-diode output now counts as a rail's source only when one of its inputs does. A divider or bias tap named like a rail (2V5, VIN_UVLO) no longer reports 'no declared source'.
 - A resistor value written as R followed by a number (R470, R22, R49.9) is read as ohms, so USB series resistors, LED resistors and RS-485 terminators are no longer taken for milliohm shunts. A leading zero (R047, R05) keeps the European reading.
+- More P-channel MOSFETs named only by their part number (Si7463DP, BSS308PE, DMG3415U, AOD417, SQJ407EP and others) or by a generic P symbol name such as MOSFET-P_DFN2015 are read as P-channel, and a P-channel MOSFET whose source sits on ground no longer reports its drain as a power net.
 
 ### Documentation
 

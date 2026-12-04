@@ -3802,9 +3802,10 @@ def _diode_terminal_nets(ctx: AnalysisContext, ref: str) -> tuple[str | None, st
     return anode, cathode
 
 
-# Generic P-channel symbol and value names ("MOSFET_P", "MOS_P", "PFET", "P-MOSFET") and the
-# "P-CH" / "Pch" description shorthand; a description naming both channels is a complementary pair.
-_PCH_NAME = re.compile(r"mosfet[_-]p\b|\bmos[_-]p\b|\bp[-_]?fet\b|p-mos|^p-?ch$")
+# Generic P-channel symbol and value names ("MOSFET_P", "MOSFET-P_DFN2015", "MOSFET-PTO252",
+# "MOSFET_PCH-...", "MOS_P", "PFET", "P-MOSFET") and the "P-CH" / "Pch" description shorthand;
+# a description naming both channels is a complementary pair. "MOSFET-PWR" is not a channel.
+_PCH_NAME = re.compile(r"mosfet[-_ ]p(?:ch)?(?:to\d|(?![a-z0-9]))|\bmos[_-]p\b|\bp[-_]?fet\b|p-mos|^p-?ch$")
 _PCH_DESC = re.compile(r"\bp-?ch\b")
 _NCH_DESC = re.compile(r"\bn-?ch\b|n-channel")
 
@@ -4064,7 +4065,8 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
             "gate_net": gate_net,
             "drain_net": drain_net,
             "source_net": source_net,
-            "drain_is_power": ctx.is_power_net(drain_net) or (is_pchannel and ctx.is_power_net(source_net)),
+            "drain_is_power": ctx.is_power_net(drain_net) or (
+                is_pchannel and ctx.is_power_net(source_net) and not ctx.is_ground(source_net)),
             "source_is_ground": ctx.is_ground(source_net),
             "source_is_power": ctx.is_power_net(source_net),
             "load_type": load_type,

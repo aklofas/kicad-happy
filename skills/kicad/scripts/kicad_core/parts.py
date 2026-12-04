@@ -1041,8 +1041,8 @@ def led_color(comp: dict) -> str | None:
 # part in KiCad's Transistor_FET library or in its maker's datasheet (cited in
 # tools/tests/test_pchannel_parts.py). Families mix the two channels (AO3400 N / AO3401 P,
 # DMG2302 N / DMG2305 P, Si2302 N / Si2301 P), so an entry is a whole part number, never a
-# family prefix; it may carry up to six ordering letters (A, UX, PBF, TRPBF) before a
-# separator or the end.
+# family prefix; it may carry up to six ordering letters (A, UX, PBF, TRPBF) and an onsemi
+# T<n>G tape-and-reel tail (NTR4171PT1G) before a separator or the end.
 _PCHANNEL_FET_PARTS = (
     # KiCad Transistor_FET library
     "AO3401", "AON6411", "BS250", "BSS83P", "BSS84", "CSD25302Q2", "CSD25402Q3A", "CSD25480F3",
@@ -1054,13 +1054,17 @@ _PCHANNEL_FET_PARTS = (
     "SUD19P06-60", "SUD45P03-09", "SUD50P04-08", "SUD50P06-15", "SUD50P08-25L", "SUD50P10-43L",
     "TP0610", "TSM2301ACX", "VP0610", "ZXMP4A16G",
     # maker datasheets
-    "AO3407", "AO3415", "AO3423", "AO4407A", "DMG2305UX", "FDN302P", "FDN360P", "FDS6673BZ",
-    "FDV304P", "FQD5P20", "FQU5P20", "IRF5305", "IRFR5305", "IRFU5305", "IRLML2244", "NDT456P",
-    "NTD25P03L", "NTR4171P", "SI2301CDS",
+    "AO3407", "AO3415", "AO3423", "AO4407A", "AOD403", "AOD417", "AOD4185", "AONS21321",
+    "BSL207SP", "BSS308PE", "DMG2305UX", "DMG3415U", "FDG6316P", "FDN302P", "FDN360P",
+    "FDS6673BZ", "FDV304P", "FQD5P20", "FQU5P20", "IRF5305", "IRFR5305", "IRFU5305", "IRLML2244",
+    "NDS356AP", "NDT456P", "NTD25P03L", "NTF6P02", "NTLJF3117P", "NTR4171P", "PMN30XP",
+    "PMPB14XP", "PMV28XPEA", "SI2301CDS", "SI2347DS", "SI3483CDV", "SI7101DN", "SI7463DP",
+    "SIS427EDN", "SISS05DN", "SQ2315ES", "SQJ407EP", "SQJ479EP", "SSM3J133TU", "SSM3J358R",
+    "SSM6J507NU", "TPC8107",
 )
 _PCHANNEL_FET_RE = re.compile(
     "(?:" + "|".join(re.escape(p) for p in sorted(_PCHANNEL_FET_PARTS, key=len, reverse=True))
-    + r")[A-Z]{0,6}(?![A-Z0-9])")
+    + r")[A-Z]{0,6}(?:T\dG)?(?![A-Z0-9])")
 
 
 def names_pchannel_fet(*names: str) -> bool:
