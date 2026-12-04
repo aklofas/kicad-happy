@@ -11,14 +11,15 @@ from kicad_core.parts import is_power_mux_part  # noqa: E402
 from signal_detectors import audit_rail_sources  # noqa: E402
 
 
-def _unsourced(comps, pins):
+def _unsourced(comps, pins, transistor_circuits=None):
     """RS-001 nets for *pins* = {net: [(ref, number, name, type), ...]}."""
     nets = {n: {"name": n, "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": [],
                 "pins": [dict(component=r, pin_number=num, pin_name=name, pin_type=t)
                          for r, num, name, t in ps]}
             for n, ps in pins.items()}
     ctx = build_analysis_context(comps, nets, {})
-    return sorted(f["nets"][0] for f in audit_rail_sources(ctx) if f["rule_id"] == "RS-001")
+    return sorted(f["nets"][0] for f in audit_rail_sources(ctx, transistor_circuits=transistor_circuits)
+                  if f["rule_id"] == "RS-001")
 
 
 def _rules(comps, pins, jumper=None):
@@ -185,22 +186,59 @@ class PowerMuxOutput(unittest.TestCase):
         self.assertIn("SYS_5V", _unsourced(comps, _mux_pins([("V1", "VBUS"), ("V2", "+12V"),
                                                              ("V3", "VBAT")])))
 
+    def test_mux_status_pins_still_drive_their_own_nets(self):
+        # TPS2121 ST (status) on PWR_STA and ILM (the current-limit resistor pin, typed output) on
+        # VBUS_ILIM: signals beside the mux's power path, driven by the mux as any IC output
+        comps = [_part("U1", "ic", "TPS2121RUXR"), _REG, _part("J1", "connector", "Conn"),
+                 _part("R1", "resistor", "51.1k")]
+        pins = _mux_pins([("IN1", "+5V"), ("IN2", "VBUS")], ("OUT", "power_out"))
+        pins["PWR_STA"] = [("U1", "10", "ST", "output")]
+        pins["VBUS_ILIM"] = [("U1", "11", "ILM", "output"), ("R1", "1", "", "passive")]
+        pins["GND"].append(("R1", "2", "", "passive"))
+        unsourced = _unsourced(comps, pins)
+        self.assertNotIn("PWR_STA", unsourced)
+        self.assertNotIn("VBUS_ILIM", unsourced)
+
+    def test_mux_with_no_input_pin_it_names_keeps_its_power_output(self):
+        # A TPS2115A symbol that spells its inputs 1N1 / 1N2: no input is read, so OUT stays a source
+        comps = [_part("U1", "ic", "TPS2115APWR"), _REG, _part("J1", "connector", "Conn")]
+        self.assertNotIn("SYS_5V", _unsourced(comps, _mux_pins([("1N1", "VBUS"), ("1N2", "+5V")],
+                                                               ("OUT", "power_out"))))
+
+    def test_ltc4417_common_source_pin_is_no_source(self):
+        # V1 from a connector; back-to-back P-FETs Q1 / Q2 with their sources on VS1's node, drains
+        # on V1's rail and on the output. VS1 is an input (the FETs' common source) that some
+        # symbols type as an output.
+        comps = [_part("U1", "ic", "LTC4417CGN"), _part("J1", "connector", "Conn"),
+                 _part("Q1", "transistor", "SI7461DP"), _part("Q2", "transistor", "SI7461DP"),
+                 _part("U2", "ic", "MCU")]
+        pins = {"UMB_VCC": [("J1", "1", "", "passive"), ("U1", "1", "V1", "input"), ("Q1", "3", "D", "passive")],
+                "CS1": [("U1", "2", "VS1", "output"), ("Q1", "2", "S", "passive"), ("Q2", "2", "S", "passive")],
+                "G1": [("U1", "3", "G1", "output"), ("Q1", "1", "G", "input"), ("Q2", "1", "G", "input")],
+                "VCC_IN": [("U1", "4", "VOUT", "output"), ("Q2", "3", "D", "passive"),
+                           ("U2", "1", "VDD", "power_in")],
+                "GND": [("U1", "5", "GND", "power_in"), ("U2", "2", "GND", "power_in")]}
+        fets = [{"type": "mosfet", "is_pchannel": True, "reference": q, "source_net": "CS1",
+                 "drain_net": drain, "gate_net": "G1"} for q, drain in (("Q1", "UMB_VCC"), ("Q2", "VCC_IN"))]
+        self.assertEqual(_unsourced(comps, pins, fets), ["UMB_VCC", "VCC_IN"])
+
     def test_load_switch_power_output_still_sources_its_rail(self):
         comps = [_part("U1", "ic", "TPS2051"), _REG, _part("J1", "connector", "Conn")]
         self.assertNotIn("SYS_5V", _unsourced(comps, _mux_pins([("IN", "VBUS")], ("OUT", "power_out"))))
 
 
-def _tap(feed_ohms, extra=()):
+def _tap(feed_ohms, extra=(), parts=(), more=None):
     """RS-001 nets for a rail-named node REV2V5 with R1 (*feed_ohms*) from +5V, R2 10k to GND and
-    C1 to GND; +5V is a regulator output. *extra* = more pins on REV2V5."""
+    C1 to GND; +5V is a regulator output. *extra* = more pins on REV2V5, *parts* more parts,
+    *more* more nets."""
     comps = [_part("R1", "resistor", feed_ohms), _part("R2", "resistor", "10k"),
-             _part("C1", "capacitor", "100n"), _REG, _part("U2", "ic", "LM358")]
+             _part("C1", "capacitor", "100n"), _REG, _part("U2", "ic", "LM358"), *parts]
     pins = {"REV2V5": [("R1", "2", "", "passive"), ("R2", "1", "", "passive"),
                        ("C1", "1", "", "passive"), *extra],
             "+5V": [("U3", "2", "VOUT", "power_out"), ("R1", "1", "", "passive"),
                     ("U2", "8", "V+", "power_in")],
             "GND": [("R2", "2", "", "passive"), ("C1", "2", "", "passive"), ("U3", "1", "GND", "power_in"),
-                    ("U2", "4", "V-", "power_in")]}
+                    ("U2", "4", "V-", "power_in")], **(more or {})}
     return _unsourced(comps, pins)
 
 
@@ -215,6 +253,32 @@ class DividerTap(unittest.TestCase):
 
     def test_tap_feeding_a_supply_pin_keeps_the_rail(self):
         self.assertEqual(_tap("10k", [("U2", "5", "VDD", "power_in")]), ["REV2V5"])
+
+    def test_potentiometer_feeding_a_rail_is_not_a_divider_tap(self):
+        # +15V feeds only offset pots RV1 / RV2 on pin 3; their pin 1 goes to -15V or GND, pin 2 is
+        # the wiper
+        comps = [_part("RV1", "resistor", "100k"), _part("RV2", "resistor", "100k")]
+        pins = {"+15V": [("#PWR1", "1", "+15V", "power_in"), ("RV1", "3", "3", "passive"),
+                         ("RV2", "3", "3", "passive")],
+                "-15V": [("#PWR2", "1", "-15V", "power_in"), ("RV1", "1", "1", "passive")],
+                "CV1": [("RV1", "2", "2", "passive")], "CV2": [("RV2", "2", "2", "passive")],
+                "GND": [("#PWR3", "1", "GND", "power_in"), ("RV2", "1", "1", "passive")]}
+        self.assertIn("+15V", _unsourced(comps, pins))
+
+    def test_duplicated_reference_does_not_lead_to_another_sheets_rail(self):
+        # Two sheets each place an R2 from VIN to GND; the merged R2's pins read as the other
+        # sheet's nets, so they say nothing about this VIN
+        comps = [_part("R2", "resistor", "10k"), _part("R3", "resistor", "10k"), _part("R2", "resistor", "10k")]
+        pins = {"VIN": [("R3", "1", "", "passive"), ("R2", "1", "", "passive")],
+                "GND": [("R3", "2", "", "passive"), ("R2", "2", "", "passive")],
+                "/S/VIN": [("R2", "1", "", "passive")], "/S/GND": [("R2", "2", "", "passive")]}
+        self.assertIn("VIN", _unsourced(comps, pins))
+
+    def test_tap_with_a_pot_end_on_it_is_still_a_tap(self):
+        # A tone pot's end on a 10k / 10k bias node does not make the node a supply
+        self.assertEqual(_tap("10k", [("RV1", "1", "1", "passive")], [_part("RV1", "resistor", "20k")],
+                              {"TONE": [("RV1", "2", "2", "passive")], "TONE_B": [("RV1", "3", "3", "passive")]}),
+                         [])
 
 
 if __name__ == "__main__":

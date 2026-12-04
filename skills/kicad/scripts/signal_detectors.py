@@ -5153,6 +5153,10 @@ def detect_solder_jumpers(ctx: AnalysisContext) -> list[dict]:
 
 _SWITCH_INPUT_PINS = frozenset({"VIN", "IN", "INPUT", "VI"})
 _SWITCH_OUTPUT_PINS = frozenset({"VOUT", "OUT", "OUTPUT", "VO"})
+# A power mux's pins on its power path: the output side, and the LTC4417's VS1-VS3 (the external
+# FETs' common-source pins, which some symbols type as outputs). Its status pins (ST, ILIM, PG)
+# are ordinary outputs.
+_MUX_POWER_PATH_PINS = _SWITCH_OUTPUT_PINS | {"VS"}
 
 
 def _pchannel_switch_pins(ctx: AnalysisContext, transistor_circuits: list[dict]) -> list[tuple[str, str]]:
@@ -5275,8 +5279,11 @@ def audit_rail_sources(ctx: AnalysisContext,
                 return True
             # An IC or reference-diode output drives the net (a reference, a charge pump,
             # a regulator whose symbol types its output as output). A load switch's
-            # output is sourced only when its input is (below).
-            if (output_pins and p.get("pin_type") == "output" and comp not in switch_refs
+            # output, or a power mux's power-path pin, is sourced only when its input is (below).
+            if (output_pins and p.get("pin_type") == "output"
+                    and (comp not in switch_refs
+                         or (comp in mux_refs and (p.get("pin_name") or "").upper().rstrip("0123456789_")
+                             not in _MUX_POWER_PATH_PINS))
                     and (ctx.comp_lookup.get(comp) or {}).get("type") in ("ic", "diode")
                     and not _SUPPLY_INPUT_PIN.fullmatch(
                         re.sub(r"[^0-9A-Z]", "", str(p.get("pin_name") or "").upper()))
@@ -5298,7 +5305,8 @@ def audit_rail_sources(ctx: AnalysisContext,
                    and is_load_switch_part(c.get("value", ""), symbol_name(c.get("lib_id", "")),
                                            c.get("mpn") or "")}
     # A power multiplexer or ideal diode passes a powered input on: its output pin, often typed
-    # power_out, sources the rail only when one of its inputs is sourced.
+    # power_out, sources the rail only when one of its inputs is sourced. A mux whose symbol names
+    # no input the audit reads (1N1 for IN1) keeps the plain reading (below).
     mux_refs = {c["reference"] for c in ctx.components
                 if c.get("type") == "ic"
                 and is_power_mux_part(c.get("value", ""), symbol_name(c.get("lib_id", "")),
@@ -5320,6 +5328,9 @@ def audit_rail_sources(ctx: AnalysisContext,
                     if side:
                         by_ref.setdefault(p["component"], {"in": set(), "out": set()})[side].add(
                             (net_name, channel))
+        unread = {r for r in mux_refs if not by_ref.get(r, {}).get("in")}
+        mux_refs -= unread
+        switch_refs -= unread
         for sides in by_ref.values():
             switch_pins += sorted({(i, o) for i, ci in sides["in"] for o, co in sides["out"]
                                    if not (ci and co and ci != co)})
@@ -5360,6 +5371,10 @@ def audit_rail_sources(ctx: AnalysisContext,
                 return False
             if kind == "resistor":
                 n1, n2 = ctx.get_two_pin_nets(ref)
+                # A potentiometer's pins 1 and 2, or a duplicated reference whose pins sit on
+                # another sheet's nets, say nothing about where this net's resistor leads.
+                if len(ctx.ref_pins.get(ref, {})) != 2 or net_name not in (n1, n2):
+                    continue
                 far = n2 if n1 == net_name else n1
                 if far and ctx.is_ground(far):
                     to_ground = True
