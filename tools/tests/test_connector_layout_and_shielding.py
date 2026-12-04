@@ -66,6 +66,22 @@ class ConnectorLayout(unittest.TestCase):
             self.assertEqual(layout("x:Opaque", "", fp), "single", fp)
         self.assertEqual(layout("x:Opaque", "", "PinHeader_2x10_P2.54mm_Vertical"), "dual")
 
+    def test_n_by_one_symbol_name_is_one_row(self):
+        for sym in ("mylib:CONN_3x1", "mylib:JUMP_2x1", "mylib:HEADER_2x01",
+                    "Connector_Generic:Conn_02x01", "x:CONN_02X01", "x:Wire_2x01"):
+            self.assertEqual(layout(sym, "", "x:PinHeader_1x03"), "single", sym)
+        self.assertEqual(layout("Connector_Generic:Conn_02x01_Odd_Even"), "single")
+
+    def test_n_by_m_symbol_names_stay_dual(self):
+        for sym in ("Connector_Generic:Conn_02x02", "x:CONN_2x10",
+                    "Connector_Generic:Conn_02x05_Odd_Even", "x:CONN_2x12"):
+            self.assertEqual(layout(sym), "dual", sym)
+        self.assertEqual(layout("Connector_Generic:Conn_01x03"), "single")
+
+    def test_sizes_in_a_value_are_not_row_counts(self):
+        for value in ("2x3mm", "4x4", "1x2.54", "2x1.5mm"):
+            self.assertEqual(layout("x:Opaque", value), "other", value)
+
     def test_footprint_nickname_is_not_read(self):
         self.assertEqual(layout("x:Opaque", "", "Proj_2x5:Foo"), "other")
 

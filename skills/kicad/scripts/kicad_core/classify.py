@@ -749,8 +749,10 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
 
 def _row_layout(text: str) -> str | None:
     """'single' or 'dual' when the text names a pin-row layout. Single is tested first:
-    the dual pattern also matches Conn_01xNN."""
+    the dual pattern also matches Conn_01xNN. An N x 1 count (CONN_3x1, JUMP_2x1,
+    Conn_02x01) is one row of N pins."""
     if re.search(r'(?:conn_01x\d+|conn_1x\d+|_1x\d+|\d+x1_)', text) or \
+       re.search(r'[a-z_]\d+x0?1(?=$|[_-])', text) or \
        re.search(r'pin_header.*1x\d+|pin_socket.*1x\d+', text):
         return "single"
     if re.search(r'(?:conn_\d+x\d+|_2x\d+|\d+x2_)', text) or \
@@ -769,9 +771,6 @@ def _footprint_row_layout(footprint: str) -> str | None:
     """'single' or 'dual' from the row count in the footprint's own name (PinHeader_2x05,
     JST_PH_B4B-PH-K_1x04); the library nickname is left out."""
     name = _FOOTPRINT_SIZE.sub(" ", footprint.rsplit(":", 1)[-1].lower())
-    # An N x 1 count (CONN_3x1, PIN_ARRAY_2X1, PinHeader_2x01) is one row of N pins.
-    if re.search(r'[a-z_]\d+x0?1(?=$|[_-])', name):
-        return "single"
     return _row_layout(name)
 
 
