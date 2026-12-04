@@ -1,6 +1,9 @@
 """Component, IC-function, connector and jumper classification policies (kicad_core)."""
 import re
 
+from kicad_core.parts import (fixed_vout_is_table_code, is_r78_module, match_known_switching,
+                              regulator_vref_key)
+
 
 # Component types that are not physical BOM parts (symbols, markers, mechanicals).
 NON_COMPONENT_TYPES = frozenset({"power_symbol", "power_flag", "flag", "test_point",
@@ -106,6 +109,15 @@ def _symbol_name(lib_low: str) -> tuple[str, str]:
     return nick, sym
 
 
+def _rescue_library(lib_low: str) -> str:
+    """The library a KiCad 5 rescue copy came from (``proj-rescue:TPS560430-Regulator_Switching``
+    came from Regulator_Switching), else the empty string."""
+    nick, _, sym = lib_low.rpartition(":")
+    if nick.endswith(("-rescue", "_rescue")) and "-" in sym:
+        return sym.rsplit("-", 1)[1]
+    return ""
+
+
 # A trimmer or potentiometer named by its footprint library or description (Bourns 3296W on
 # Potentiometer_THT, "Through Hole Trimmer Pot").
 _POT_DESCRIPTION = re.compile(r"trimmer|trim\s*pot|trimpot|potentiometer|(?<![a-z])poti?(?![a-z])")
@@ -119,6 +131,23 @@ def _pot_evidence(lib_low: str, fp_low: str, desc_low: str) -> bool:
         return False
     return ("trim" in _symbol_name(lib_low)[1] or fp_low.startswith("potentiometer")
             or bool(_POT_DESCRIPTION.search(desc_low)))
+
+
+_LDO_WORD = re.compile(r"(?<![a-z])(ldo|regulator)(?![a-z])")
+
+
+def _names_regulator(value: str, lib_id: str, val_low: str, lib_low: str, fp_low: str,
+                     desc_low: str) -> bool:
+    """A voltage regulator: a regulator library, footprint or description, or a part number the
+    regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 module)."""
+    if ("regulator" in lib_low or "regulator" in fp_low or "vreg" in fp_low
+            or _LDO_WORD.search(desc_low)
+            or _LDO_WORD.search(val_low + " " + _symbol_name(lib_low)[1])):
+        return True
+    if any(x in val_low for x in ("ams1117", "lm78", "lm317", "ld1117", "lm1117", "ap1117")):
+        return True
+    return bool(regulator_vref_key(value, lib_id) or fixed_vout_is_table_code(value, lib_id)
+                or is_r78_module(value, lib_id) or match_known_switching(value, lib_id))
 
 
 # An inductance written in the value: 22uH, 10 µH, or a bare 22u / 2u2 / 1m5.
@@ -322,9 +351,7 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             not_varistor = _v_prefix_jumper_or_connector(val_low, lib_low, fp_low)
             if not_varistor:
                 return not_varistor
-            if ("regulator" in lib_low or "regulator" in fp_low
-                    or any(x in val_low for x in ("ams1117", "lm78", "lm317",
-                                                   "ld1117", "lm1117", "ap1117"))):
+            if _names_regulator(value, lib_id, val_low, lib_low, fp_low, _desc_low):
                 return "ic"
             if prefix == "V":
                 part = _v_letter_part(prefix, lib_low, val_low, fp_low,
@@ -484,8 +511,9 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                    "HDMI", "EXT", "GPIO", "CAN", "SWD", "JTAG",
                    "ANT", "RJ", "SUPPLY"):
         return "connector"
-    # A Regulator_Switching symbol is a regulator, whatever its library name contains
-    if lib_prefix.startswith("regulator_"):
+    # A Regulator_Switching symbol is a regulator, whatever its library name contains; a KiCad 5
+    # rescue copy names its library after the symbol (TPS560430-Regulator_Switching)
+    if lib_prefix.startswith("regulator_") or _rescue_library(lib_lower).startswith("regulator_"):
         return "ic"
     # Catch MX/Cherry/Kailh keyboard switches before relay detection
     if "switch" in lib_lower or "button" in lib_lower:
@@ -572,9 +600,8 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                 not_varistor = _v_prefix_jumper_or_connector(val_lower, lib_lower, fp_lower)
                 if not_varistor:
                     return not_varistor
-                if ("regulator" in lib_lower or "regulator" in fp_lower
-                        or any(x in val_lower for x in ("ams1117", "lm78", "lm317",
-                                                         "ld1117", "lm1117", "ap1117"))):
+                if _names_regulator(value, lib_id, val_lower, lib_lower, fp_lower,
+                                    (description or "").lower()):
                     return "ic"
                 part = _v_letter_part(prefix, lib_lower, val_lower, fp_lower,
                                       (description or "").lower(), pins)

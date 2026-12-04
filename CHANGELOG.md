@@ -204,6 +204,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Inductors drawn with KiCad's ferrite-core inductor symbols are no longer reported as ferrite beads when their value gives an inductance.
 - Trimmers and potentiometers on RV, V or VR references, and capacitors drawn on CR or RS references, get their real part type.
 - Resistors, capacitors and headers whose symbol name or description mentions an oscillator (an imported symbol named after its sheet) are no longer reported as oscillators.
+- Regulators on V or VR references, and regulators whose KiCad 5 rescue symbol came from the switching-regulator library, are found as regulators.
 
 ### Documentation
 
