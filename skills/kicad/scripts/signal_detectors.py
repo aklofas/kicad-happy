@@ -3763,8 +3763,26 @@ def detect_bridge_circuits(ctx: AnalysisContext) -> tuple[list[dict], set, dict]
     return bridge_circuits, matched, fet_pins
 
 
+def _is_bridge_leg(ctx: AnalysisContext, ref: str, drain_net: str | None, source_net: str | None) -> bool:
+    """Another transistor's drain or source shares this FET's switch node (its drain or source
+    net that is neither a rail nor ground), so a diode across this FET carries the load current
+    the other leg switches off."""
+    for net in (drain_net, source_net):
+        if not net or ctx.is_power_net(net) or ctx.is_ground(net):
+            continue
+        for p in ctx.nets.get(net, {}).get("pins", []):
+            if p["component"] == ref:
+                continue
+            if (ctx.comp_lookup.get(p["component"]) or {}).get("type") != "transistor":
+                continue
+            name = (p.get("pin_name") or "").upper()
+            if "DRAIN" in name or "SOURCE" in name or name.rstrip("0123456789").rstrip("_") in ("D", "S"):
+                return True
+    return False
+
+
 _CLAMP_DIODE_WORDS = ("zener", "tvs", "smaj", "smbj", "smcj", "p6ke", "p4ke", "1.5ke",
-                      "bzx", "bzt", "mmsz", "1n47", "1n52")
+                      "bzx", "bzt", "bzy", "mmsz", "1n47", "1n52")
 # 1N5333-1N5388 are zeners; 1N5391-1N5399 next to them are rectifiers.
 _ZENER_1N53 = re.compile(r"1n53[3-8]\d")
 
@@ -3777,7 +3795,8 @@ def _is_clamp_diode(comp: dict) -> bool:
 
 
 def _diode_terminal_nets(ctx: AnalysisContext, ref: str) -> tuple[str | None, str | None]:
-    """(anode net, cathode net) of a two-pin diode whose pins are named A and K, else (None, None).
+    """(anode net, cathode net) of a two-pin diode whose pins are named A and K (or C, the
+    cathode name of Eagle-style symbols), else (None, None).
 
     Pins from the built-in fallback symbol (snapped to a wire or not) are not the drawn
     part's, so their names do not count.
@@ -3795,7 +3814,7 @@ def _diode_terminal_nets(ctx: AnalysisContext, ref: str) -> tuple[str | None, st
                 break
         if name in ("A", "ANODE"):
             anode = net
-        elif name in ("K", "CATHODE"):
+        elif name in ("K", "C", "CATHODE", "KATHODE"):
             cathode = net
     if anode is None or cathode is None:
         return None, None
@@ -3947,8 +3966,10 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
             load_type = _classify_load(ctx, drain_net, ref) if drain_net else "unknown"
 
         # Flyback diode check. A zener/TVS clamp is not a flyback diode. A diode across
-        # drain and source is reverse-biased in the off state: cathode on the drain of an
-        # N-channel part, on the source of a P-channel one. A low-side N-channel switch's
+        # drain and source never clamps the switch's own load at turn-off, so it counts only
+        # on a bridge leg, where it carries the current the other leg switches off; it is
+        # then reverse-biased in the off state: cathode on the drain of an N-channel part,
+        # on the source of a P-channel one. A low-side N-channel switch's
         # flyback diode has its cathode on the supply and its anode on the drain; a
         # P-channel high-side switch's has its cathode on the drain and its anode on ground.
         has_flyback = False
@@ -3961,6 +3982,8 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
             if not d_other:
                 continue
             if d_other == source_net:
+                if not _is_bridge_leg(ctx, ref, drain_net, source_net):
+                    continue
                 want = (drain_net, source_net) if is_pchannel else (source_net, drain_net)
             elif not is_pchannel and ctx.is_power_net(d_other) and not ctx.is_ground(d_other):
                 want = (drain_net, d_other)

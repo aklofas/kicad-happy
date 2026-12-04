@@ -1,10 +1,11 @@
 # tools/tests/test_flyback_orientation.py
 """A low-side N-channel switch's flyback diode runs from the drain (anode) to the supply
 (cathode); a P-channel high-side switch's runs from ground (anode) to the drain (cathode).
-A diode across drain and source counts when it is reverse-biased in the off state. A zener
+A diode across drain and source counts only on a bridge leg (another transistor's drain or
+source on the switch node), and then when it is reverse-biased in the off state. A zener
 or TVS clamp, or a diode the wrong way round, is not one. Diodes whose pins carry no A/K
-names, or whose pins come from the built-in fallback symbol, keep the orientation-blind
-reading."""
+(or A/C) names, or whose pins come from the built-in fallback symbol, keep the
+orientation-blind reading."""
 import sys
 import unittest
 from pathlib import Path
@@ -19,9 +20,11 @@ RAILS = ("+12V", "GND")
 
 def _switch(diode_value="1N4148", diode_lib="Device:D", names=("A", "K"),
             anode_on_supply=False, pin_source="parsed_lib", fet_lib="Device:Q_NMOS_GDS",
-            fet_value="2N7002", source="GND", load_to="+12V", diode_nets=None):
+            fet_value="2N7002", source="GND", load_to="+12V", diode_nets=None, leg=None):
     """Q1 switches a relay coil K1 (load_to -> DRAIN); its source sits on `source`. D1 sits
-    across the coil unless diode_nets gives its (anode, cathode) nets."""
+    across the coil unless diode_nets gives its (anode, cathode) nets. `leg` ("D", "S" or "G")
+    puts a second transistor Q2 on DRAIN by that pin: its drain or source there makes Q1 a
+    bridge leg (Q2 then runs to GND or +12V)."""
     a_net, k_net = ("+12V", "DRAIN") if anode_on_supply else ("DRAIN", "+12V")
     if diode_nets:
         a_net, k_net = diode_nets
@@ -37,6 +40,13 @@ def _switch(diode_value="1N4148", diode_lib="Device:D", names=("A", "K"),
     nets[source].append(("Q1", "2", "S", "passive"))
     nets[a_net].append(("D1", "2", names[0], "passive"))
     nets[k_net].append(("D1", "1", names[1], "passive"))
+    if leg:
+        comps.append({"reference": "Q2", "type": "transistor", "value": "2N7002",
+                      "lib_id": "Device:Q_NMOS_GDS"})
+        q2 = {"G": "GATE2", "D": "+12V" if leg == "S" else "OUT2", "S": "GND"}
+        q2[leg] = "DRAIN"
+        for num, name in (("1", "G"), ("2", "S"), ("3", "D")):
+            nets.setdefault(q2[name], []).append(("Q2", num, name, "passive"))
     full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name=pn, pin_type=t)
                                     for r, p, pn, t in pins],
                 "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": []}
@@ -74,6 +84,12 @@ class FlybackOrientation(unittest.TestCase):
     def test_tvs_is_not_a_flyback(self):
         self.assertEqual(_switch(diode_value="SMAJ24A", diode_lib="Device:D_TVS"), (False, None))
 
+    def test_cathode_named_c_with_anode_on_supply_is_not_a_flyback(self):
+        self.assertEqual(_switch(names=("A", "C"), anode_on_supply=True), (False, None))
+
+    def test_cathode_named_c_with_cathode_on_supply_is_a_flyback(self):
+        self.assertEqual(_switch(names=("A", "C")), (True, "D1"))
+
     def test_unnamed_pins_keep_the_orientation_blind_reading(self):
         self.assertEqual(_switch(names=("~", "~"), anode_on_supply=True), (True, "D1"))
 
@@ -108,19 +124,40 @@ class FlybackOrientation(unittest.TestCase):
                                  fet_value="AO3401A", source="+12V", load_to="GND",
                                  diode_nets=("GND", "DRAIN")), (False, None))
 
-    def test_p_channel_drain_source_diode_cathode_on_source_is_a_flyback(self):
+    def test_p_channel_drain_source_diode_on_a_lone_switch_is_not_a_flyback(self):
         self.assertEqual(_switch(fet_lib="Device:Q_PMOS_GDS", fet_value="AO3401A",
                                  source="+12V", load_to="GND",
-                                 diode_nets=("DRAIN", "+12V")), (True, "D1"))
+                                 diode_nets=("DRAIN", "+12V")), (False, None))
+
+    def test_p_channel_drain_source_diode_cathode_on_source_on_a_bridge_leg_is_a_flyback(self):
+        self.assertEqual(_switch(fet_lib="Device:Q_PMOS_GDS", fet_value="AO3401A",
+                                 source="+12V", load_to="GND",
+                                 diode_nets=("DRAIN", "+12V"), leg="D"), (True, "D1"))
 
     def test_p_channel_drain_source_diode_cathode_on_drain_is_not_a_flyback(self):
         self.assertEqual(_switch(fet_lib="Device:Q_PMOS_GDS", fet_value="AO3401A",
                                  source="+12V", load_to="GND",
                                  diode_nets=("+12V", "DRAIN")), (False, None))
 
-    def test_drain_source_schottky_cathode_on_drain_is_a_flyback(self):
+    def test_drain_source_schottky_on_a_lone_switch_is_not_a_flyback(self):
         self.assertEqual(_switch(diode_value="BAT54", diode_nets=("GND", "DRAIN")),
+                         (False, None))
+
+    def test_drain_source_schottky_cathode_on_drain_on_a_bridge_leg_is_a_flyback(self):
+        self.assertEqual(_switch(diode_value="BAT54", diode_nets=("GND", "DRAIN"), leg="S"),
                          (True, "D1"))
+
+    def test_drain_source_diode_cathode_on_source_on_a_bridge_leg_is_not_a_flyback(self):
+        self.assertEqual(_switch(diode_value="BAT54", diode_nets=("DRAIN", "GND"), leg="S"),
+                         (False, None))
+
+    def test_transistor_gate_on_the_drain_does_not_make_a_bridge_leg(self):
+        self.assertEqual(_switch(diode_value="BAT54", diode_nets=("GND", "DRAIN"), leg="G"),
+                         (False, None))
+
+    def test_drain_source_bzy_zener_on_a_bridge_leg_is_not_a_flyback(self):
+        self.assertEqual(_switch(diode_value="BZY97C15", diode_nets=("GND", "DRAIN"), leg="S"),
+                         (False, None))
 
     def test_drain_source_diode_cathode_on_source_is_not_a_flyback(self):
         self.assertEqual(_switch(diode_value="BAT54", diode_nets=("DRAIN", "GND")),
@@ -134,9 +171,13 @@ class FlybackOrientation(unittest.TestCase):
         self.assertEqual(_switch(diode_value="SMAJ28A", diode_lib="Device:D_TVS",
                                  diode_nets=("GND", "DRAIN")), (False, None))
 
-    def test_drain_source_unnamed_pins_keep_the_orientation_blind_reading(self):
-        self.assertEqual(_switch(names=("~", "~"), diode_nets=("DRAIN", "GND")),
+    def test_drain_source_unnamed_pins_on_a_bridge_leg_keep_the_orientation_blind_reading(self):
+        self.assertEqual(_switch(names=("~", "~"), diode_nets=("DRAIN", "GND"), leg="S"),
                          (True, "D1"))
+
+    def test_drain_source_unnamed_pins_on_a_lone_switch_are_not_a_flyback(self):
+        self.assertEqual(_switch(names=("~", "~"), diode_nets=("DRAIN", "GND")),
+                         (False, None))
 
 
 if __name__ == "__main__":

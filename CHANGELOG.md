@@ -221,6 +221,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A power multiplexer or ideal-diode output now counts as a rail's source only when one of its inputs does. A divider or bias tap named like a rail (2V5, VIN_UVLO) no longer reports 'no declared source'.
 - A resistor value written as R followed by a number (R470, R22, R49.9) is read as ohms, so USB series resistors, LED resistors and RS-485 terminators are no longer taken for milliohm shunts. A leading zero (R047, R05) keeps the European reading.
 - More P-channel MOSFETs named only by their part number (Si7463DP, BSS308PE, DMG3415U, AOD417, SQJ407EP and others) or by a generic P symbol name such as MOSFET-P_DFN2015 are read as P-channel, and a P-channel MOSFET whose source sits on ground no longer reports its drain as a power net.
+- A diode across a MOSFET's drain and source counts as its flyback diode only on a bridge leg; a lone switch's flyback diode must run from its drain to the supply (or from ground to a P-channel drain). Diodes whose pins are named A and C are now judged by direction, and BZY zeners are treated as clamps.
 
 ### Documentation
 
