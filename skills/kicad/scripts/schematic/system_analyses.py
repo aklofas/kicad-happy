@@ -1952,7 +1952,7 @@ def analyze_power_sequencing(ctx: AnalysisContext,
         ref = reg["ref"]
         out_rail = reg.get("output_rail", "")
         ic = comp_lookup.get(ref)
-        if not ic:
+        if not ic or not is_fitted(ic):
             continue
 
         # Gather all pins for this IC
@@ -1966,16 +1966,27 @@ def analyze_power_sequencing(ctx: AnalysisContext,
                         break
             ic_pins[pin_name] = (net_name, pin_num)
 
-        # Find EN pin
+        # Find EN pin: a whole enable name before a numbered one (a charger's EN1 / EN2 set its
+        # input current limit; its ~{CE} is the enable)
         en_net = None
         en_pin_name = None
-        for pname, (net, pnum) in ic_pins.items():
-            pn_base = pname.rstrip("0123456789")
-            if pname in ("EN", "ENABLE", "ON", "~{SHDN}", "SHDN", "~{EN}",
-                         "CE", "CHIP_ENABLE") or pn_base == "EN":
-                en_net = net
-                en_pin_name = pname
+        for whole in (True, False):
+            for pname, (net, pnum) in ic_pins.items():
+                # a charger's ~{CE} with nothing on it is held on by its internal pull-down
+                if pname == "~{CE}" and not any(
+                        p["component"] != ref and not p["component"].startswith("#")
+                        and is_fitted(comp_lookup.get(p["component"]) or {})
+                        for p in nets.get(net, {}).get("pins", [])):
+                    continue
+                if (pname in ("EN", "ENABLE", "ON", "~{SHDN}", "SHDN", "~{EN}",
+                              "CE", "~{CE}", "CHIP_ENABLE") if whole
+                        else pname.rstrip("0123456789") == "EN"):
+                    en_net = net
+                    en_pin_name = pname
+                    break
+            if en_net:
                 break
+        active_low = is_active_low_enable(en_pin_name or "", ic.get("value", ""))
 
         if en_net:
             dep_entry: dict = {
@@ -1987,19 +1998,19 @@ def analyze_power_sequencing(ctx: AnalysisContext,
 
             # Determine what drives EN
             if is_ground(en_net):
-                dep_entry["en_source"] = ("always_on" if is_active_low_enable(en_pin_name)
-                                          else "tied_to_ground")
+                dep_entry["en_source"] = "always_on" if active_low else "tied_to_ground"
                 dep_entry["en_driven_by"] = en_net
             elif is_power_net(en_net):
                 dep_entry["en_source"] = "always_on"
                 dep_entry["en_driven_by"] = en_net
             elif en_net in nets:
                 en_pins = nets[en_net]["pins"]
-                # Filter out power symbols and the regulator itself
+                # Filter out power symbols, the regulator itself and unfitted parts
                 drivers = [
                     p for p in en_pins
                     if p["component"] != ref
                     and not p["component"].startswith("#")
+                    and is_fitted(comp_lookup.get(p["component"]) or {})
                 ]
                 if not drivers:
                     dep_entry["en_source"] = "floating"
@@ -2030,7 +2041,9 @@ def analyze_power_sequencing(ctx: AnalysisContext,
                             pulls.append("cap" if is_ground(far) else None)
                         elif is_ground(far):
                             pulls.append("down")
-                        elif far in supply_nets or (is_power_net(far) and not is_ground(far)):
+                        elif ((far in supply_nets or (is_power_net(far) and not is_ground(far)))
+                              and (ctx.rail_voltage_or(far, _estimate_rail_voltage) or 0) >= 0):
+                            # a resistor to a negative supply does not pull EN up
                             pulls.append("up")
                         else:
                             pulls.append(None)
@@ -2040,11 +2053,13 @@ def analyze_power_sequencing(ctx: AnalysisContext,
                     labelled = standalone_sheet and any(
                         lb.get("type") in ("hierarchical_label", "global_label")
                         for lb in nets[en_net].get("labels") or [])
-                    # A pull-down alone stays controlled: an enable named without an overbar
-                    # can still be active low (CE, EN on some converters). A pull-up holds an
-                    # overbar enable off.
-                    if (has_pull_up and all(pulls) and not labelled
-                            and not is_active_low_enable(en_pin_name)):
+                    # A pull-up holds an active-high enable on and an active-low one off; a
+                    # pull-down holds an active-low enable on. A pull-down on any other enable
+                    # stays controlled: one named without an overbar can still be active low.
+                    if (has_pull_up and all(pulls) and not labelled and not active_low):
+                        dep_entry["en_source"] = "always_on"
+                    elif (active_low and "down" in pulls and not has_pull_up and all(pulls)
+                          and not labelled):
                         dep_entry["en_source"] = "always_on"
                     else:
                         dep_entry["en_source"] = "controlled"

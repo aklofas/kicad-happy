@@ -5553,7 +5553,8 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
         if en_net:
             if ctx.is_ground(en_net):
                 en_pin = source_en_pins.get(ref)
-                en_type = ("always_on" if en_pin and is_active_low_enable(en_pin)
+                en_type = ("always_on" if en_pin and is_active_low_enable(
+                               en_pin, (ctx.comp_lookup.get(ref) or {}).get("value", ""))
                            else "tied_to_ground")
                 en_source = en_net
             elif ctx.is_power_net(en_net):

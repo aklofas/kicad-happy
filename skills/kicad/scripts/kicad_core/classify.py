@@ -27,13 +27,25 @@ def _v_prefix_jumper_or_connector(val: str, lib: str, fp: str) -> str | None:
 _TOUCH_MARKERS = ("touch", "capacitive", "captouch", "cap_touch")
 
 
-def is_active_low_enable(pin_name: str) -> bool:
-    """True when an enable pin's overbar marks it active-low, so ground enables it.
+# Parts whose plain-named EN / CE pin is active-low (ground enables it), by Value prefix:
+#   XL1509  XLSEMI XL1509 datasheet Rev 2.0, Table 1 (p. 2): "Drive ON/OFF pin low to turn on the
+#           device, drive it high to turn it off. Floating is default low."
+#   XL7015  XLSEMI XL7015 datasheet Rev 1.7, Table 1 (p. 2): EN works at low level, shuts down at
+#           high level, floating reads low.
+#   BQ25628, BQ25629  TI SLUSEG4C, Table 6-1 (p. 6): CE "Active Low Charge Enable Pin".
+_ACTIVE_LOW_EN_PARTS = re.compile(r"^(?:XL1509|XL7015|BQ2562[89])", re.IGNORECASE)
+
+
+def is_active_low_enable(pin_name: str, part_value: str = "") -> bool:
+    """True when an enable pin is active-low, so ground enables it: an overbar marks it, or
+    *part_value* names a part whose plain ``EN`` / ``CE`` pin is active-low.
 
     An overbar shutdown (``~{SHDN}``, ``~{SHUTDOWN}``) is asserted by ground instead.
     Any other enable pin's polarity is not known from its name. The caller passes
     *pin_name* upper-cased.
     """
+    if pin_name in ("EN", "CE") and _ACTIVE_LOW_EN_PARTS.match((part_value or "").strip()):
+        return True
     return pin_name.startswith("~") and "SHDN" not in pin_name and "SHUTDOWN" not in pin_name
 
 
