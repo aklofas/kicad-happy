@@ -37,6 +37,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Fixed
 
+- Net names such as `USB_2P0` or `PCIE_3P0` (a version) are no longer read as 2.0 V or 3.0 V, and a channel name such as `V-1` no longer marks a regulator output as negative.
 - Connectors whose symbol name counts N x 1 pins (CONN_3x1, JUMP_2x1, HEADER_2x01, Conn_02x01) are reported as single-row, not dual-row.
 - The STAT pin of an MCP73831 charger is read as a driven output at the charger's supply, not as an open-drain pin at its pull-up: a 5 V STAT into a 3.3 V input is reported as a voltage mismatch and as a level-shifter crossing. The open-drain MCP73832 is unchanged.
 - A single-supply SN74LVC or SN74AVC buffer or gate is no longer reported as a level shifter; one with separate VCCA and VCCB pins, or an input or open-drain output pulled up above its own supply, still is. It is no longer listed as a level translator on the cross-domain signals it carries, and its nets stay exempt from the voltage-mismatch check and need no level shifter.

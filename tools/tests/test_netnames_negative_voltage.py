@@ -343,5 +343,25 @@ class SplitSupplyNegativeHalf(unittest.TestCase):
         self.assertEqual(_stats_rails([], full)["1V5_N"], 1.5)
 
 
+class NetNames(unittest.TestCase):
+    def test_version_and_pin_row_are_not_voltages(self):
+        for name in ["USB_2P0", "PCIE_3P0", "PMOD_6P2_1", "LED_RGB_4P6028_REVERSE", "USB3P0", "AR_1P0_RF1"]:
+            self.assertIsNone(parse_voltage_from_net_name(name), name)
+
+    def test_supply_p_notation_stays(self):
+        for name, volts in [("VDDA_2P5_CAP", 2.5), ("+1P8", 1.8), ("+3P3V", 3.3), ("1P8V", 1.8), ("V1P8", 1.8),
+                            ("VDD3P3", 3.3), ("V_3P3", 3.3), ("VDD_1P8", 1.8), ("3P3", 3.3),
+                            ("SYS_RTC_1P8V", 1.8), ("AVDD1P2V", 1.2), ("P3P3V", 3.3), ("-5V", -5.0),
+                            ("-12V", -12.0)]:
+            self.assertEqual(parse_voltage_from_net_name(name), volts, name)
+
+    def test_channel_number_is_not_a_negative_supply(self):
+        from signal_detectors import _NEG_SUPPLY_DASH
+        for name in ["V-1", "VSS-1", "AVSS-0", "V-2", "GND_V-1"]:
+            self.assertIsNone(_NEG_SUPPLY_DASH.search(name), name)
+        for name in ["V-5V", "VEE-12V", "V-3V3", "VEE-12", "V-15"]:
+            self.assertIsNotNone(_NEG_SUPPLY_DASH.search(name), name)
+
+
 if __name__ == "__main__":
     unittest.main()

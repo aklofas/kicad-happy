@@ -1856,8 +1856,9 @@ class _RegulatorCandidate:
     pass_controller: bool = False  # drives an external pass transistor from its BASE pin
 
 
-# A dash between a negative-supply word and a digit is a sign there (V-5V, VEE-12V), not a word separator.
-_NEG_SUPPLY_DASH = re.compile(r'(?:^|[_\s])(?:V|VEE|AVEE|VSS|AVSS|VNEG)-\d')
+# A dash between a negative-supply word and a voltage is a sign there (V-5V, VEE-12V, V-3V3, VEE-12),
+# not a word separator; a channel number (V-1, VSS-1, AVSS-0) is no voltage.
+_NEG_SUPPLY_DASH = re.compile(r'(?:^|[_\s])(?:V|VEE|AVEE|VSS|AVSS|VNEG)-(?:\d+(?:[.,]\d+)?V|\d{2,}(?![\d.]))')
 
 
 def detect_power_regulators(ctx: AnalysisContext, voltage_dividers: list[dict]) -> list[dict]:

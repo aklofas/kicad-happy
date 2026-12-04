@@ -65,7 +65,7 @@ def parse_voltage_from_net_name(net_name: str) -> float | None:
     sign = -1.0 if re.match(r'(-|NEG|\(-\))', net_name, re.IGNORECASE) else 1.0
     name = _COMMA_DECIMAL.sub(r'\1.\2', net_name)
     # Pattern: digits V digits  (e.g. 3V3 → 3.3, 1V8 → 1.8)
-    m = re.search(r'(?P<i>\d+)V(?P<f>\d+)', name, re.IGNORECASE) or _P_DECIMAL.search(name)
+    m = re.search(r'(?P<i>\d+)V(?P<f>\d+)', name, re.IGNORECASE) or _p_decimal(name)
     if m:
         return _signed(name, m, sign) * float(f"{m['i']}.{m['f']}")
     # Pattern: digits.digits V  or  digits V  (e.g. 3.3V, 5V, 12V)
@@ -81,6 +81,17 @@ _COMMA_DECIMAL = re.compile(r'(\d),(\d+)(?=V)', re.IGNORECASE)
 # (R39P1, J1P2), a USB version (USB3P0) or a current rating (5V_1P5A) is not a voltage.
 _P_DECIMAL = re.compile(r'(?:^|(?<=[_\-\s+]))(?P<word>V|P|POS|VDD|VCC|AVDD|DVDD|VDDA|VDDIO|VIO)?'
                         r'(?P<i>\d+)P(?P<f>\d+)(?:V|(?(word)[AD]))?(?=$|[_\-\s])', re.IGNORECASE)
+
+
+def _p_decimal(name: str) -> re.Match | None:
+    """The <n>P<n> voltage of *name*. A bare 2P0 after a separator, with no supply word glued to it
+    and no V after it, is a voltage only in a name that starts like a supply (VDDA_2P5_CAP, V_3P3,
+    +1P8_IO), not a version or a pin-row number (USB_2P0, PCIE_3P0, PMOD_6P2_1)."""
+    m = _P_DECIMAL.search(name)
+    if (m and m.start() > 0 and not m["word"] and not m.group(0).upper().endswith("V")
+            and not re.match(r"[+]|V", name, re.IGNORECASE)):
+        return None
+    return m
 
 
 def _signed(name: str, m: re.Match, sign: float) -> float:
