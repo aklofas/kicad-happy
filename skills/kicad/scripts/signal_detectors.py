@@ -42,7 +42,7 @@ from kicad_types import AnalysisContext
 from finding_schema import make_provenance, make_finding, Det
 from detector_helpers import index_two_pin_components, get_components_by_type, get_unique_ics, is_tvs_diode, symbol_name
 from detector_helpers import group_members, group_part, group_reps, group_value, is_fitted, parallel_groups
-from detector_helpers import is_safety_rated_cap
+from detector_helpers import is_esd_array_ic, is_safety_rated_cap
 from detector_helpers import I2C_SCL_WORD, I2C_SDA_WORD, not_i2c_despite_name, rail_behind_bridged_jumper
 
 from lookup_helpers import get_facts, has_data, best, facts_trusted
@@ -3179,16 +3179,8 @@ def detect_protection_devices(ctx: AnalysisContext) -> list[dict]:
 
     # ---- IC-based ESD Protection ----
     # Expanded keywords + Power_Protection library check
-    esd_ic_keywords = ("usblc", "tpd", "prtr", "ip42", "sp05", "esda",
-                       "pesd", "nup4", "sn65220", "dtc11", "sp72",
-                       "tvs18", "tvs1", "ecmf", "cdsot", "smda", "rclamp")
     for comp in ctx.components:
-        if comp["type"] != "ic":
-            continue
-        val = comp.get("value", "").lower()
-        lib = comp.get("lib_id", "").lower()
-        is_protection_lib = "power_protection:" in lib
-        if not (any(k in val or k in lib for k in esd_ic_keywords) or is_protection_lib):
+        if not is_esd_array_ic(comp):
             continue
         if any(p["ref"] == comp["reference"] for p in protection_devices):
             continue

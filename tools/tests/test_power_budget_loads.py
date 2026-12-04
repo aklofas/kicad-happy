@@ -183,6 +183,79 @@ class LedFalseLoads(unittest.TestCase):
         self.assertAlmostEqual(led["estimated_mA"], 5 + 2 * (5 - 3.2) / 110 * 1000, delta=0.5)
 
 
+class MultiDieLedPinNames(unittest.TestCase):
+    def _rail_loads(self, pins, ohms, rail="+3V3"):
+        comps = [_part("D1", "led", "LED_RGB", "Device:LED_RGB", n=len(pins))]
+        nets = {rail: [("D1", "1", pins[0], "passive")], "GND": []}
+        for i, (name, r) in enumerate(zip(pins[1:], ohms), start=2):
+            comps.append(_part(f"R{i}", "resistor", r))
+            nets[f"N{i}"] = [("D1", str(i), name, "passive"), (f"R{i}", "1", "~", "passive")]
+            nets["GND"].append((f"R{i}", "2", "~", "passive"))
+        return _loads(comps, nets, rails=(rail, "GND"))[rail]["other_loads"]
+
+    def test_common_plus_pin_with_signed_die_pins_is_a_multi_die_led(self):
+        led = self._rail_loads(["COM+", "R-", "G-", "B-"], ["1k", "2k7", "1k"])[0]
+        # (3.3 - 2.0) / 1k + (3.3 - 3.2) / 2k7 + (3.3 - 3.2) / 1k, each die at its own colour
+        self.assertAlmostEqual(led["estimated_mA"], 1.4, delta=0.2)
+
+    def test_die_pins_named_by_anode_and_colour_letter_are_dies(self):
+        led = self._rail_loads(["COM_A", "AR", "AG", "AB"], ["150", "110", "110"], "+5V")[0]
+        self.assertAlmostEqual(led["estimated_mA"], 52.7, delta=0.5)
+
+    def test_numbered_anode_pins_are_dies(self):
+        led = self._rail_loads(["COMMON_ANODE", "LED_1_A", "LED_2_A", "LED_3_A"],
+                               ["1k", "1k", "1k"], "+5V")[0]
+        self.assertNotEqual(led["estimated_mA"], 5)
+
+    def test_colour_word_pins_set_the_die_colour(self):
+        led = self._rail_loads(["COM_A", "RED", "GRN", "BLU"], ["150", "110", "110"], "+5V")[0]
+        self.assertAlmostEqual(led["estimated_mA"], 52.7, delta=0.5)
+
+
+class EsdArrayAndUnfittedIcLoads(unittest.TestCase):
+    def _board(self, esd_extra=None, mcu_extra=None, with_mcu=True):
+        comps = [_part("U1", "ic", "USBLC6-2SC6", "Power_Protection:USBLC6-2SC6", n=2,
+                       **(esd_extra or {}))]
+        nets = {"+3V3": [("U1", "1", "VBUS", "power_in")], "GND": [("U1", "2", "GND", "power_in")]}
+        if with_mcu:
+            comps.append(_part("U2", "ic", "RP2040", "MCU_RaspberryPi:RP2040", n=2,
+                               **(mcu_extra or {})))
+            nets["+3V3"].append(("U2", "1", "IOVDD", "power_in"))
+            nets["GND"].append(("U2", "2", "GND", "power_in"))
+        return _loads(comps, nets, rails=("+3V3", "GND"))
+
+    def test_esd_array_draws_its_leakage_not_a_supply_current(self):
+        rail = self._board()["+3V3"]
+        self.assertEqual({i["ref"]: i["estimated_mA"] for i in rail["ics"]},
+                         {"U1": 0.005, "U2": 50})
+        self.assertAlmostEqual(rail["estimated_load_mA"], 50.005)
+
+    def test_esd_array_alone_still_makes_the_rail(self):
+        rail = self._board(with_mcu=False)["+3V3"]
+        self.assertEqual([(i["ref"], i["estimated_mA"]) for i in rail["ics"]], [("U1", 0.005)])
+
+    def test_unfitted_ic_is_not_a_load(self):
+        for extra in ({"dnp": True}, {"on_board": False}):
+            rail = self._board(mcu_extra=extra)["+3V3"]
+            self.assertEqual([i["ref"] for i in rail["ics"]], ["U1"], extra)
+
+    def test_rail_whose_only_load_is_unfitted_leaves_the_budget(self):
+        comps = [_part("U2", "ic", "RP2040", n=2, dnp=True)]
+        nets = {"+3V3": [("U2", "1", "IOVDD", "power_in")], "GND": [("U2", "2", "GND", "power_in")]}
+        self.assertNotIn("+3V3", _loads(comps, nets, rails=("+3V3", "GND")))
+
+    def test_fitted_ic_keeps_its_load(self):
+        rail = self._board(mcu_extra={"dnp": False})["+3V3"]
+        self.assertEqual(rail["ic_count"], 2)
+
+    def test_helper_names_arrays_by_keyword_or_library_only_for_ics(self):
+        from detector_helpers import is_esd_array_ic
+        self.assertTrue(is_esd_array_ic(_part("U1", "ic", "TPD4S012", "Device:X")))
+        self.assertTrue(is_esd_array_ic(_part("U1", "ic", "XYZ", "Power_Protection:Foo")))
+        self.assertFalse(is_esd_array_ic(_part("U1", "ic", "RP2040")))
+        self.assertFalse(is_esd_array_ic(_part("D1", "diode", "PESD5V0S1BL")))
+
+
 class FusePassThrough(unittest.TestCase):
     def _fused(self, far):
         comps = [_part("F1", "fuse", "500mA"),

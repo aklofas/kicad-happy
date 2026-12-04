@@ -374,6 +374,21 @@ def _only_this_part_drives(ctx: AnalysisContext, ref: str, net: str) -> bool:
             and not any(p.get("pin_type") == "input" for p in pins if p["component"] == ref))
 
 
+# Part names the protection detector and the power budget read as an ESD / TVS array IC
+ESD_ARRAY_IC_KEYWORDS = ("usblc", "tpd", "prtr", "ip42", "sp05", "esda",
+                         "pesd", "nup4", "sn65220", "dtc11", "sp72",
+                         "tvs18", "tvs1", "ecmf", "cdsot", "smda", "rclamp")
+
+
+def is_esd_array_ic(comp: dict) -> bool:
+    """An IC named as an ESD / TVS array, or one from a Power_Protection library."""
+    if comp.get("type") != "ic":
+        return False
+    val = (comp.get("value") or "").lower()
+    lib = (comp.get("lib_id") or "").lower()
+    return "power_protection:" in lib or any(k in val or k in lib for k in ESD_ARRAY_IC_KEYWORDS)
+
+
 def is_fitted(comp: dict) -> bool:
     """False for a part marked DNP or excluded from the board."""
     return not (comp.get("dnp") or comp.get("on_board") is False)

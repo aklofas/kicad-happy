@@ -6,7 +6,7 @@ import re
 import sys
 from kicad_core.diagnostics import record
 from detector_helpers import (
-    can_line, can_pin_pair, is_addressable_led, is_fitted, is_tvs_diode, is_type_c_rd,
+    can_line, can_pin_pair, is_addressable_led, is_esd_array_ic, is_fitted, is_tvs_diode, is_type_c_rd,
     led_forward_voltage,
     type_c_cc_controller, type_c_rp,
 )
@@ -1605,7 +1605,15 @@ def _is_led_non_terminal(nets: dict, ref: str, pnum, net_name) -> bool:
 
 
 # a pin that marks a part typed as an LED as a diode: A, K, K1, RK, GA, COM_A, K_RED, ...
-_LED_TERMINAL_PIN = re.compile(r"^(?:[RGBWY]?[AK]\d?|ANODE\d?|CATHODE\d?|COM_?[AK]|[AK]_?(?:RED|GREEN|BLUE|WHITE)\w*)$")
+_LED_TERMINAL_PIN = re.compile(
+    r"^(?:[RGBWY]?[AK]\d?|ANODE_?\d?|CATHODE_?\d?|COM(?:MON)?_?(?:[AK+-]|ANODE|CATHODE)"
+    r"|[AK]_?(?:RED|GREEN|BLUE|WHITE)\w*|(?:RED|GREEN|BLUE|WHITE)_(?:ANODE|CATHODE)"
+    r"|[RGBWY][+-]|[AK][RGBWY]|LED_?\d+_?[AK]|[AK]_\d+|RED|GRN|GREEN|BLU|BLUE|WHT|WHITE)$")
+# An ESD / TVS array on a supply pin only leaks. 5 uA sits above every maximum in the
+# datasheets checked: ST USBLC6-2 (DS4260 Rev 7, p. 2, table 2: IRM 150 nA at 5.25 V),
+# TI TPD4S012 (SLVS928B, p. 5, 6.5: supply and IO current 0.5 uA), Nexperia PRTR5V0U2X
+# (1 April 2023, p. 4, table 6: IR 100 nA at 3 V).
+_ESD_ARRAY_LEAKAGE_MA = 0.005
 # below this a resistor is a current-sense shunt or a jumper, not an LED series resistor
 _MIN_LED_SERIES_OHMS = 1.0
 
@@ -1678,7 +1686,7 @@ def analyze_power_budget(ctx: AnalysisContext,
     # Build power domain mapping: rail -> list of ICs
     rail_ics: dict[str, list[dict]] = {}
     for comp in components:
-        if comp["type"] != "ic":
+        if comp["type"] != "ic" or not is_fitted(comp):
             continue
         ref = comp["reference"]
         for pnum, (net_name, _) in ref_pins.get(ref, {}).items():
@@ -1710,6 +1718,8 @@ def analyze_power_budget(ctx: AnalysisContext,
                             if kw in search_str:
                                 est_ma = ma
                                 break
+                        if is_esd_array_ic(comp):
+                            est_ma = _ESD_ARRAY_LEAKAGE_MA
                         ic_entry["estimated_mA"] = est_ma
                         rail_ics.setdefault(fed_through.get(net_name, net_name), []).append(ic_entry)
 
@@ -1740,6 +1750,8 @@ def analyze_power_budget(ctx: AnalysisContext,
                 net_to_resistors.setdefault(n, []).append(rref)
 
     _die_color = {"R": "red", "G": "green", "B": "blue", "W": "white"}
+    _color_word = {"RED": "red", "GRN": "green", "GREEN": "green", "BLU": "blue", "BLUE": "blue",
+                   "WHT": "white", "WHITE": "white"}
 
     def _channel_mA(led: dict, rail: str, channels: list) -> float:
         """A multi-die LED draws (Vrail - Vf) / R through each channel's resistor; Vf by the
@@ -1750,7 +1762,9 @@ def analyze_power_budget(ctx: AnalysisContext,
         for rref, led_net in channels:
             pname = next((str(p.get("pin_name", "")).upper() for p in nets.get(led_net, {}).get("pins", [])
                           if p["component"] == led["reference"]), "")
-            color = _die_color.get(pname[:1]) if len(pname) == 2 and pname[1] in "AK" else None
+            color = (_die_color.get(pname[:1]) if len(pname) == 2 and pname[1] in "AK+-"
+                     else _die_color.get(pname[1:]) if len(pname) == 2 and pname[0] in "AK"
+                     else _color_word.get(pname))
             vf = LED_VF_BY_COLOR[color][0] if color else led_forward_voltage(led)
             ohms = ctx.parsed_values.get(rref) if rref else None
             if v is None or not ohms or ohms < _MIN_LED_SERIES_OHMS or abs(v) <= vf:
