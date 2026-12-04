@@ -3781,6 +3781,8 @@ def _is_bridge_leg(ctx: AnalysisContext, ref: str, drain_net: str | None, source
     return False
 
 
+# "bzy": BZY-series zeners (BZY55C2V4-BZY55C36 500 mW zener diode, Taiwan Semiconductor
+# Version E2301 p1).
 _CLAMP_DIODE_WORDS = ("zener", "tvs", "smaj", "smbj", "smcj", "p6ke", "p4ke", "1.5ke",
                       "bzx", "bzt", "bzy", "mmsz", "1n47", "1n52")
 # 1N5333-1N5388 are zeners; 1N5391-1N5399 next to them are rectifiers.
@@ -3796,7 +3798,7 @@ def _is_clamp_diode(comp: dict) -> bool:
 
 def _diode_terminal_nets(ctx: AnalysisContext, ref: str) -> tuple[str | None, str | None]:
     """(anode net, cathode net) of a two-pin diode whose pins are named A and K (or C, the
-    cathode name of Eagle-style symbols), else (None, None).
+    cathode name of Eagle-style symbols, or KATHODE), else (None, None).
 
     Pins from the built-in fallback symbol (snapped to a wire or not) are not the drawn
     part's, so their names do not count.
