@@ -287,9 +287,9 @@ def _is_isolated_rail_name(net: str) -> bool:
     return _ISOLATED_RAIL.search(net.upper()) is not None
 
 
-# TRACO's isolated converters carry TEN or TMR series names; its TSR regulators and chokes do not.
-# TMR 2WISM and TEN 5WI datasheets: "I/O isolation 1500 VDC"; TSR 1E datasheet: "Non-Isolated DC/DC Converter".
-_TRACO_ISOLATED = re.compile(r"(?<![a-z])(?:ten|tmr)[\s_-]?\d")
+# TRACO's TSR regulators are not isolated (TSR 1E datasheet: "Non-Isolated DC/DC Converter (POL)"); its
+# TEN / TMR / TMA / TME / THM / TEL / TES converters are (TMR 2WISM and TEN 5WI datasheets: "I/O isolation 1500 VDC").
+_TRACO_NON_ISOLATED = re.compile(r"(?<![a-z])tsr")
 
 
 def detect_isolation_barriers(ctx: AnalysisContext) -> list[dict]:
@@ -319,7 +319,7 @@ def detect_isolation_barriers(ctx: AnalysisContext) -> list[dict]:
                 "pc817", "tlp", "r1sx", "am1s",
             )
             iso_words = ("optocoupl", "opto_isolat", "isolated", "isol_dc", "dcdc_iso",
-                         "recom", "murata")
+                         "traco", "recom", "murata")
 
             isolation_components = []
             for c in ctx.components:
@@ -328,10 +328,11 @@ def detect_isolation_barriers(ctx: AnalysisContext) -> list[dict]:
                 lib_id = c.get("lib_id", "")
                 part = (c.get("value", "") + " " + symbol_name(lib_id)).lower()
                 # A rescue library's nickname names the project, not a part category.
-                lib_text = symbol_name(lib_id) if lib_id.split(":", 1)[0].lower().endswith("-rescue") else lib_id
+                lib_text = symbol_name(lib_id) if lib_id.split(":", 1)[0].lower().endswith(("-rescue", "_rescue")) else lib_id
                 val = (c.get("value", "") + " " + lib_text).lower()
-                if (any(k in part for k in iso_keywords) or any(k in val for k in iso_words)
-                        or ("traco" in val and _TRACO_ISOLATED.search(part))
+                if (any(k in part for k in iso_keywords)
+                        or any(k in val for k in iso_words
+                               if k != "traco" or (c["type"] != "inductor" and not _TRACO_NON_ISOLATED.search(part)))
                         or c["type"] == "optocoupler"):
                     isolation_components.append({
                         "reference": c["reference"],
@@ -4520,8 +4521,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
 
 _AUDIO_AMP_KEYWORDS = (
     "tpa31", "tpa32", "tpa62", "tpa60",
-    # MAX97220 datasheet (headphone amplifier), MAX9716/MAX9717 datasheet (BTL audio power amplifier).
-    "max983", "max984", "max97",
+    "max983", "max984",
     "lm386", "lm48",
     "pam84", "pam83",
     "tas57", "tas21", "tas58",
@@ -4529,6 +4529,11 @@ _AUDIO_AMP_KEYWORDS = (
     "ssm23", "ssm21",
     "sta3",
 )
+
+# MAX97 followed by two more digits: MAX97220A-E datasheet (Rev 2): "Differential Input DirectDrive Line
+# Drivers/Headphone Amplifiers"; MAX9716/MAX9717 datasheet (Rev 3): "Low-Cost, Mono, 1.4W BTL Audio Power
+# Amplifiers". MAX971 / MAX975 are comparators.
+_MAX97_AMP = re.compile(r"max97\d\d")
 
 _I2S_PINS = {"BCLK", "LRCK", "LRCLK", "WSEL", "WS", "SDIN", "SDOUT",
              "SDAT", "DIN", "DOUT", "DACDAT", "ADCDAT", "MCLK"}
@@ -4558,7 +4563,7 @@ def detect_audio_circuits(ctx: AnalysisContext) -> list[dict]:
         lib = comp.get("lib_id", "").lower()
         combined = val + " " + lib
 
-        is_amp = any(kw in combined for kw in _AUDIO_AMP_KEYWORDS)
+        is_amp = any(kw in combined for kw in _AUDIO_AMP_KEYWORDS) or _MAX97_AMP.search(combined) is not None
         is_codec = any(kw in combined for kw in _AUDIO_CODEC_KEYWORDS)
         if not is_amp and not is_codec:
             continue

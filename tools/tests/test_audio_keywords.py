@@ -17,11 +17,11 @@ def _audio(value):
 
 class AudioKeywords(unittest.TestCase):
     def test_other_max9_parts_are_not_audio(self):
-        for value in ("MAX9144", "MAX9926", "MAX9918", "MAX96717"):
+        for value in ("MAX9144", "MAX9926", "MAX9918", "MAX96717", "MAX971", "MAX975"):
             self.assertEqual(_audio(value), [], value)
 
     def test_max97_parts_are_audio_amplifiers(self):
-        for value in ("MAX97220", "MAX9717"):
+        for value in ("MAX97220", "MAX9717", "MAX9716"):
             self.assertEqual(_audio(value), [("audio_amplifier", "class_ab")], value)
 
     def test_other_audio_parts_stay(self):

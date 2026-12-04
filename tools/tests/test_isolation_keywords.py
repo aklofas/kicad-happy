@@ -23,6 +23,7 @@ class IsolationKeywords(unittest.TestCase):
         for value, lib_id, ctype in (
             ("TMUX4051", "Analog_Switch:TMUX4051", "ic"),
             ("traco_TSR_0.5-2433", "STM_Custom_Lib:traco_TSR_0.5-2433", "ic"),
+            ("TSR 1-2433", "traco:TSR_1-2433", "ic"),
             ("TracoChoke", "TracoChoke:TCK-141", "inductor"),
             ("RF_Shield_Two_Pieces", "Device:RF_Shield_Two_Pieces", "ic"),
             ("IEC_60320_C13", "Connector:IEC_60320_C13_Plug", "connector"),
@@ -36,6 +37,7 @@ class IsolationKeywords(unittest.TestCase):
     def test_rescue_library_nickname_is_not_a_category_word(self):
         self.assertEqual(_isolation_refs("LDO", "proj_isolated-rescue:LDO"), [])
         self.assertEqual(_isolation_refs("MCU", "recom-rescue:MCU"), [])
+        self.assertEqual(_isolation_refs("LDO", "proj_isolated_rescue:LDO"), [])
 
     def test_isolators_stay(self):
         for value, lib_id in (
@@ -43,6 +45,11 @@ class IsolationKeywords(unittest.TestCase):
             ("ISO7741", "Isolator:ISO7741"),
             ("TRACO_TEN5WI_S", "TRACO_TEN5WI_S"),
             ("TMR 2-0511WISM", "traco:TMR_2-0511WISM"),
+            ("TMA 0505S", "traco:TMA_0505S"),
+            ("TME 0505S", "traco:TME_0505S"),
+            ("THM 3-0511", "traco:THM_3-0511"),
+            ("TEL 5-2411", "traco:TEL_5-2411"),
+            ("TES 1-0511", "traco:TES_1-0511"),
             ("B0505S-1WR2", "Converter_DCDC_Isolated:CRE1S0505SC"),
             ("ADuM1201", "myproj-rescue:ADuM1201"),
         ):
