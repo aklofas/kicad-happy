@@ -219,8 +219,19 @@ class ValueNotation(unittest.TestCase):
                             ("R2R", "resistor"), ("C0G", "capacitor"), ("R_10k_0402", "capacitor"),
                             ("C_100n", "resistor"), ("9_R_01X10", "resistor"), ("9_R_01X10", None)):
             self.assertIsNone(parse_value(text, component_type=ctype), msg=(text, ctype))
-        # Without a separator the letter is a European decimal mark unless an SI prefix follows.
-        self.check([("R330Ω", "resistor", 0.33), ("R47", "resistor", 0.47)])
+
+    def test_r_then_ohms(self):
+        self.check([("R470", "resistor", 470.0), ("R22", "resistor", 22.0),
+                    ("R49.9", "resistor", 49.9), ("R330Ω", "resistor", 330.0),
+                    ("R0.56", "resistor", 0.56)])
+        # A leading zero keeps the European reading, as does an SI prefix after the letter.
+        self.check([("R003", "resistor", 0.003), ("R05", "resistor", 0.05),
+                    ("R010", "resistor", 0.01), ("R10K", "resistor", 1e4),
+                    ("R5k1", "resistor", 5100.0), ("0R1", "resistor", 0.1)])
+
+    def test_e_forms_on_a_typed_resistor_are_deliberate(self):
+        self.check([("1E3", "resistor", 1.3), ("10E3", "resistor", 10.3),
+                    ("1.5E3", "resistor", 1500.0)])
 
     def test_package_only_symbol_names_read_no_value(self):
         for text, ctype in (("R_0603", "resistor"), ("C_0805_2012Metric", "capacitor"),

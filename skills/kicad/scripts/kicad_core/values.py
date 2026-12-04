@@ -89,6 +89,9 @@ _CAP_OR_IND_UNIT = re.compile(r"[+-]?[0-9.]+(?:[pnu][Ff]|[pnum][Hh])")
 # frequency, not henries.
 _OHM_TAIL = re.compile(r"(?:[0-9.][kKmM]?[Rr]|Ω|[Oo]hms?)")
 _OHM_WORD = re.compile(r"[kKmM]?(?:[Oo]hms?|Ω|[Rr])[,;]?")
+# "R470", "R22", "R49.9" on a resistor: R names the part and the number is ohms. A leading zero
+# keeps the European reading with R as the decimal mark ("R05" = 0.05, "R010" = 0.01).
+_R_THEN_OHMS = re.compile(r"R([1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]+)")
 # "10kR", "4k7R", "100mR": an SI prefix followed by R for ohms.
 _PREFIX_THEN_R = re.compile(r"([0-9.]*[0-9][kKmMG][0-9]*)[Rr]")
 _MANTISSA = re.compile(r"[+-]?[0-9][0-9.,]*|[+-]?[.,][0-9][0-9.,]*")
@@ -162,7 +165,7 @@ def parse_value(value_str: str, component_type: str | None = None) -> float | No
     reads its value field ("R_5k1_0402", "C_100n_0402", "10k_0603"); an SI prefix
     followed by R is ohms ("10kR", "100mR") on any part but a capacitor or inductor.
     On a resistor a trailing E is ohms ("100E"), an uppercase E between digits is the decimal
-    mark ("4E7" = 4.7), and a plain number followed by a package, tolerance or power field
+    mark ("4E7" = 4.7), "R470" is 470 ohms (a leading zero, "R047", stays 0.047), and a plain number followed by a package, tolerance or power field
     ("R_100", "49.9_1%", "100_0402") is ohms.
     """
     try:
@@ -314,6 +317,11 @@ def _parse_value(value_str: str, component_type: str | None) -> float | None:
     if (upper and upper.group(2) in _UPPER_PREFIX_TYPES.get(component_type, "")
             and not (upper.group(3) and "V" in unit_tail.upper())):
         s = upper.group(1) + upper.group(2).lower() + upper.group(3)
+
+    if component_type == "resistor":
+        r_ohms = _R_THEN_OHMS.fullmatch(s)
+        if r_ohms:
+            s = r_ohms.group(1)
 
     # Multiplier map (SI prefixes used in EE)
     multipliers = {
