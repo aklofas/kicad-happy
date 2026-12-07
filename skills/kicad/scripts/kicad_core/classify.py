@@ -1,5 +1,6 @@
 """Component, IC-function, connector and jumper classification policies (kicad_core)."""
 import re
+from itertools import takewhile
 
 
 # Component types that are not physical BOM parts (symbols, markers, mechanicals).
@@ -7,6 +8,12 @@ NON_COMPONENT_TYPES = frozenset({"power_symbol", "power_flag", "flag", "test_poi
                                  "mounting_hole", "fiducial", "graphic"})
 
 _CONNECTOR_WORDS = re.compile(r"header|conn(?:ector)?(?:_|\b|s?-)|pin_?socket")
+
+
+def ref_prefix(ref: str) -> str:
+    """A reference's type letters: the leading run of letters (and '#'), so U1, U_MCU_1 and
+    U-3 all give "U", and USB1 gives "USB"."""
+    return "".join(takewhile(lambda c: c.isalpha() or c == "#", ref))
 
 
 def _v_prefix_jumper_or_connector(val: str, lib: str, fp: str) -> str | None:
@@ -93,12 +100,7 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
     if ref.startswith("#PWR"):
         return "power_symbol"
 
-    prefix = ""
-    for c in ref:
-        if c.isalpha() or c == "#":
-            prefix += c
-        else:
-            break
+    prefix = ref_prefix(ref)
 
     type_map = {
         # Passive components

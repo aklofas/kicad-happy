@@ -37,7 +37,7 @@ from kicad_core.parts import (
     lookup_switching_freq as _estimate_switching_freq,
     default_switching_freq as _default_switching_freq,
 )
-from kicad_core.classify import classify_component
+from kicad_core.classify import classify_component, ref_prefix
 from kicad_core.netnames import (is_ground_name, is_power_net_name, net_leaf, unbracket,
                                  RAIL_SIGNAL_SUFFIXES)
 from kicad_core.netquery import build_net_id_map
@@ -782,7 +782,7 @@ def check_missing_decoupling(pcb: Dict, schematic: Optional[Dict] = None) -> Lis
     # All IC-like footprints
     for fp in footprints:
         ref = fp.get('reference', '')
-        if not re.match(r'^(U|IC)\d', ref):
+        if ref_prefix(ref) not in ("U", "IC"):
             continue
         if sch_types.get(ref) not in (None, 'ic', 'oscillator'):
             continue
