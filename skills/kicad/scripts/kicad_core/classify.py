@@ -164,13 +164,18 @@ _REGULATOR_WORD = re.compile(r"(?<![a-z])(ldo|regulator)(?![a-z])")
 _DIODE_OR_TRANSISTOR_WORD = re.compile(r"(?<![a-z])(zener|diode|tvs|transistor|mosfet)(?![a-z])")
 
 
+def _regulator_library_or_part(val_low: str, lib_low: str, fp_low: str) -> bool:
+    """A regulator library or footprint, or a common regulator part number in the value."""
+    return ("regulator" in lib_low or "regulator" in fp_low
+            or any(x in val_low for x in ("ams1117", "lm78", "lm317", "ld1117", "lm1117", "ap1117")))
+
+
 def _names_regulator(value: str, lib_id: str, val_low: str, lib_low: str, fp_low: str,
                      desc_low: str) -> bool:
     """A voltage regulator: a regulator library, footprint or description, or a part number the
     regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 module).
     A diode, transistor, varistor or SPICE source keeps its own type whatever its description says."""
-    if ("regulator" in lib_low or "regulator" in fp_low
-            or any(x in val_low for x in ("ams1117", "lm78", "lm317", "ld1117", "lm1117", "ap1117"))):
+    if _regulator_library_or_part(val_low, lib_low, fp_low):
         return True
     sym = _symbol_name(lib_low)[1]
     if (_symbol_designator(lib_low) in ("D", "Q") or _SPICE_SOURCE_SYMBOL.match(sym)
@@ -639,9 +644,11 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                 not_varistor = _v_prefix_jumper_or_connector(val_lower, lib_lower, fp_lower)
                 if not_varistor:
                     return not_varistor
-                # GOST VD and VT name a diode and a transistor (_v_letter_part)
-                if prefix not in ("VD", "VT") and _names_regulator(
-                        value, lib_id, val_lower, lib_lower, fp_lower, (description or "").lower()):
+                # GOST VD and VT name a diode and a transistor (_v_letter_part): only a regulator
+                # library, footprint or part number outranks the letter, not a description
+                if (_regulator_library_or_part(val_lower, lib_lower, fp_lower) if prefix in ("VD", "VT")
+                        else _names_regulator(value, lib_id, val_lower, lib_lower, fp_lower,
+                                              (description or "").lower())):
                     return "ic"
                 part = _v_letter_part(prefix, lib_lower, val_lower, fp_lower,
                                       (description or "").lower(), pins)

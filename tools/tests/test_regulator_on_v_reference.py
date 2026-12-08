@@ -70,6 +70,12 @@ class RegulatorOnVReference(unittest.TestCase):
             with self.subTest(ref=ref, value=val):
                 self.assertEqual(classify_component(ref, lib, val, description=desc), want)
 
+    def test_regulator_part_on_a_vd_or_vt_reference_stays_an_ic(self):
+        for ref, lib, val, fp in (("VT2", "x:LM317T", "LM317T", ""), ("VD4", "x:AMS1117", "AMS1117-3.3", ""),
+                                  ("VT8", "x:REG", "X", "myfp:REGULATOR_TO220")):
+            with self.subTest(ref=ref, value=val):
+                self.assertEqual(classify_component(ref, lib, val, footprint=fp), "ic")
+
 
 if __name__ == "__main__":
     unittest.main()
