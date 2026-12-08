@@ -61,8 +61,9 @@ _GLUED_RATING = re.compile(r"([0-9.]*[0-9])([pnuNUP])([0-9]{2,})")
 # A value written the way KiCad's library symbols are named: the type letter, then the value,
 # then package or rating fields ("R_5k1_0402", "R-5k1-0402", "R5k1", "C_100n_0402"), or a value
 # with package fields and no letter ("10k_0603"). The value field needs a prefix or unit letter,
-# so a package code ("R_0603") is not read as a value. A resistor's plain number ("R_100",
-# "49.9_1%", "100_0402") is ohms when a package, tolerance or power field follows.
+# so a package code ("R_0603") is not read as a value. A resistor's plain number is ohms when a
+# package, tolerance or power field follows ("49.9_1%", "100_0402"), or alone after R_ when it has
+# two or more digits ("R_100").
 _TYPE_LETTER = {"resistor": "R", "capacitor": "C", "inductor": "L"}
 _FIELD_VALUE = {
     "resistor": re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[kKMmR][0-9]*R?|Ω|[Oo]hms?|E)(?:Ω|[Oo]hms?)?"),
@@ -166,8 +167,8 @@ def parse_value(value_str: str, component_type: str | None = None) -> float | No
     followed by R is ohms ("10kR", "100mR") on any part but a capacitor or inductor.
     On a resistor a trailing E is ohms ("100E"), an uppercase E between digits is the decimal
     mark ("4E7" = 4.7), "R470" is 470 ohms (a leading zero, "R047", stays 0.047), and a plain
-    number followed by a package, tolerance or power field ("R_100", "49.9_1%", "100_0402") is
-    ohms.
+    number is ohms when a package, tolerance or power field follows ("49.9_1%", "100_0402") or
+    when it stands alone after R_ with two or more digits ("R_100").
     """
     try:
         return _parse_value(value_str, component_type)
