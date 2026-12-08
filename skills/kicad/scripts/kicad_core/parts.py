@@ -448,7 +448,7 @@ _OKI78_CODE = re.compile(r"OKI-78SR-(3\.3|5|12)(?![\d.])")
 # pp2-5; Wuxi I-Core AiP78xx 2025-05-B7 pp8-14. A bare code (7805, 78L05, 78M33) is any of these makers' or
 # ST's L78 parts (above) with that code; where they differ the later table wins (78L06 is 6.0 V as KA78L06A
 # and L78L06, not UA78L06's 6.2 V). µA upper-cases to a Greek capital mu.
-_POSITIVE_78XX = re.compile(r"(MC|[U\u039c]A|KA|NJM|AIP)?78([LM]?)(\d{2})(?![\d.])")
+_POSITIVE_78XX = re.compile(r"(MC|[U\u039c]A|KA|NJM|AIP)?78([LMS]?)(\d{2})(?![\d.])")
 _POSITIVE_78XX_CODES: dict[str, dict[str, float]] = {
     "MC": {c: float(c) for c in ("05", "08", "09", "12", "15", "18", "24")},
     "MCL": {c: float(c) for c in ("05", "08", "09", "12", "15", "18", "24")},
@@ -468,6 +468,8 @@ _POSITIVE_78XX_CODES["L"] = (_POSITIVE_78XX_CODES["MCL"] | _POSITIVE_78XX_CODES[
                              | _ST78_CODES["8L"])
 _POSITIVE_78XX_CODES["M"] = (_POSITIVE_78XX_CODES["MCM"] | _POSITIVE_78XX_CODES["UAM"] | _POSITIVE_78XX_CODES["KAM"]
                              | _ST78_CODES["8M"])
+# a bare 78S code (78S05) is only ST's L78S (DocID2148 Rev 8 Table 1 p1, above)
+_POSITIVE_78XX_CODES["S"] = dict(_ST78_CODES["8S"])
 # Torex order codes, (code, lowest voltage code): XC6206P<VV><1|2> (ETR03005-009 p2), XC6210<A-D><VV><2|A>
 # (ETR0317_007 p3) and XC6220<A-D><VV><1|B> (ETR0341-008 p3) ordering information. VV is tenths of a
 # volt up to 5.0 V; the accuracy letter A or B adds 0.05 V (XC6210B30AMR is 3.05 V).
