@@ -355,6 +355,13 @@ class NetNames(unittest.TestCase):
                             ("-12V", -12.0)]:
             self.assertEqual(parse_voltage_from_net_name(name), volts, name)
 
+    def test_supply_word_names_keep_p_notation(self):
+        for name, volts in [("DVDD_1P2", 1.2), ("AVDD_1P8", 1.8), ("PVDD_1P8", 1.8), ("IOVDD_3P3", 3.3),
+                            ("MGTAVCC_1P0", 1.0), ("LDO_1P8", 1.8), ("DCDC_1P8", 1.8), ("BUCK_1P2", 1.2)]:
+            self.assertEqual(parse_voltage_from_net_name(name), volts, name)
+        for name in ["DDR_1P5", "SW_1P2", "FPGA_1P0", "USB_2P0", "PCIE_3P0", "PMOD_6P2_1", "AR_1P0_RF1"]:
+            self.assertIsNone(parse_voltage_from_net_name(name), name)
+
     def test_channel_number_is_not_a_negative_supply(self):
         from signal_detectors import _NEG_SUPPLY_DASH
         for name in ["V-1", "VSS-1", "AVSS-0", "V-2", "GND_V-1"]:
