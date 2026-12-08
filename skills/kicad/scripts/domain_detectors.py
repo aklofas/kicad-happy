@@ -287,8 +287,11 @@ def _is_isolated_rail_name(net: str) -> bool:
     return _ISOLATED_RAIL.search(net.upper()) is not None
 
 
-# TRACO's TSR regulators are not isolated (TSR 1E datasheet: "Non-Isolated DC/DC Converter (POL)"); its
-# TEN / TMR / TMA / TME / THM / TEL / TES converters are (TMR 2WISM and TEN 5WI datasheets: "I/O isolation 1500 VDC").
+# TRACO's TSR regulators are not isolated (TSR 1E Series datasheet Rev. October 8, 2026 p1: "Non-Isolated
+# DC/DC Converter (POL)"). Its other converters are; each datasheet's p1 feature list gives the I/O isolation:
+# TEN 5WI Series Rev. September 16, 2025 (1500 VDC), TMR 2WISM Series Rev. November 24, 2026 (1'500 VDC),
+# TMA Series and TME Series Rev. April 15, 2026 (1000 VDC), TEL 5 Series Rev. April 15, 2026 (1'500 VDC),
+# TES 1 Series Rev. May 27, 2026 (1500 VDC), THM 3WI Series Rev. April 15, 2026 (5000 VAC).
 _TRACO_NON_ISOLATED = re.compile(r"(?<![a-z])tsr")
 
 

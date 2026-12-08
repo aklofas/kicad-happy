@@ -738,8 +738,8 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
         return "sensor"
 
     # Protection (ESD, TVS array, overvoltage, overcurrent). A bare "protection" does not
-    # count when the text names the part's own function: transceivers, translators,
-    # switches, isolators and regulators mention their own ESD or overcurrent protection.
+    # count when the text names the part's own function: transceivers, translators, muxes,
+    # load switches, isolators and regulators mention their own ESD or overcurrent protection.
     if any(k in combined for k in ("esd_protection", "tvs_array", "usblc",
                                     "tpd4e", "prtr5v", "sp0505", "pesd",
                                     "ip4220", "sn65220", "power_protection:")) or (
@@ -763,8 +763,8 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
                                     "ams1117", "lm317", "tps5", "tps6", "tps7",
                                     "mp1584", "mp2359", "lt308", "ltc36",
                                     "mcp1640", "mcp1603",
-                                    # NanJing Top Power TP4056 data sheet p.1: 1A standalone
-                                    # linear Li-ion battery charger
+                                    # NanJing Top Power TP4056 data sheet REV_2.4 p.1: 1A
+                                    # standalone linear Li-ion battery charger
                                     "tp4056")):
         return "power_management"
 

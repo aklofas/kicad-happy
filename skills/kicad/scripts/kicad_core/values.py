@@ -165,8 +165,9 @@ def parse_value(value_str: str, component_type: str | None = None) -> float | No
     reads its value field ("R_5k1_0402", "C_100n_0402", "10k_0603"); an SI prefix
     followed by R is ohms ("10kR", "100mR") on any part but a capacitor or inductor.
     On a resistor a trailing E is ohms ("100E"), an uppercase E between digits is the decimal
-    mark ("4E7" = 4.7), "R470" is 470 ohms (a leading zero, "R047", stays 0.047), and a plain number followed by a package, tolerance or power field
-    ("R_100", "49.9_1%", "100_0402") is ohms.
+    mark ("4E7" = 4.7), "R470" is 470 ohms (a leading zero, "R047", stays 0.047), and a plain
+    number followed by a package, tolerance or power field ("R_100", "49.9_1%", "100_0402") is
+    ohms.
     """
     try:
         return _parse_value(value_str, component_type)
