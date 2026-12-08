@@ -90,13 +90,14 @@ def _p_decimal(name: str) -> re.Match | None:
     """The <n>P<n> voltage of *name*. A bare 2P0 after a separator, with no supply word glued to it
     and no V after it, is a voltage only in a name that starts like a supply or holds a supply word
     (VDDA_2P5_CAP, V_3P3, +1P8_IO, DVDD_1P2, LDO_1P8), not a version or a pin-row number (USB_2P0,
-    PCIE_3P0, PMOD_6P2_1)."""
-    m = _P_DECIMAL.search(name)
-    if (m and m.start() > 0 and not m["word"] and not m.group(0).upper().endswith("V")
-            and not re.match(r"[+]|V", name, re.IGNORECASE)
-            and not _SUPPLY_WORD.search(name)):
-        return None
-    return m
+    PCIE_3P0, PMOD_6P2_1). A voltage after such a tag is still read (USB_2P0_1P8V)."""
+    for m in _P_DECIMAL.finditer(name):
+        if (m.start() > 0 and not m["word"] and not m.group(0).upper().endswith("V")
+                and not re.match(r"[+]|V", name, re.IGNORECASE)
+                and not _SUPPLY_WORD.search(name)):
+            continue
+        return m
+    return None
 
 
 def _signed(name: str, m: re.Match, sign: float) -> float:
