@@ -17,6 +17,22 @@ def net_leaf(name: str) -> str:
     return name
 
 
+_BRACKETED = re.compile(r'^<([^<>]+)>$')
+
+
+def unbracket(name: str) -> str:
+    """*name* without one pair of enclosing angle brackets: a label written ``<GND>`` or
+    ``<+3V3>`` names the GND / +3V3 rail, and KiCad copies the label text into the net name."""
+    m = _BRACKETED.match(name)
+    return m.group(1) if m else name
+
+
+def shown_leaf(name: str) -> str:
+    """The net's own name as a reader sees it: the last ``/`` segment, unescaped and
+    unbracketed."""
+    return unbracket(unescape_string(name.rsplit("/", 1)[-1]))
+
+
 def configured_rail_voltage(overrides: dict, net: str | None) -> float | None:
     """The ``voltage_overrides`` entry for *net*: by full name, then its leaf, then the
     leaf as KiCad displays it (users write ``+3V3``, not ``/<uuid>/+3V3``)."""
@@ -183,7 +199,7 @@ def is_power_net_name(net_name: str | None, power_rails: set[str] | None = None)
     # when its leaf names a power symbol elsewhere (KiCad joins local labels per sheet).
     # Split on a real '/' only, then read the shown name: an escaped {slash} is part of
     # the label (SDIO_CMD{slash}3V3).
-    net_name = unescape_string(net_name.rsplit("/", 1)[-1])
+    net_name = shown_leaf(net_name)
     if "/" in net_name:
         # A label that pairs names with an escaped slash is a rail only when every part
         # is one (5V{slash}3V3); SDIO_CMD{slash}3V3 is a signal at 3.3 V.
@@ -291,7 +307,7 @@ def is_pin_guarded_signal(net_name: str | None, pins) -> bool:
     signal: an IC signal pin on it and no power_in/power_out pin. *pins* holds
     ``(pin_type, on_ic)`` per pin, ``on_ic`` None where the part kind is unknown (a board
     pad; KiCad 7+ pads carry the pin type). Callers skip nets in the rail set first."""
-    if not net_name or unescape_string(net_name.rsplit("/", 1)[-1]).upper() not in PIN_GUARDED_RAIL_NAMES:
+    if not net_name or shown_leaf(net_name).upper() not in PIN_GUARDED_RAIL_NAMES:
         return False
     kinds = [(str(t or "").split("+")[0], on_ic) for t, on_ic in pins]
     if any(t in ("power_in", "power_out") for t, _ in kinds):
@@ -315,7 +331,7 @@ def is_virtual_ground_name(net_name: str | None) -> bool:
     """True for a virtual ground (VGND, VGND1, HP_VGND, Virtual_Ground): a mid-rail node."""
     if not net_name:
         return False
-    leaf = unescape_string(net_name.rsplit("/", 1)[-1]).upper()
+    leaf = shown_leaf(net_name).upper()
     return any(_VIRTUAL_GROUND_TOKEN.match(t) for t in _name_tokens(leaf))
 
 
@@ -333,7 +349,7 @@ def is_ground_name(net_name: str | None, power_rails: set[str] | None = None) ->
     full_name = net_name
     # Strip hierarchical sheet path prefix (e.g., "/Power Supply/GND" → "GND") on a real '/'
     # only: an escaped {slash} is part of the label (Net-(VR1-ADJ{slash}GND) is a pin net).
-    net_name = unescape_string(net_name.rsplit("/", 1)[-1])
+    net_name = shown_leaf(net_name)
     nu = net_name.upper()
     if nu == "COM":
         return bool(power_rails) and full_name in power_rails
@@ -372,7 +388,7 @@ def is_vss_name(net_name: str | None) -> bool:
     negative supply."""
     if not net_name:
         return False
-    return unescape_string(net_name.rsplit("/", 1)[-1]).upper().startswith(("VSS", "AVSS", "DVSS"))
+    return shown_leaf(net_name).upper().startswith(("VSS", "AVSS", "DVSS"))
 
 
 _SPLIT_RAIL_N_LEAF = re.compile(r"(\d+V\d+)_N")
