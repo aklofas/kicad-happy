@@ -526,6 +526,13 @@ class Names(unittest.TestCase):
                                      ("VR1", "Regulator_Linear:LM7805_TO220", 5.0)]:
             self.assertEqual(lookup_regulator_vref(value, lib_id), (volts, "fixed_suffix"), value)
 
+    def test_label_with_an_underscore_decimal_agrees_with_the_symbol(self):
+        for value, lib_id, volts in [("3_3V", "Regulator_Linear:AMS1117-3.3", 3.3),
+                                     ("LDO_3_3V", "Regulator_Linear:AMS1117-3.3", 3.3),
+                                     ("1_8V", "Regulator_Linear:AP2112K-1.8", 1.8)]:
+            self.assertEqual(lookup_regulator_vref(value, lib_id), (volts, "fixed_suffix"), value)
+        self.assertEqual(lookup_regulator_vref("3.3V Reg", "Regulator_Linear:L7805"), (None, ""))
+
     def test_bare_78s_code_on_an_st_l78s_symbol_keeps_its_voltage(self):
         # a bare 78S code is ST's L78S with that code (L78S DocID2148 Rev 8 Table 1 p1)
         for value, lib_id, volts in [("78S05", "Regulator_Linear:L78S05", 5.0), ("78S12", "x:L78S12CV", 12.0),

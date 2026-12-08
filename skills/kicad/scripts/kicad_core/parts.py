@@ -510,9 +510,9 @@ def is_r78_module(value: str, lib_id: str) -> bool:
 _BARE_7X_CODE = re.compile(r"7[89][LMS]?\d{2}(?![\d.])")
 # A <letters><digits> Value shaped like a reference designator (IC1, REG2, VR1) names no part.
 _DESIGNATOR_VALUE = re.compile(r"(?:IC|REG|VR|PS|Q|D)\d{1,2}")
-# A voltage a label Value states (3.3V Reg, 3V3 PSU, 1V15REG): <n>V, <n>.<n>V or <n>V<n>, not
-# glued to a part number before it (L4940V5).
-_STATED_VOLTAGE = re.compile(r"(?<![A-Z0-9.,])(\d+)(?:[.,](\d+)V|V(\d+)|V)(?![\d.,])")
+# A voltage a label Value states (3.3V Reg, 3V3 PSU, 1V15REG, LDO_3_3V): <n>V, <n>.<n>V (the point
+# also written , or _) or <n>V<n>, not glued to a part number before it (L4940V5).
+_STATED_VOLTAGE = re.compile(r"(?<![A-Z0-9.,])(\d+)(?:[.,_](\d+)V|V(\d+)|V)(?![\d.,])")
 # a voltage the Value marks as the input (VIN 12V, input: 12V, 12V in) is not the output it names
 _INPUT_BEFORE = re.compile(r"(?:^|[^A-Z])V?IN(?:PUT)?\s*[:=]?\s*$")
 _INPUT_AFTER = re.compile(r"\s*(?:IN|INPUT)(?![A-Z])")
