@@ -57,6 +57,19 @@ class RegulatorOnVReference(unittest.TestCase):
             "V2", "Device:D_Zener", "BZX84C5V1", description="Zener diode, voltage regulator"), "diode")
         self.assertEqual(classify_component("MOV1", "Device:Varistor", "MP1584"), "varistor")
 
+    def test_transistor_varistor_source_and_diode_keep_their_type_beside_a_regulator_word(self):
+        for ref, lib, val, desc, want in (
+                ("VT1", "Device:Q_NPN_BEC", "BD139", "Series pass transistor of the 5V regulator", "transistor"),
+                ("V1", "Device:Q_NPN_BEC", "BD139", "regulator pass transistor", "transistor"),
+                ("RV1", "x:RV_DISC", "14D561K", "Varistor, regulator input surge protection", "varistor"),
+                ("RV2", "x:SIOV", "S14K275", "Metal oxide varistor ahead of the LDO", "varistor"),
+                ("V3", "Simulation_SPICE:VDC", "5", "regulator input source", "other"),
+                ("VD2", "x:ZENER", "BZX55C5V1", "Zener voltage regulator", "diode"),
+                ("VD8", "x:KD522", "KD522", "Diode for LDO reverse protection", "diode"),
+                ("VR3", "x:TVS", "SMAJ15A", "TVS diode protecting the regulator", "other")):
+            with self.subTest(ref=ref, value=val):
+                self.assertEqual(classify_component(ref, lib, val, description=desc), want)
+
 
 if __name__ == "__main__":
     unittest.main()

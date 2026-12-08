@@ -160,20 +160,25 @@ _DEV_BOARD = re.compile(r"dev[-_ ]?kit|dev_on_headers|nodemcu|d1[-_ ]?mini|xiao|
                         r"|feather|breakout|(?<![a-z])(thing|cam)(?![a-z])")
 
 _REGULATOR_WORD = re.compile(r"(?<![a-z])(ldo|regulator)(?![a-z])")
+# A diode or transistor that serves a regulator ("Zener voltage regulator", "regulator pass transistor")
+_DIODE_OR_TRANSISTOR_WORD = re.compile(r"(?<![a-z])(zener|diode|tvs|transistor|mosfet)(?![a-z])")
 
 
 def _names_regulator(value: str, lib_id: str, val_low: str, lib_low: str, fp_low: str,
                      desc_low: str) -> bool:
     """A voltage regulator: a regulator library, footprint or description, or a part number the
     regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 module).
-    A diode or varistor symbol keeps its own type whatever its description says."""
+    A diode, transistor, varistor or SPICE source keeps its own type whatever its description says."""
     if ("regulator" in lib_low or "regulator" in fp_low
             or any(x in val_low for x in ("ams1117", "lm78", "lm317", "ld1117", "lm1117", "ap1117"))):
         return True
-    if _symbol_designator(lib_low) == "D" or _VARISTOR_WORD.search(_symbol_name(lib_low)[1]):
+    sym = _symbol_name(lib_low)[1]
+    if (_symbol_designator(lib_low) in ("D", "Q") or _SPICE_SOURCE_SYMBOL.match(sym)
+            or _VARISTOR_WORD.search(" ".join((lib_low, val_low, fp_low, desc_low)))
+            or _DIODE_OR_TRANSISTOR_WORD.search(desc_low + " " + sym)):
         return False
     if ("vreg" in fp_low or _REGULATOR_WORD.search(desc_low)
-            or _REGULATOR_WORD.search(val_low + " " + _symbol_name(lib_low)[1])):
+            or _REGULATOR_WORD.search(val_low + " " + sym)):
         return True
     return bool(regulator_vref_key(value, lib_id) or fixed_vout_is_table_code(value, lib_id)
                 or is_r78_module(value, lib_id) or match_known_switching(value, lib_id))
@@ -634,8 +639,9 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                 not_varistor = _v_prefix_jumper_or_connector(val_lower, lib_lower, fp_lower)
                 if not_varistor:
                     return not_varistor
-                if _names_regulator(value, lib_id, val_lower, lib_lower, fp_lower,
-                                    (description or "").lower()):
+                # GOST VD and VT name a diode and a transistor (_v_letter_part)
+                if prefix not in ("VD", "VT") and _names_regulator(
+                        value, lib_id, val_lower, lib_lower, fp_lower, (description or "").lower()):
                     return "ic"
                 part = _v_letter_part(prefix, lib_lower, val_lower, fp_lower,
                                       (description or "").lower(), pins)
