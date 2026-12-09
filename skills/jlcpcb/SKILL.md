@@ -126,24 +126,50 @@ If you have a JLCPCB `.kicad_dru` design rules file, import it in KiCad Board Ed
 - **Unique parts limit**: No hard limit, but each extended part adds $3
 - **Basic parts**: No extra fee, pre-loaded on machines
 
-## Rotation Offsets
+## Rotation Verification & Orientation
 
-JLCPCB's pick-and-place uses different rotation conventions than KiCad for some footprints. Common offsets:
+Static footprint-family rotation tables (e.g., `SOT-23 → +180°` or `CP_Elec → +180°`) are unreliable across JLCPCB's library because two LCSC part numbers sharing the **exact same KiCad footprint** can have different EasyEDA 0° library orientations — for example, electrolytic capacitors (`-fd` vs `-rd`), 0603 LEDs (`1=A, 2=K` vs KiCad's `1=K, 2=A`), or SOT-23 packages rotated 90° relative to each other.
 
-| Footprint Family | Typical Offset |
-|-----------------|----------------|
-| SOT-23, SOT-23-5, SOT-23-6 | +180° |
-| SOT-223 | +180° |
-| SOIC-8, SOIC-16 | +90° or +270° |
-| QFN (all sizes) | +90° |
-| SMA/SMB/SMC diodes | +180° |
-| USB-C connectors | Varies — check datasheet |
+### Per-LCSC Pad-Cloud Verification (`verify_jlc_orientation.py`)
 
-To fix rotation issues:
-1. Add rotation corrections directly in the CPL file before uploading (adjust the Rotation column)
-2. For custom footprints, verify pin 1 orientation matches JLCPCB expectations
-3. JLCPCB's review step catches major errors, but subtle 180° rotations on symmetric parts (caps, resistors) may slip through
-4. After first assembly order, note any rotation corrections needed and apply them to future CPL exports
+Use `scripts/verify_jlc_orientation.py` (stdlib-only) to solve every polarized/keyed placement directly against the official JLCEDA/EasyEDA Pro and Standard pad geometry and symbol pin roles before ordering:
+
+```bash
+# First run: fetch & SHA-256-cache EasyEDA Pro + Standard footprints for BOM LCSC SKUs,
+# verify CPL rotations, and emit a Pin-1 Net Reference Card (.md + .svg)
+python3 <jlcpcb-skill-path>/scripts/verify_jlc_orientation.py \
+  --pcb board.kicad_pcb \
+  --bom jlcpcb_bom.csv \
+  --cpl jlcpcb_cpl.csv \
+  --cache-dir .jlc_orientation_cache \
+  --refresh \
+  --report orientation_report.json \
+  --reference-card jlc_pin1_reference_card.md \
+  --reference-svg jlc_pin1_reference_card.svg
+
+# Subsequent CI / pre-order runs: offline against the SHA-256-verified cache
+python3 <jlcpcb-skill-path>/scripts/verify_jlc_orientation.py \
+  --pcb board.kicad_pcb --bom jlcpcb_bom.csv --cpl jlcpcb_cpl.csv \
+  --cache-dir .jlc_orientation_cache --report orientation_report.json
+```
+
+The verifier fails closed (exit code `1`) on:
+- Missing EasyEDA footprints (`MISSING_PRO_FOOTPRINT` / `MISSING_STANDARD_FOOTPRINT`)
+- EasyEDA Pro vs Standard pad or pin-role disagreements
+- Pad-count or pad-number mismatches (e.g., 2-pad KiCad switch vs 4-pad supplier footprint)
+- Pad-centre RMS error `>= 0.15 mm` (configurable with `--rms-limit`)
+- Unresolved 2-fold/4-fold symmetry ties or CPL angle deltas `> 0.5°`
+
+### Responding to JLCPCB Orientation Notes
+
+When JLCPCB sends a placement-confirmation email or orientation question:
+
+1. **Never reply with a bare angle delta (e.g., "rotate 180°")** — it is ambiguous against mirrored bottom-side previews and any internal CAM rotation JLCPCB has already applied.
+2. **Inspect the 3D component body, not the 2D red dot** — JLCPCB's 2D red dot is an orientation marker, not guaranteed Pin 1. Verify the physical body feature (IC pin-1 dimple/chamfer, diode cathode band, LED polarity mark, electrolytic black stripe = negative) against the named PCB Pin-1 net on `jlc_pin1_reference_card.md`.
+3. **Lock the viewing frame first** — match an asymmetric board landmark (outline notch, connector, or large IC) so you are certain whether the preview is bottom-view mirrored or top-view X-ray before reading any part.
+4. **Reply in physical-landmark terms with an annotated crop** — e.g., *"For U1, align the package pin-1 dimple to PCB pad 1 (arrowed in attached crop, net `/SPI_CS`). Please send an updated 3D preview before assembly."* Archive the approved 3D preview screenshot with the order.
+5. **Do not "compensate" a library-correct CPL** — if your CPL matches EasyEDA's library geometry, do not flip it 180° in CAD to work around a one-off assembly discrepancy (that will invert future orders). If EasyEDA updated a footprint, re-run with `--refresh` and regenerate the CPL cleanly.
+6. **First-article visual check** — even after an approved 3D preview, loupe-check pin-1 dots and polarity bands on 2-fold/4-fold symmetric parts (diodes, LEDs, electrolytics, SOT-23-6, SOIC, QFN) against the reference card on received boards.
 
 ## Ordering Workflow
 
