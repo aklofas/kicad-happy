@@ -41,6 +41,15 @@ class DecapViaPerNet(unittest.TestCase):
         vcc = dict(GND_POUR, net_name="+3V3")
         self.assertEqual(flagged(board([(9.0, 1), (9.0, 2)], zones=(GND_POUR, vcc))), [])
 
+    def test_without_a_net_map_any_via_counts(self):
+        # Legacy output has no net names: fall back to the nearest via of any net.
+        near, far = board([(1.0, 2)]), board([(6.0, 2)])
+        for pcb in (near, far):
+            del pcb["nets"]
+            pcb["zones"] = []
+        self.assertEqual(flagged(near), [])
+        self.assertEqual(flagged(far), ["C1"])
+
 
 if __name__ == "__main__":
     unittest.main()
