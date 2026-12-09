@@ -37,8 +37,8 @@ from kicad_core.parts import (
     lookup_switching_freq as _estimate_switching_freq,
     default_switching_freq as _default_switching_freq,
 )
-from kicad_core.classify import classify_component
-from kicad_core.netnames import (is_ground_name, is_power_net_name, net_leaf,
+from kicad_core.classify import classify_component, ref_prefix
+from kicad_core.netnames import (is_ground_name, is_power_net_name, net_leaf, unbracket,
                                  RAIL_SIGNAL_SUFFIXES)
 from kicad_core.netquery import build_net_id_map
 from kicad_core.diagnostics import record
@@ -123,7 +123,7 @@ def is_emc_ground_name(name: str) -> bool:
     # Strip hierarchical sheet path prefix (e.g., "/Power Supply/GND" → "GND")
     if "/" in name:
         name = name.rsplit("/", 1)[-1]
-    low = name.lower()
+    low = unbracket(name).lower()
     if low in ('gnd', 'vss', 'agnd', 'dgnd', 'pgnd', 'gnda', 'gndd',
                'earth', 'vee', 'gndpwr', '0v'):
         return True
@@ -782,7 +782,7 @@ def check_missing_decoupling(pcb: Dict, schematic: Optional[Dict] = None) -> Lis
     # All IC-like footprints
     for fp in footprints:
         ref = fp.get('reference', '')
-        if not re.match(r'^(U|IC)\d', ref):
+        if ref_prefix(ref) not in ("U", "IC"):
             continue
         if sch_types.get(ref) not in (None, 'ic', 'oscillator'):
             continue
@@ -858,35 +858,35 @@ def check_decoupling_via_distance(pcb: Dict) -> List[Dict]:
                     for fp in footprints}
     fp_by_ref = {fp.get('reference', ''): fp for fp in footprints}
 
-    def _cap_in_same_net_pour(fp: Dict) -> bool:
-        """True if the cap sits inside a same-layer zone of one of its own
-        nets — the pour IS the connection, no via needed.
-
-        Analyzer output strips pad geometry from footprints, so
-        this works from what survives: footprint center + connected_nets
-        (pad_nets fallback). Center containment is a good proxy for a
-        chip cap's pad positions.
-        """
-        fp_layer = fp.get('layer', 'F.Cu')
-        fx = fp.get('x')
-        fy = fp.get('y')
-        if fx is None or fy is None:
-            return False
-        cap_nets = fp.get('connected_nets') or [
+    def _cap_nets(fp: Dict) -> List[str]:
+        return fp.get('connected_nets') or [
             v.get('net') for v in (fp.get('pad_nets') or {}).values()
             if isinstance(v, dict) and v.get('net')]
-        for net in cap_nets:
-            for z in zones:
-                if z.get('net_name') != net:
-                    continue
-                if fp_layer not in (z.get('layers') or []):
-                    continue
-                bbox = z.get('filled_bbox') or z.get('outline_bbox')
-                if not bbox or len(bbox) != 4:
-                    continue
-                if bbox[0] <= fx <= bbox[2] and bbox[1] <= fy <= bbox[3]:
-                    return True
-        return False
+
+    def _poured_nets(fp: Dict, cap_nets: List[str]) -> set:
+        """The cap's nets that a same-layer zone of that net covers: the pour IS that
+        pad's connection, no via needed for it. The other pad still needs one.
+
+        Analyzer output strips pad geometry and fill polygons, so this tests the
+        footprint centre against the zone's bounding box.
+        """
+        # ponytail: bbox test; a notched or island pour can claim a cap it misses.
+        # Emit fill polygons and pad positions to test the pads against the real fill.
+        fp_layer = fp.get('layer', 'F.Cu')
+        fx, fy = fp.get('x'), fp.get('y')
+        if fx is None or fy is None:
+            return set()
+        covered = set()
+        for z in zones:
+            net = z.get('net_name')
+            if net not in cap_nets or fp_layer not in (z.get('layers') or []):
+                continue
+            bbox = z.get('filled_bbox') or z.get('outline_bbox')
+            if bbox and len(bbox) == 4 and bbox[0] <= fx <= bbox[2] and bbox[1] <= fy <= bbox[3]:
+                covered.add(net)
+        return covered
+
+    net_ids = build_net_id_map(pcb)
 
     for entry in decoupling:
         for cap_info in entry.get('nearby_caps', []):
@@ -896,21 +896,28 @@ def check_decoupling_via_distance(pcb: Dict) -> List[Dict]:
 
             cx, cy = fp_positions[cap_ref]
 
-            _cap_fp = fp_by_ref.get(cap_ref)
-            if _cap_fp and _cap_in_same_net_pour(_cap_fp):
+            _cap_fp = fp_by_ref.get(cap_ref) or {}
+            cap_nets = _cap_nets(_cap_fp)
+            open_nets = set(cap_nets) - _poured_nets(_cap_fp, cap_nets)
+            if cap_nets and not open_nets:
                 continue
-
-            # Find nearest via to this cap
-            min_via_dist = float('inf')
+            # Each unpoured pad needs a via on its own net; the worst one sets the
+            # distance. A net with no via at all is a local trace net and is skipped.
+            # Without net names (legacy output) the nearest via of any net counts, as before.
+            open_ids = {i: n for i, n in net_ids.items() if n in open_nets}
+            nearest = {}
             for via in via_list:
-                vx = via.get('x', 0)
-                vy = via.get('y', 0)
-                d = math.sqrt((cx - vx)**2 + (cy - vy)**2)
-                if d < min_via_dist:
-                    min_via_dist = d
+                key = open_ids.get(via.get('net')) if open_ids else '*'
+                if key is None:
+                    continue
+                d = math.sqrt((cx - via.get('x', 0))**2 + (cy - via.get('y', 0))**2)
+                nearest[key] = min(d, nearest.get(key, d))
 
-            if min_via_dist == float('inf'):
+            if not nearest:
                 continue
+            worst_net = max(nearest, key=nearest.get)
+            min_via_dist = nearest[worst_net]
+            via_of = '' if worst_net == '*' else f'{worst_net} '
 
             # Flag if cap is >3mm from nearest via (high connection inductance)
             if min_via_dist > 3.0:
@@ -920,7 +927,7 @@ def check_decoupling_via_distance(pcb: Dict) -> List[Dict]:
                     title=f'Decoupling cap {cap_ref} far from via',
                     description=(
                         f'{cap_ref} is {min_via_dist:.1f}mm from the nearest '
-                        f'via (~{est_inductance:.1f}nH connection inductance). '
+                        f'{via_of}via (~{est_inductance:.1f}nH connection inductance). '
                         f'Long traces between cap and via degrade high-frequency '
                         f'decoupling effectiveness.'
                     ),

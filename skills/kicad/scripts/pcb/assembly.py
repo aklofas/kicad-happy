@@ -4,7 +4,7 @@ tombstoning, switching loops, fiducials, test points, orientation, silkscreen ov
 import math
 import re
 
-from kicad_core.classify import is_touch_pad
+from kicad_core.classify import is_touch_pad, ref_prefix
 from kicad_core.hotloop import polygon_loop_area
 from kicad_core.netnames import IC_SIGNAL_PIN_TYPES, is_ground_name, is_power_net_name
 from pcb.geometry import (_outline_shape_points, _refined_overlap_mm2, _signed_depth,
@@ -129,10 +129,10 @@ def analyze_decoupling_placement(footprints: list[dict], power_rails: set[str] |
     """
     # EQ-048: d = √(Δx²+Δy²) (cap-to-IC distance)
     ics = [fp for fp in footprints
-           if re.match(r'^(U|IC)\d', fp.get("reference", ""))
+           if ref_prefix(fp.get("reference", "")) in ("U", "IC")
            and not any(fp.get("value", "").lower().startswith(p)
                        for p in _ESD_TVS_PREFIXES)]
-    caps = [fp for fp in footprints if re.match(r'^C\d', fp.get("reference", ""))]
+    caps = [fp for fp in footprints if ref_prefix(fp.get("reference", "")) == "C"]
 
     if not caps:
         return []
@@ -155,7 +155,7 @@ def analyze_decoupling_placement(footprints: list[dict], power_rails: set[str] |
 
     # ESD protection ICs need bypass caps within 3mm for clamping
     esd_ics = [fp for fp in footprints
-               if re.match(r'^(U|IC)\d', fp.get("reference", ""))
+               if ref_prefix(fp.get("reference", "")) in ("U", "IC")
                and any(fp.get("value", "").lower().startswith(p)
                        for p in _ESD_TVS_PREFIXES)]
     for ic in esd_ics:
