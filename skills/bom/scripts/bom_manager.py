@@ -34,11 +34,14 @@ import argparse
 import io
 import json
 import re
+import os
 import sys
 from collections import Counter
 from pathlib import Path
 
-import _core_path  # noqa: F401
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import _core_path  # noqa: F401, E402
 from bom_fields import (DNP_FIELD_SET, DNP_VALUE_MARKERS, FIELD_ALIASES, POPULATE_UNFITTED, _ALIAS_LOOKUP,
                         _SLOT_NAME_RE, _SLOT_PN_RE, _SUPPLIER_NAME_MAP,
                         _canonical_for, _first_nonblank_stripped, _pick_mpn_from_props, _slot_pn_number,

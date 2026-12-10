@@ -26,7 +26,9 @@ import re
 import subprocess
 import sys
 
-from diff_engine import _canonical, _fid_stem, finding_key
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from diff_engine import _canonical, _fid_stem, finding_key  # noqa: E402
 from kicad_core.fileio import json_loads
 from kicad_core.executables import find_executable
 

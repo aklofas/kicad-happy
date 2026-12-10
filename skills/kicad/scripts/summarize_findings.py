@@ -23,7 +23,9 @@ import os
 import sys
 from collections import defaultdict
 
-from kicad_core.fileio import json_load
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from kicad_core.fileio import json_load  # noqa: E402
 from kicad_core.cli import add_only_deterministic_arg
 from analysis_cache import get_run, reviewed_overlay, CANONICAL_OUTPUTS
 from finding_schema import VALID_CONFIDENCES, VALID_EVIDENCE_SOURCES

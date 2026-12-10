@@ -8,7 +8,9 @@ from pathlib import Path
 import sys
 import time
 
-import _core_path  # noqa: F401
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import _core_path  # noqa: F401, E402
 from kicad_core.fileio import atomic_write_text
 from spice_simulator import PspiceBackend, detect_simulator
 

@@ -21,7 +21,9 @@ import json
 import os
 import sys
 
-from analysis_cache import reviewed_overlay
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from analysis_cache import reviewed_overlay  # noqa: E402
 from finding_schema import group_findings_by_detection_type
 from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.render import fmt_g4, fmt_signed, summary_or_title

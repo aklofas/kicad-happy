@@ -24,7 +24,9 @@ import re
 import sys
 import time
 
-from envelopes.thermal import ThermalEnvelope
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from envelopes.thermal import ThermalEnvelope  # noqa: E402
 from schema_codec import emit_schema
 from inputs_builder import build_inputs, build_upstream_artifact, build_compat
 from kicad_core.fileio import atomic_write_text, json_load, json_output
