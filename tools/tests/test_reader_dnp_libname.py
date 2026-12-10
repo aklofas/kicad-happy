@@ -1,13 +1,14 @@
 """KiCad takes a symbol's do-not-populate state from its `dnp` attribute (SCH_SEXPR_PARSER:
 SetDNP(parseBool())); the Value text carries no meaning there.  Files without the token (KiCad 6)
 keep the Value guess.  A missing Value falls back to the cached library symbol, stored under
-`lib_name` when the placed symbol has one."""
+`lib_name` when the placed symbol has one.  The checks still leave out a part valued DNP."""
 import os, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
+from detector_helpers import is_fitted  # noqa: E402
 from schematic.reader import parse_single_sheet  # noqa: E402
 
 
@@ -35,7 +36,9 @@ def placed(extra="", value='(property "Value" "DNP" (at 0 0 0))', lib_id="t:R"):
 
 class ExplicitDnpTokenTest(unittest.TestCase):
     def test_dnp_no_beats_dnp_value(self):
-        self.assertFalse(parse(placed("(dnp no)"), lib("t:R", "10k"))["dnp"])
+        comp = parse(placed("(dnp no)"), lib("t:R", "10k"))
+        self.assertFalse(comp["dnp"])
+        self.assertIs(is_fitted(comp), False)
 
     def test_dnp_yes_with_ordinary_value(self):
         c = parse(placed("(dnp yes)", '(property "Value" "10k" (at 0 0 0))'), lib("t:R", "10k"))

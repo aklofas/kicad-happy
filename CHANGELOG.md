@@ -41,6 +41,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Every script, `analyze_thermal.py` included, runs under `python3 -I` (isolated mode).
 - LTspice installed for all users on Windows (`Program Files\ADI\LTspice`) is found.
 - A resistor whose Value only repeats its reference (`R7` on R7) reads no value.
+- A part whose Value marks it not fitted (`DNP`, `DNF`, `DNI`, `NOPOP`, `NOLOAD`, `DO NOT POPULATE`, `Not used`, or a first word `NC`, `NA`, `NF`, `NI`, `NM`, `NP` as in `NA(10k)` or `NC/47pF`) is left out wherever DNP parts are; `NC` on a jumper, switch or relay or in a contact list (`NC | COM | NO`) and `NP` on a transistor are not marks. The part's DNP field, the BOM and the statistics still follow the DNP attribute.
 - Decoupling capacitors on a rail no regulator drives are derated at the voltage the rail's name (or a configured override) gives, so they get an applied voltage, derating factor and effective capacitance like the ones on a regulator output.
 - Net names such as `USB_2P0` or `PCIE_3P0` (a version) are no longer read as 2.0 V or 3.0 V, and a channel name such as `V-1` no longer marks a regulator output as negative.
 - Connectors whose symbol name counts N x 1 pins (CONN_3x1, JUMP_2x1, HEADER_2x01, Conn_02x01) are reported as single-row, not dual-row.

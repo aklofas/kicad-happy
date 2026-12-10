@@ -389,9 +389,39 @@ def is_esd_array_ic(comp: dict) -> bool:
     return "power_protection:" in lib or any(k in val or k in lib for k in ESD_ARRAY_IC_KEYWORDS)
 
 
+# Value words that mark a part not fitted. A do-not word counts anywhere as a whole word
+# ("DNP", "0R DNP", "120,DNF", "220pF (DNI)"); a two-letter mark counts as the first word, alone
+# or before the alternate value ("NC", "NA(10k/R0402)", "N~{C}10pF", "NI/0.3pF").
+NOFIT_VALUE_WORDS = ("DNP", "DNF", "DNI", "DNS", "DNL", "DNM", "NOPOP", "NOFIT", "UNFITTED",
+                     "NOSTUFF", "NOLOAD")
+NOFIT_VALUE_MARKS = ("NC", "NF", "NI", "NM", "NP", "NA")
+_NOFIT_VALUE_PHRASE = re.compile(r"^(?:DO NOT (?:POPULATE|PLACE|FIT|MOUNT|INSTALL|STUFF)"
+                                 r"|NOT (?:FITTED|MOUNTED|POPULATED|INSTALLED|PLACED|USED)"
+                                 r"|NO (?:POP|FIT|STUFF|LOAD))(?![A-Z0-9])")
+_NOFIT_VALUE_SPLIT = re.compile(r"[\s/,;()\-]+")
+
+
+def has_nofit_value(comp: dict) -> bool:
+    """The part's Value marks it not fitted. NC on a jumper, switch or relay, or listed with COM /
+    NO (a relay's contact labels), is a normally closed contact; NP on a transistor names an NPN /
+    PNP model."""
+    value = re.sub(r"~\{([^}]*)\}", r"\1 ", comp.get("value") or "").upper()
+    words = [w for w in _NOFIT_VALUE_SPLIT.split(value) if w]
+    if not words:
+        return False
+    if any(w in NOFIT_VALUE_WORDS for w in words) or _NOFIT_VALUE_PHRASE.match(" ".join(words)):
+        return True
+    if words[0] not in NOFIT_VALUE_MARKS:
+        return False
+    ctype = comp.get("type")
+    if words[0] == "NC":
+        return ctype not in ("jumper", "switch", "relay") and "COM" not in words and "NO" not in words
+    return not (words[0] == "NP" and ctype == "transistor")
+
+
 def is_fitted(comp: dict) -> bool:
-    """False for a part marked DNP or excluded from the board."""
-    return not (comp.get("dnp") or comp.get("on_board") is False)
+    """False for a part marked DNP, excluded from the board, or valued as not fitted."""
+    return not (comp.get("dnp") or comp.get("on_board") is False or has_nofit_value(comp))
 
 
 # IEC 60384-14 safety class: Y1 / Y2 (or X1Y2) capacitors bridge an isolation barrier.

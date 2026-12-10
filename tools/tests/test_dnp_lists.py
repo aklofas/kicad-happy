@@ -1,6 +1,6 @@
-"""A part marked DNP or left off the board is not on the built board. Capacitor lists name only
-fitted parts: an unfitted capacitor is not on a regulator's input or output and decouples no IC
-pin (the neighbour list still shows it). No voltage divider, LC filter, RF matching network,
+"""A part marked DNP, left off the board or valued DNP is not on the built board. Capacitor lists
+name only fitted parts: an unfitted capacitor is not on a regulator's input or output and
+decouples no IC pin (the neighbour list still shows it). No voltage divider, LC filter, RF matching network,
 current-sense shunt, crystal load or derating check is built from an unfitted part. A part left
 out of the BOM but fitted keeps every record."""
 import sys
@@ -107,7 +107,7 @@ class IcPinDecoupling(unittest.TestCase):
         self.assertTrue(self._vcc(_mcu({"in_bom": False}))["has_decoupling_cap"])
 
 
-UNFITTED = ({"dnp": True}, {"on_board": False})
+UNFITTED = ({"dnp": True}, {"on_board": False}, {"value": "DNP"})
 P = "passive"
 
 
