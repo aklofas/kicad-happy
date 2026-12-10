@@ -43,7 +43,7 @@ def is_load_switch_part(value: str, symbol: str, mpn: str = "") -> bool:
 # is sourced. Inputs and output as each datasheet's pin table names them.
 POWER_MUX_KEYWORDS = (
     # TPS2112A/TPS2113A Autoswitching Power MUX (TI SBVS045C, Table 1 Terminal Functions, p7): IN1, IN2 -> OUT
-    "tps2113",
+    "tps2112", "tps2113",
     # TPS2114A/TPS2115A Autoswitching Power MUX (TI SBVS044F, Terminal Functions, p6): IN1, IN2 -> OUT
     "tps2114", "tps2115",
     # TPS2116 Power Mux (TI SLVSFG1A, Table 5-1 Pin Functions, p3): VIN1, VIN2 -> VOUT
@@ -1062,7 +1062,7 @@ _PCHANNEL_FET_PARTS = (
     "NDS356AP", "NDT456P", "NTD25P03L", "NTF6P02", "NTLJF3117P", "NTR4171P", "PMN30XP",
     "PMPB14XP", "PMV28XPEA", "SI2301CDS", "SI2347DS", "SI3483CDV", "SI7101DN", "SI7463DP",
     "SIS427EDN", "SISS05DN", "SQ2315ES", "SQJ407EP", "SQJ479EP", "SSM3J133TU", "SSM3J358R",
-    "SSM6J507NU", "TPC8107",
+    "SSM6J507NU", "TPC8107", "WSP4409A",
 )
 _PCHANNEL_FET_RE = re.compile(
     "(?:" + "|".join(re.escape(p) for p in sorted(_PCHANNEL_FET_PARTS, key=len, reverse=True))

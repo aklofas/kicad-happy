@@ -2905,7 +2905,7 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
 
 _IDEAL_DIODE_KEYWORDS = (
     "ltc4412", "ltc4413", "ltc4414",
-    "tps2113", "tps2115", "tps2121",
+    "tps2112", "tps2113", "tps2115", "tps2121",
     "lm66100", "lm66200",
     "sm74611",
 )
@@ -2942,7 +2942,7 @@ def detect_power_path(ctx: AnalysisContext) -> list[dict]:
             device_type = "load_switch"
         elif any(kw in combined for kw in _IDEAL_DIODE_KEYWORDS):
             # Distinguish ideal diode from power MUX by pin count/keywords
-            if any(kw in combined for kw in ("tps2113", "tps2115", "tps2121")):
+            if any(kw in combined for kw in ("tps2112", "tps2113", "tps2115", "tps2121")):
                 device_type = "power_mux"
             else:
                 device_type = "ideal_diode"

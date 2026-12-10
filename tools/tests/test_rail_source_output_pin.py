@@ -152,6 +152,16 @@ def _mux_pins(inputs, output=("VOUT", "power_out")):
     return pins
 
 
+def _power_path_entry(value, lib_id):
+    """The power-path record of an IC U1 with this value and symbol."""
+    from domain_detectors import detect_power_path
+    comps = [{"reference": "U1", "type": "ic", "value": value, "lib_id": lib_id, "pins": [],
+              "footprint": ""}]
+    ctx = build_analysis_context(comps, {}, {})
+    (entry,) = [e for e in detect_power_path(ctx) if e["ref"] == "U1"]
+    return entry
+
+
 class PowerMuxOutput(unittest.TestCase):
     def test_power_mux_parts(self):
         for value, mpn, symbol in (("TPS2116DRL", "", ""), ("TPS2113A", "", ""), ("TPS2121RUXR", "", ""),
@@ -162,6 +172,12 @@ class PowerMuxOutput(unittest.TestCase):
         for value, symbol in (("TPS2051", ""), ("LTC4412", ""), ("AP2171W", ""), ("MT9700", ""),
                               ("AMS1117-3.3", "TPS2116"), ("STPS2116", "")):
             self.assertFalse(is_power_mux_part(value, symbol), value)
+
+    def test_tps2112a_is_a_power_mux(self):
+        self.assertTrue(is_power_mux_part("TPS2112APW", "TPS2112A", ""))
+        self.assertTrue(is_power_mux_part("", "", "TPS2112ADGN"))
+        entry = _power_path_entry("TPS2112APW", "Power_Management:TPS2112A")
+        self.assertEqual(entry["type"], "power_mux")
 
     def test_mux_output_with_a_sourced_input_is_sourced(self):
         # TPS2116: VIN1 on a regulator output, VIN2 from a connector

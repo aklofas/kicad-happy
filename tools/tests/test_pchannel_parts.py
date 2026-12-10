@@ -91,6 +91,7 @@ DATASHEETS = {
     "NDT456P": "onsemi NDT456P, Rev. 6 September 2017, p. 2: P-Channel Enhancement Mode Field Effect Transistor",
     "NTD25P03L": "onsemi NTD25P03L, Rev. 5 May 2019, p. 1: P-Channel, Logic Level",
     "NTR4171P": "onsemi NTR4171P, Rev. 3 February 2026, p. 1: P-Channel, SOT-23",
+    "WSP4409A": "Winsok WSP4409A, Rev1.0 Apr 2021, p. 1: P-Ch MOSFET, BVDSS -30 V",
     "SI2301CDS": "Vishay Si2301CDS, Document 68741 S10-2430 Rev. C 25-Oct-10, p. 1: P-Channel 20 V (D-S) MOSFET",
     "AOD403": "AOS AOD403/AOI403, Rev.10.1 January 2024, p. 1: 30V P-Channel MOSFET",
     "AOD417": "AOS AOD417, Rev1 Sep. 2008, p. 1: P-Channel Enhancement Mode Field Effect Transistor",
