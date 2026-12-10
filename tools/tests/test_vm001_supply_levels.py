@@ -5,6 +5,7 @@
 - A part on a negative rail only, or whose I/O supply rail has no known voltage, is not judged.
 - An FPGA bank drawn as its own unit, with its own VCCIO pin, is judged at that VCCIO.
 - A module's VIN / VBAT / VBUS-class input feeds its regulator: it is not the module's I/O level.
+- A Teensy, Raspberry Pi Pico or Arduino board is judged at its I/O level.
 """
 import sys
 import unittest
@@ -234,6 +235,54 @@ class ModuleSupplyInputs(unittest.TestCase):
         for name in ("VDD", "VCC", "VIO", "VOUT"):
             with self.subTest(name=name):
                 self.assertFalse(vd._SUPPLY_INPUT_PIN.fullmatch(vd._compact_pin_name(name)))
+
+
+class ModuleIoLevels(unittest.TestCase):
+    """A Teensy, Pico or Arduino board is judged at its I/O level, whatever feeds its VIN."""
+
+    @staticmethod
+    def teensy(value):
+        # VIN on +5V; the board's 3V3 pin sits on a net no rail name gives a voltage.
+        return (value, [("48", "VIN", "power_in", "+5V"), ("46", "3V3", "power_in", "T3V3"),
+                        ("2", "0_RX1", "bidirectional", "SIG"), ("1", "GND", "power_in", "GND")])
+
+    HC04 = ("74HC04", [("14", "VCC", "power_in", "+5V"), ("2", "1Y", "output", "SIG"),
+                       ("1", "1A", "input", "IN"), ("7", "GND", "power_in", "GND")])
+
+    def test_teensy_reads_its_io_level_not_vin(self):
+        ctx = ctx_of({"U1": self.teensy("Teensy4.1"),
+                      "U2": ("SN65HVD230", [("3", "VCC", "power_in", "+3V3"), ("4", "R", "output", "SIG"),
+                                            ("2", "GND", "power_in", "GND")])},
+                     {"+5V", "+3V3", "GND"})
+        self.assertEqual(vm001(ctx), [])
+
+    def test_5v_output_into_a_teensy_4_is_an_error(self):
+        ctx = ctx_of({"U1": self.teensy("Teensy4.1"), "U2": self.HC04}, {"+5V", "GND"})
+        (f,) = vm001(ctx)
+        self.assertEqual(f["severity"], "error")
+        self.assertEqual(crossing(f), "5.0V / 3.3V")
+
+    def test_teensy_3_2_accepts_5v(self):
+        ctx = ctx_of({"U1": self.teensy("Teensy3.2"), "U2": self.HC04}, {"+5V", "GND"})
+        self.assertEqual(vm001(ctx), [])
+
+    def test_board_names_in_the_table(self):
+        for value, lib_id, level in (("Teensy4.1", "", 3.3), ("Teensy LC", "", 3.3), ("Teensy3.2", "", 3.3),
+                                     ("RaspberryPi_Pico_W", "", 3.3), ("Pico", "", 3.3),
+                                     ("RP2040-Zero", "", 3.3), ("Arduino_Nano_v3.x", "", 5.0),
+                                     ("Arduino_Nano_Every", "", 5.0), ("Arduino_UNO_R3", "", 5.0),
+                                     ("Arduino_Mega2560_Rev3", "", 5.0), ("Arduino_Leonardo", "", 5.0),
+                                     ("Arduino_Micro", "", 5.0), ("", "MCU_Module:Arduino_UNO_R3", 5.0)):
+            with self.subTest(value=value, lib_id=lib_id):
+                self.assertEqual(vd._module_io_level({"value": value, "lib_id": lib_id}), level)
+
+    def test_board_names_outside_the_table(self):
+        for value in ("Pro Micro", "Arduino_Nano_ESP32", "ESP32-DevKitC"):
+            with self.subTest(value=value):
+                self.assertIsNone(vd._module_io_level({"value": value, "lib_id": ""}))
+        # The Value names the board: another board drawn on the UNO symbol is not an UNO.
+        self.assertIsNone(vd._module_io_level({"value": "STM32F4DISCOVERY",
+                                               "lib_id": "MCU_Module:Arduino_UNO_R3"}))
 
 
 class SupplyNamedPins(unittest.TestCase):

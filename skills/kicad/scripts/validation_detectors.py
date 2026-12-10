@@ -633,6 +633,41 @@ def _is_fpga(comp: dict) -> bool:
     return bool(_FPGA_PN.search(text))
 
 
+# Development boards whose I/O runs at a fixed level, whatever rail feeds their VIN:
+#   Teensy 3.x / 4.x / LC 3.3 V   PJRC product pages (pjrc.com/store/teensy41.html, teensy40, teensy36,
+#                                 teensylc): "The pins are not 5V tolerant"
+#   Pico, Pico W 3.3 V            Raspberry Pi Pico Datasheet, release 22 (build d9d02bdfeecd),
+#                                 1. About Raspberry Pi Pico, p. 3: "Pico IO voltage is fixed at 3.3 V"
+#   RP2040-Zero 3.3 V             Waveshare RP2040-Zero schematic (RP2040_Zero.pdf): IOVDD on 3V3 (RT9013-33)
+#   Arduino UNO 5 V               Arduino UNO R3 User Manual A000066 rev. 5, 5.1 JANALOG, p. 10: IOREF
+#                                 "Reference for digital logic V - connected to 5V"
+#   Arduino Mega 5 V              Arduino Mega 2560 Rev3 User Manual A000067 rev. 4, 5.1 Analog, p. 10: the same IOREF row
+#   Arduino Nano 5 V              Arduino Nano User Manual A000005 rev. 5, 3.2 Processor, p. 7: "UART TTL (5V)"
+#   Arduino Nano Every 5 V        Arduino Nano Every User Manual ABX00028 rev. 4, 1 The Board, p. 4: "5V compatible"
+#   Arduino Leonardo, Micro 5 V   Arduino docs, Leonardo and Micro Tech Specs: "I/O Voltage: 5V"
+# The Pro Micro ships in 5 V and 3.3 V builds, the Nano ESP32 and Nano Matter run at 3.3 V: none is a row.
+_MODULE_IO_LEVELS = (
+    (re.compile(r'(?<![a-z0-9])teensy[ _-]?(?:3|4|lc)', re.I), 3.3),
+    (re.compile(r'pico(?:[ _-]?w)?$|^rp2040[ _-]?zero', re.I), 3.3),
+    (re.compile(r'arduino[ _-]?(?:nano(?:[ _-]?(?:v[23](?:\.x)?|every))?(?![ _-]?[a-z0-9])|uno|mega|leonardo'
+                r'|micro(?![a-z0-9]))', re.I), 5.0),
+)
+# Teensy 3.1, 3.2 and 3.5 digital pins take 5 V: PJRC "Teensy 3.2 & 3.1: New Features"
+# (pjrc.com/teensy/teensy31.html): "All digital pins are 5 volt tolerant on Teensy 3.2 & 3.1";
+# pjrc.com/store/teensy35.html: "The pins are 5V tolerant".
+_MODULE_5V_TOLERANT = re.compile(r'(?<![a-z0-9])teensy[ _-]?3[ ._-]?[125](?![0-9])', re.I)
+
+
+def _module_io_level(comp: dict) -> float | None:
+    """The I/O level of a board ``_MODULE_IO_LEVELS`` names, or None. The Value names the board,
+    else the symbol: another board drawn on the UNO symbol is not an UNO."""
+    name = (comp.get('value') or '').strip() or symbol_name(comp.get('lib_id') or '').strip()
+    for pat, level in _MODULE_IO_LEVELS:
+        if pat.search(name):
+            return level
+    return None
+
+
 def _ic_logic_domains(ctx: AnalysisContext, ref: str):
     """``(levels, accepted, by_pin, from_config)`` for IC *ref* (see ``_logic_levels``).
 
@@ -665,6 +700,15 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
     from_config = any(net and ctx.config_rail_voltage(net) is not None for net, _ in pins.values())
     io_pin = _IO_SUPPLY_PIN if _is_fpga(comp) else _NON_FPGA_IO_SUPPLY_PIN
     levels, accepted = _logic_levels(rows, io_pin)
+    module = _module_io_level(comp)
+    if module is not None and levels:
+        # The board's own rails (its 5V / 3V3 pins) set its I/O when one of them is at the
+        # table's level or none has a known voltage; a VIN / VBUS / VSYS input never does.
+        own = {r[3] for r in rows if r[2] < 2 and r[3] and r[3] > 0 and not _SUPPLY_INPUT_PIN.fullmatch(r[1])}
+        if not own or module in own:
+            tolerant = 5.0 if _MODULE_5V_TOLERANT.search(
+                ' '.join([symbol_name(comp.get('lib_id') or ''), comp.get('value') or ''])) else module
+            return (module,), frozenset((module, tolerant)), {}, from_config
     by_pin: dict[str, tuple] = {}
     units: dict = {}
     for c in ctx.components:
