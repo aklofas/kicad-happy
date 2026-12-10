@@ -10,7 +10,7 @@ from detector_helpers import (
     led_forward_voltage,
     type_c_cc_controller, type_c_rp,
 )
-from kicad_core.classify import gpio_port_pins, is_active_low_enable, is_touch_pad
+from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, gpio_port_pins, is_active_low_enable, is_touch_pad
 from kicad_types import (
     AnalysisContext, vss_fed_from_negative_rail,
 )
@@ -1970,19 +1970,20 @@ def analyze_power_sequencing(ctx: AnalysisContext,
             ic_pins[pin_name] = (net_name, pin_num)
 
         # Find EN pin: a whole enable name before a numbered one (a charger's EN1 / EN2 set its
-        # input current limit; its ~{CE} is the enable)
+        # input current limit; its ~{CE} / CE# is the enable)
         en_net = None
         en_pin_name = None
         for whole in (True, False):
             for pname, (net, pnum) in ic_pins.items():
-                # a charger's ~{CE} with nothing on it is held on by its internal pull-down
-                if pname == "~{CE}" and not any(
+                # a charger's ~{CE} (or CE#, CE_N, /CE, nCE) with nothing on it is held on by its
+                # internal pull-down
+                if pname in ("~{CE}", "CE#", "CE_N", "/CE", "NCE") and not any(
                         p["component"] != ref and not p["component"].startswith("#")
                         and is_fitted(comp_lookup.get(p["component"]) or {})
                         for p in nets.get(net, {}).get("pins", [])):
                     continue
                 if (pname in ("EN", "ENABLE", "ON", "~{SHDN}", "SHDN", "~{EN}",
-                              "CE", "~{CE}", "CHIP_ENABLE") if whole
+                              "CE", "~{CE}", "CHIP_ENABLE", *ACTIVE_LOW_ENABLE_NAMES) if whole
                         else pname.rstrip("0123456789") == "EN"):
                     en_net = net
                     en_pin_name = pname

@@ -36,16 +36,22 @@ _TOUCH_MARKERS = ("touch", "capacitive", "captouch", "cap_touch")
 #   BQ25628E          TI SLUSFA4C (rev. Feb 2025), Table 6-1 (p. 6): CE "Active Low Charge Enable Pin".
 _ACTIVE_LOW_EN_PARTS = re.compile(r"^(?:XL1509|XL7015|BQ2562[89])", re.IGNORECASE)
 
+# Active-low enable pin names spelled without an overbar, upper-cased.
+ACTIVE_LOW_ENABLE_NAMES = ("CE#", "CE_N", "/CE", "NCE", "EN#", "EN_N", "/EN", "NEN")
+
 
 def is_active_low_enable(pin_name: str, part_value: str = "") -> bool:
-    """True when an enable pin is active-low, so ground enables it: an overbar marks it, or
-    *part_value* names a part whose plain ``EN`` / ``CE`` pin is active-low.
+    """True when an enable pin is active-low, so ground enables it: an overbar or one of the
+    ``ACTIVE_LOW_ENABLE_NAMES`` spellings (``CE#``, ``CE_N``, ``/CE``, ``nCE`` and the ``EN``
+    forms) marks it, or *part_value* names a part whose plain ``EN`` / ``CE`` pin is active-low.
 
     An overbar shutdown (``~{SHDN}``, ``~{SHUTDOWN}``) is asserted by ground instead.
     Any other enable pin's polarity is not known from its name. The caller passes
     *pin_name* upper-cased.
     """
     if pin_name in ("EN", "CE") and _ACTIVE_LOW_EN_PARTS.match((part_value or "").strip()):
+        return True
+    if pin_name in ACTIVE_LOW_ENABLE_NAMES:
         return True
     return pin_name.startswith("~") and "SHDN" not in pin_name and "SHUTDOWN" not in pin_name
 

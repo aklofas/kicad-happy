@@ -6,6 +6,10 @@ enable to read. XL1509 / XL7015 EN and BQ25628 / BQ25629 CE are active-low (grou
 pull-down turns the part on). A charger's ~{CE} is its enable and its EN1 / EN2 select the input
 current limit; a ~{CE} with nothing on it is held on by the charger's internal pull-down. A
 resistor to a negative supply does not pull an enable up.
+
+CE#, CE_N, /CE, nCE, EN#, EN_N, /EN and nEN are active-low enables spelled without an overbar.
+The power tree leaves out unfitted regulators and load switches, and an unfitted part does not
+drive an enable.
 """
 import sys
 import unittest
@@ -60,6 +64,16 @@ def _sequencing(regs, parts=()):
 def _dep(regs, parts=(), ref="U1"):
     deps = {d["regulator"]: d for d in _sequencing(regs, parts).get("dependencies", [])}
     return deps.get(ref)
+
+
+def _tree(regs, parts=(), switches=()):
+    """Power tree entries by source, and its issues; the refs in *switches* go in as load
+    switches."""
+    ctx, records = _build(regs, parts)
+    path = [{"ref": r["ref"], "type": "load_switch", "input_rail": r["input_rail"],
+             "output_rail": r["output_rail"]} for r in records if r["ref"] in switches]
+    graph = build_power_sequencing_graph(ctx, [r for r in records if r["ref"] not in switches], path, [])
+    return {e["source"]: e for e in graph["power_tree"]}, graph.get("issues", [])
 
 
 class UnfittedPartsOnTheEnable(unittest.TestCase):
@@ -151,6 +165,86 @@ class ChargerEnablePin(unittest.TestCase):
                    [("R1", "resistor", "EN_A", "+5V", False), ("R2", "resistor", "EN_B", "+5V", False)])
         self.assertEqual(dep["en_pin"], "EN1")
         self.assertEqual(dep["en_source"], "always_on")
+
+
+class ActiveLowSpellings(unittest.TestCase):
+    """Both readers: power sequencing dependencies and the power tree."""
+
+    def test_ce_hash_on_ground_is_always_on(self):
+        regs = [("U1", "BQ24078RGTR", [("CE#", "GND")], False)]
+        parts = [("C1", "capacitor", "+12V", "GND", False)]
+        dep = _dep(regs, parts)
+        self.assertEqual((dep["en_pin"], dep["en_source"], dep["en_driven_by"]), ("CE#", "always_on", "GND"))
+        entry = _tree(regs, parts)[0]["U1"]
+        self.assertEqual((entry["enable_type"], entry.get("enabled_by")), ("always_on", "GND"))
+
+    def test_ce_n_on_a_rail_is_always_on(self):
+        regs = [("U1", "BQ24232RGTR", [("CE_N", "+5V")], False)]
+        parts = [("C1", "capacitor", "+5V", "GND", False)]
+        dep = _dep(regs, parts)
+        self.assertEqual((dep["en_pin"], dep["en_source"], dep["en_driven_by"]), ("CE_N", "always_on", "+5V"))
+        entry = _tree(regs, parts)[0]["U1"]
+        self.assertEqual((entry["enable_type"], entry.get("enabled_by")), ("tied_to_rail", "+5V"))
+
+    def test_spelled_ce_is_chosen_over_the_input_limit_pins(self):
+        for spelling in ("CE#", "CE_N", "/CE", "nCE"):
+            with self.subTest(spelling=spelling):
+                regs = [("U1", "BQ24075RGTR", [("EN2", "ILIM_SEL2"), ("EN1", "ILIM_SEL1"), (spelling, "GND")],
+                         False)]
+                parts = [("R1", "resistor", "ILIM_SEL1", "GND", False),
+                         ("R2", "resistor", "ILIM_SEL2", "+5V", False)]
+                dep = _dep(regs, parts)
+                self.assertEqual((dep["en_pin"], dep["en_source"]), (spelling.upper(), "always_on"))
+                entry = _tree(regs, parts)[0]["U1"]
+                self.assertEqual((entry["enable_type"], entry.get("enabled_by")), ("always_on", "GND"))
+
+    def test_lower_case_nen_on_ground_is_always_on(self):
+        regs = [("U1", "TPS2051BDBVR", [("nEN", "GND")], False)]
+        dep = _dep(regs)
+        self.assertEqual((dep["en_pin"], dep["en_source"], dep["en_driven_by"]), ("NEN", "always_on", "GND"))
+        entry = _tree(regs)[0]["U1"]
+        self.assertEqual((entry["enable_type"], entry.get("enabled_by")), ("always_on", "GND"))
+
+    def test_open_ce_hash_is_not_a_floating_enable(self):
+        # CE# is pulled low inside the charger
+        out = _sequencing([("U1", "BQ24078RGTR", [("CE#", "CE_OPEN")], False)])
+        self.assertIsNone(next((d for d in out.get("dependencies", []) if d["regulator"] == "U1"), None))
+        self.assertNotIn("floating_en_warnings", out)
+
+    def test_overbar_enable_on_a_rail_stays_always_on(self):
+        # A rail on an active-low enable is read as always on: a charger's CE stops charging only
+        # and its output stays powered; TPS560430's EN is active-high despite the symbol's overbar.
+        for value, pin, rail in (("TPS560430YFDBVR", "~{EN}", "+12V"), ("BQ24075RGTR", "~{CE}", "+5V")):
+            with self.subTest(value=value):
+                regs = [("U1", value, [(pin, rail)], False)]
+                parts = [("C1", "capacitor", rail, "GND", False)]
+                dep = _dep(regs, parts)
+                self.assertEqual((dep["en_source"], dep["en_driven_by"]), ("always_on", rail))
+                entry = _tree(regs, parts)[0]["U1"]
+                self.assertEqual((entry["enable_type"], entry.get("enabled_by")), ("tied_to_rail", rail))
+
+
+class PowerTreeFitting(unittest.TestCase):
+    def test_power_tree_leaves_out_unfitted_regulators_and_load_switches(self):
+        tree, issues = _tree([("U1", "TPS54331", [("EN", "+12V")], False),
+                              ("U2", "TPS54331", [("EN", "EN_U2")], True),
+                              ("U3", "DNP", [("EN", "+12V")], False),
+                              ("U4", "TPS22918", [("ON", "+12V")], True),
+                              ("U5", "TPS22918", [("ON", "+12V")], False)],
+                             switches=("U4", "U5"))
+        self.assertEqual(sorted(tree), ["U1", "U5"])
+        self.assertEqual(tree["U5"]["source_type"], "load_switch")
+        self.assertEqual(issues, [])
+
+    def test_power_tree_unfitted_driver_does_not_control_the_enable(self):
+        tree, _ = _tree([("U1", "TPS54331", [("EN", "EN_A")], False),
+                         ("U2", "TPS54331", [("EN", "EN_B")], False)],
+                        [("J1", "connector", "EN_A", "GND", True),
+                         ("J2", "connector", "EN_B", "GND", True),
+                         ("J3", "connector", "EN_B", "GND", False)])
+        self.assertNotEqual(tree["U1"]["enable_type"], "gpio_controlled")
+        self.assertNotIn("enabled_by", tree["U1"])
+        self.assertEqual((tree["U2"]["enable_type"], tree["U2"].get("enabled_by")), ("gpio_controlled", "J3"))
 
 
 class NegativeSupply(unittest.TestCase):

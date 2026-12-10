@@ -16,7 +16,7 @@ from collections import Counter
 
 from kicad_types import AnalysisContext
 from schematic.erc_pins import pin_kind
-from kicad_core.classify import is_active_low_enable
+from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, is_active_low_enable
 from kicad_core.parts import LED_VF_BY_COLOR, is_load_switch_part, led_color, lookup_regulator_vref
 from kicad_core.values import component_value, format_frequency
 from kicad_core.netnames import parse_voltage_from_net_name
@@ -5450,7 +5450,7 @@ def detect_thermocouple_rtd(ctx: AnalysisContext) -> list[dict]:
 
 _EN_PIN_NAMES = {"EN", "ENABLE", "ON", "ON/OFF", "CE", "SHDN", "SHUTDOWN",
                  "EN1", "EN2", "EN3",
-                 "~{EN}", "~{SHDN}", "~{ENABLE}", "~{CE}"}
+                 "~{EN}", "~{SHDN}", "~{ENABLE}", "~{CE}", *ACTIVE_LOW_ENABLE_NAMES}
 _PG_PIN_NAMES = {"PG", "PGOOD", "PG1", "PG2", "POWER_GOOD", "POK", "nPG",
                  "~{PG}", "~{PGOOD}", "~{POWER_GOOD}", "~{POK}"}
 
@@ -5466,9 +5466,11 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
     enable_chains: list[dict] = []
     issues: list[dict] = []
 
-    # Collect all power sources (regulators + load switches)
+    # Collect all power sources (fitted regulators and load switches)
     all_sources: list[dict] = []
     for reg in power_regulators:
+        if not is_fitted(ctx.comp_lookup.get(reg["ref"]) or {}):
+            continue
         all_sources.append({
             "ref": reg["ref"],
             "kind": "regulator",
@@ -5477,7 +5479,7 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
             "voltage": reg.get("estimated_vout"),
         })
     for pp in power_path:
-        if pp.get("type") == "load_switch":
+        if pp.get("type") == "load_switch" and is_fitted(ctx.comp_lookup.get(pp["ref"]) or {}):
             all_sources.append({
                 "ref": pp["ref"],
                 "kind": "load_switch",
@@ -5492,19 +5494,22 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
     source_en_pins: dict[str, str | None] = {}  # ref -> matched EN pin name
     source_pg_nets: dict[str, str | None] = {}  # ref -> pg_net
 
-    def _match_pin(pin_nets: dict[str, str], names: set[str]) -> tuple[str, str] | None:
-        """Match a pin name from *pin_nets* against a set of canonical names and
-        return the matched pin's own name and its net.
+    def _match_pin(pin_nets: dict[str, str], names: set[str],
+                   whole_first: bool = False) -> tuple[str, str] | None:
+        """Match a pin name from *pin_nets* (upper-cased names) against a set of
+        canonical names and return the matched pin's own name and its net.
 
         KiCad 6+ overbar markup (``~{EN}``) is stripped before comparison so
         that both ``EN`` and ``~{EN}`` match the canonical ``"EN"`` entry.
         Trailing digits are also stripped for base-name matching (e.g.
-        ``EN1`` matches if ``"EN"`` is in *names*).
+        ``EN1`` matches if ``"EN"`` is in *names*). With *whole_first*, an
+        exact whole name is taken before a numbered one: a charger's EN1 / EN2
+        set its input current limit, its CE enables it.
         """
         # First pass: direct lookup (fast path for exact matches). Sorted so
         # that multi-channel parts (EN1/EN2/EN3 all present) resolve to the
         # same pin on every run instead of following set hash order.
-        for pname in sorted(names):
+        for pname in sorted(names, key=lambda n: (whole_first and n[-1].isdigit(), n)):
             if pname in pin_nets:
                 return pname, pin_nets[pname]
         # Second pass: normalize raw pin names and match against base names
@@ -5527,7 +5532,7 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
         en_net = src.get("enable_net")  # load switches already have this
         en_pin = None
         if not en_net:
-            matched = _match_pin(pin_nets, _EN_PIN_NAMES)
+            matched = _match_pin(pin_nets, _EN_PIN_NAMES, whole_first=True)
             if matched:
                 en_pin, en_net = matched
         source_en_nets[ref] = en_net
@@ -5582,7 +5587,7 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
                         if p["component"] == ref:
                             continue
                         ec = ctx.comp_lookup.get(p["component"])
-                        if ec and ec["type"] in ("ic", "connector"):
+                        if ec and ec["type"] in ("ic", "connector") and is_fitted(ec):
                             has_driver = True
                             en_source = p["component"]
                             en_type = "gpio_controlled"
