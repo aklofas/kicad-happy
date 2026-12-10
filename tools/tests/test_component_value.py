@@ -34,6 +34,27 @@ class ComponentValue(unittest.TestCase):
         summaries = [f["summary"] for f in validate_led_resistors(ctx) if f.get("rule_id") == "LR-001"]
         self.assertFalse([s for s in summaries if "R7" in s], summaries)
 
+    def test_source_sense_resistor_valued_its_reference_is_not_a_sense_resistor(self):
+        from signal_detectors import detect_bridge_circuits, detect_transistor_circuits
+        def run(value):
+            pins = {"G": [("Q1", "1", "G", "input")], "D": [("Q1", "3", "D", "passive")],
+                    "S": [("Q1", "2", "S", "passive"), ("R1", "1", "~", "passive")],
+                    "GND": [("R1", "2", "~", "passive")]}
+            nets = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name=pn, pin_type=t)
+                                            for r, p, pn, t in ps],
+                        "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": []}
+                    for n, ps in pins.items()}
+            comps = [{"reference": "Q1", "type": "transistor", "value": "2N7002",
+                      "lib_id": "Device:Q_NMOS_GDS", "pins": [], "footprint": ""},
+                     {"reference": "R1", "type": "resistor", "value": value, "lib_id": "Device:R",
+                      "pins": [], "footprint": ""}]
+            ctx = build_analysis_context(comps, nets, {}, known_power_rails={"GND"})
+            _, matched, fet_pins = detect_bridge_circuits(ctx)
+            out = detect_transistor_circuits(ctx, matched, fet_pins)
+            return [c.get("source_sense_resistor") for c in out if c["reference"] == "Q1"]
+        self.assertEqual([r["reference"] for r in run("0.1")], ["R1"])
+        self.assertEqual(run("R1"), [None])
+
 
 if __name__ == "__main__":
     unittest.main()

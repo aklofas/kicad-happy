@@ -12,7 +12,7 @@ import math
 import random
 
 import _core_path  # noqa: F401
-from kicad_core.values import parse_tolerance, parse_value
+from kicad_core.values import component_value, parse_tolerance
 
 
 # Default tolerances when not specified in the component value string.
@@ -131,7 +131,7 @@ def parallel_members(det: dict, components: list, analysis: dict | None) -> dict
         for ref in refs:
             comp = by_ref.get(ref)
             value_str = comp.get("value") if comp else None
-            value = parse_value(value_str, ctype) if isinstance(value_str, str) else None
+            value = component_value(comp, ctype) if isinstance(value_str, str) else None
             if value is None or value <= 0:
                 break
             values.append((value, resolve_tolerance({"value": value_str}, ctype)))

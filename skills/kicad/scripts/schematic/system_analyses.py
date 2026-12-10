@@ -27,7 +27,6 @@ from schematic.net_analysis import (
 from kicad_core.values import (
     format_frequency as _format_frequency,
     component_value,
-    parse_value,
 )
 from finding_schema import (
     make_finding,
@@ -2203,7 +2202,7 @@ def analyze_bom_optimization(components: list[dict]) -> dict:
         val_str = c.get("value", "")
         fp = c.get("footprint", "") or "unknown"
         cap_by_value.setdefault(val_str, {}).setdefault(fp, []).append(c["reference"])
-        val = parse_value(val_str, component_type="capacitor")
+        val = component_value(c, component_type="capacitor")
         if val and val > 0:
             c_values.setdefault(val, []).append(c["reference"])
 
