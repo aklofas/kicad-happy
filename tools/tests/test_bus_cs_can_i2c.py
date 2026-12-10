@@ -1,6 +1,7 @@
 # tools/tests/test_bus_cs_can_i2c.py
 """SPI chip-select conflicts count slave CS inputs only; CAN termination is judged per bus with
-one protocol result per bus; an I2C line slower than Standard mode is not reported as Standard."""
+one protocol result per bus; an I2C line slower than Standard mode is not reported as Standard; an I2C
+device fits the pull-up voltage when one of its supply rails does."""
 import sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
@@ -8,7 +9,8 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 from kicad_types import build_analysis_context  # noqa: E402
 from detector_helpers import can_line  # noqa: E402
 from schematic.net_analysis import (  # noqa: E402
-    _analyze_bus_protocols, _detect_can_buses, _detect_differential_pairs, _detect_i2c_buses, can_bus_pairs)
+    _analyze_bus_protocols, _detect_can_buses, _detect_differential_pairs, _detect_i2c_buses, _map_power_domains,
+    can_bus_pairs)
 from schematic.system_analyses import analyze_protocol_compliance  # noqa: E402
 from validation_detectors import validate_can_bus  # noqa: E402
 
@@ -868,6 +870,80 @@ class I2cRiseTime(unittest.TestCase):
         e = _i2c_line("4.7k", 4)
         self.assertEqual(e["max_speed_mode"], "Fast-mode+")
         self.assertNotIn("rise_time_warning", e)
+
+
+def _i2c_voltage(devices, pull_up_rail):
+    """The SDA result's voltage check and mismatch issues for ``devices`` given as
+    (component, SDA pin, SCL pin, {power pin: rail}), with 4.7k pull-ups to ``pull_up_rail``."""
+    comps = [d[0] for d in devices] + [_res("R1", "4.7k"), _res("R2", "4.7k")]
+    nets = {"I2C_SDA": [("R1", "1", "~", "passive")], "I2C_SCL": [("R2", "1", "~", "passive")],
+            pull_up_rail: [("R1", "2", "~", "passive"), ("R2", "2", "~", "passive")]}
+    for comp, sda_pin, scl_pin, power in devices:
+        pins = {p["number"]: p for p in comp["pins"]}
+        for net, num in (("I2C_SDA", sda_pin), ("I2C_SCL", scl_pin)):
+            nets[net].append((comp["reference"], num, pins[num]["name"], pins[num]["type"]))
+        for num, rail in power.items():
+            nets.setdefault(rail, []).append((comp["reference"], num, pins[num]["name"], pins[num]["type"]))
+    full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name=pn, pin_type=t)
+                                    for r, p, pn, t in pins],
+                "point_count": 0, "no_connect": False, "labels": []}
+            for n, pins in nets.items()}
+    rails = {r for d in devices for r in d[3].values()} | {pull_up_rail}
+    ctx = build_analysis_context(comps, full, {}, known_power_rails=rails)
+    da = {"bus_analysis": {"i2c": _detect_i2c_buses(ctx)}, "power_domains": _map_power_domains(ctx)}
+    pc = analyze_protocol_compliance(comps, ctx.nets, da, {}, ctx.pin_net, ctx=ctx)
+    (f,) = [f for f in pc["findings"] if f["protocol"] == "i2c"]
+    return f["checks"]["voltage_compatibility"], [i for i in f.get("issues", []) if "voltage mismatch" in i]
+
+
+RP2040 = _comp("U1", "ic", "RP2040", "MCU_RaspberryPi:RP2040",
+               [("1", "IOVDD", "power_in"), ("23", "DVDD", "power_in"),
+                ("6", "GPIO4", "bidirectional"), ("7", "GPIO5", "bidirectional")])
+PCA9306 = _comp("U2", "ic", "PCA9306DC1", "Interface:PCA9306DC1",
+                [("2", "VREF1", "power_in"), ("3", "SCL1", "bidirectional"), ("4", "SDA1", "bidirectional"),
+                 ("7", "VREF2", "power_in")])
+TMP102 = _comp("U3", "ic", "TMP102", "Sensor_Temperature:TMP102",
+               [("1", "SCL", "input"), ("4", "V+", "power_in"), ("6", "SDA", "bidirectional")])
+ATMEGA328P = _comp("U4", "ic", "ATmega328P-PU", "MCU_Microchip_ATmega:ATmega328P-P",
+                   [("7", "VCC", "power_in"), ("20", "AVCC", "power_in"),
+                    ("27", "PC4", "bidirectional"), ("28", "PC5", "bidirectional")])
+ESP32_DEVKITC = _comp("U5", "ic", "ESP32-DEVKITC-32D", "ESP32-DEVKITC-32D:ESP32-DEVKITC-32D",
+                      [("1", "3V3", "power_in"), ("19", "5V", "power_in"),
+                       ("33", "IO21", "bidirectional"), ("36", "IO22", "bidirectional")])
+
+
+class I2cVoltageCompatibility(unittest.TestCase):
+    def test_core_rail_beside_the_io_rail_passes(self):
+        vc, issues = _i2c_voltage([(RP2040, "6", "7", {"1": "+3V3", "23": "+1V1"})], "+3V3")
+        self.assertEqual(vc["device_voltages"], [1.1, 3.3])
+        self.assertEqual(vc["status"], "pass")
+        self.assertEqual(issues, [])
+
+    def test_level_shifter_on_its_low_side_passes(self):
+        vc, issues = _i2c_voltage([(PCA9306, "4", "3", {"2": "+1V8", "7": "+3V3"})], "+1V8")
+        self.assertEqual(vc["device_voltages"], [1.8, 3.3])
+        self.assertEqual(vc["status"], "pass")
+        self.assertEqual(issues, [])
+
+    def test_three_volt_sensor_on_a_five_volt_pull_up_fails(self):
+        vc, issues = _i2c_voltage([(TMP102, "6", "1", {"4": "+3V3"})], "+5V")
+        self.assertEqual(vc["status"], "fail")
+        self.assertEqual(issues, ["Pull-up rail +5V (5.0V) but device(s) on 3.3V — voltage mismatch"])
+
+    def test_only_the_unmatched_device_is_listed(self):
+        vc, issues = _i2c_voltage([(ATMEGA328P, "27", "28", {"7": "+5V", "20": "+5V"}),
+                                   (TMP102, "6", "1", {"4": "+3V3"})], "+5V")
+        self.assertEqual(vc["device_voltages"], [3.3, 5.0])
+        self.assertEqual(vc["status"], "fail")
+        self.assertEqual(issues, ["Pull-up rail +5V (5.0V) but device(s) on 3.3V — voltage mismatch"])
+
+    def test_module_with_a_five_volt_pin_passes_as_declared(self):
+        # A 3.3 V-I/O module whose 5 V supply pin matches the pull-up passes: the rail
+        # match cannot tell a supply input from the I/O level.
+        vc, issues = _i2c_voltage([(ESP32_DEVKITC, "33", "36", {"1": "+3V3", "19": "+5V"})], "+5V")
+        self.assertEqual(vc["device_voltages"], [3.3, 5.0])
+        self.assertEqual(vc["status"], "pass")
+        self.assertEqual(issues, [])
 
 
 if __name__ == "__main__":

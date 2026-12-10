@@ -52,6 +52,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - I2C buses: a net named I2C is a bus line only when its IC pins or a clock / data word in its name say which line; address, interrupt and pull-up control nets are no longer read as SCL.
 - The line side of a differential I2C buffer (PCA9614 / PCA9615) is no longer read as an I2C bus.
 - I2C bus observations skip a resistor to ground when looking for the pull-up.
+- I2C voltage compatibility passes a device when one of its supply rails matches the pull-up (a 1.1 V core or a level shifter's other side is no longer a mismatch).
 - A net named with angle brackets (`<GND>`, `<+3V3>`), as KiCad names a net from a label written that way, is read as that ground or rail by the schematic, PCB, EMC and cross-analysis checks.
 - Every script, `analyze_thermal.py` included, runs under `python3 -I` (isolated mode).
 - LTspice installed for all users on Windows (`Program Files\ADI\LTspice`) is found.

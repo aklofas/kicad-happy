@@ -1249,14 +1249,21 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
                 pu_rail = sda_pullups[0].get("to_rail", "")
                 pu_voltage = _estimate_rail_voltage(pu_rail) if pu_rail else None
                 device_voltages = set()
+                # a device fits the pull-up when one of its rails does (an RP2040's 1.1 V core
+                # beside its 3.3 V I/O rail, a level shifter's rail on the other side)
+                unmatched = set()
                 for dev in sda.get("devices", []):
                     dev_ref = dev["ref"] if isinstance(dev, dict) else dev
+                    dev_voltages = set()
                     for rail_info in power_domains.get(dev_ref, {}).get("power_rails", []):
                         v = _estimate_rail_voltage(rail_info) if isinstance(rail_info, str) else None
                         if v and v > 0:  # a negative supply is not the bus logic level
-                            device_voltages.add(v)
+                            dev_voltages.add(v)
+                    device_voltages |= dev_voltages
+                    if pu_voltage and dev_voltages and all(abs(v - pu_voltage) > 0.5 for v in dev_voltages):
+                        unmatched |= dev_voltages
                 if pu_voltage and device_voltages:
-                    mismatched = [v for v in device_voltages if abs(v - pu_voltage) > 0.5]
+                    mismatched = [v for v in device_voltages if v in unmatched]
                     status = "fail" if mismatched else "pass"
                     checks["voltage_compatibility"] = {"pull_up_rail": pu_rail, "pull_up_voltage": pu_voltage,
                                                        "device_voltages": sorted(device_voltages), "status": status}
