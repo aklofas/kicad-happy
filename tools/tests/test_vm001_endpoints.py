@@ -363,5 +363,102 @@ class CrossDomainOpenDrain(unittest.TestCase):
         (entry,) = [e for e in na._detect_cross_domain_signals(ctx, pd) if e["net"] == "INT"]
         self.assertFalse(entry["needs_level_shifter"])
 
+
+def parts_ctx(parts):
+    """*parts*: ``(ref, value, lib_id, [(pin number, pin name, pin type, net), ...])``, all ICs;
+    every net named ``+...`` or ``GND`` carries a power symbol."""
+    comps, nets = [], {}
+    for ref, value, lib_id, pins in parts:
+        comps.append({"reference": ref, "type": "ic", "value": value, "lib_id": lib_id, "description": "",
+                      "keywords": "", "mpn": "", "in_bom": True, "dnp": False, "on_board": True, "unit": 1,
+                      "pin_nets": {p[0]: p[3] for p in pins}, "_unit_pins": {p[0] for p in pins}})
+        for number, name, pin_type, net in pins:
+            nets.setdefault(net, {"name": net, "pins": []})["pins"].append(
+                {"component": ref, "pin_number": number, "pin_name": name, "pin_type": pin_type})
+    for i, net in enumerate(sorted(n for n in nets if n.startswith("+") or n == "GND")):
+        nets[net]["pins"].append({"component": f"#PWR{i:02d}", "pin_number": "1", "pin_name": net,
+                                  "pin_type": "power_in"})
+    return build_analysis_context(comps, nets, {}, no_connects=[], source="test")
+
+
+def stm32(sig=(("10", "PA0", "bidirectional", "SIG"),)):
+    return ("U9", "STM32F103C8T6", "MCU_ST_STM32F1:STM32F103C8Tx",
+            [("1", "VDD", "power_in", "+3V3"), ("2", "VSS", "power_in", "GND"), *sig])
+
+
+def atmega(pin_name):
+    return ("U2", "ATmega328P-AU", "MCU_Microchip_ATmega:ATmega328P-AU",
+            [("4", "VCC", "power_in", "+5V"), ("3", "GND", "power_in", "GND"),
+             ("12", pin_name, "bidirectional", "SIG")])
+
+
+class SupplyEnableAndBankReaders(unittest.TestCase):
+
+    def assert_one_error(self, found, levels):
+        (f,) = found
+        self.assertEqual((f["severity"], f["summary"]),
+                         ("error", f"Net SIG: {levels} domain crossing without level shifter"))
+
+    def test_power_module_on_off_is_an_enable(self):
+        # Murata MYMGK00504ERSR (A07): ON/OFF takes -0.3 to 6.3 V whatever VIN is.
+        module = ("U2", "MYMGK00504ERSR", "Converter_DCDC:MYMGK00504ERSR",
+                  [("1", "VIN", "power_in", "+12V"), ("2", "GND", "power_in", "GND"),
+                   ("3", "ON/OFF", "input", "SIG"), ("4", "VOUT", "power_out", "+1V0")])
+        self.assertEqual(vm001(parts_ctx([stm32(), module])), [])
+
+    def test_mcu_pin_named_on_off_keeps_its_record(self):
+        self.assert_one_error(vm001(parts_ctx([stm32(), atmega("ON/OFF")])), "5.0V / 3.3V")
+
+    def test_mcu_pin_named_en_uvlo_keeps_its_record(self):
+        self.assert_one_error(vm001(parts_ctx([stm32(), atmega("EN/UVLO")])), "5.0V / 3.3V")
+
+    def test_comparator_vcco_is_not_its_io_supply(self):
+        comparator = ("U1", "ADCMP600", "Comparator:ADCMP600",
+                      [("1", "VCCI", "power_in", "+12V"), ("2", "VCCO", "power_in", "+2V5"),
+                       ("3", "GND", "power_in", "GND"), ("4", "IN_N", "input", "VREF"),
+                       ("5", "IN_P", "input", "INP"), ("6", "Q", "output", "QO")])
+        dac = ("U2", "MCP4726A0", "Analog_DAC:MCP4726A0",
+               [("1", "VDD", "power_in", "+5V"), ("3", "VSS", "power_in", "GND"), ("2", "VOUT", "output", "VREF")])
+        self.assertEqual(vm001(parts_ctx([comparator, dac])), [])
+
+    def test_fpga_bank_vcco_is_still_read(self):
+        fpga = ("U1", "XC7Z020-1CLG400C", "FPGA_Xilinx_Zynq:XC7Z020-CLG400",
+                [("1", "VCCO_34", "power_in", "+1V8"), ("2", "GND", "power_in", "GND"),
+                 ("3", "VCCINT", "power_in", "+1V0"), ("4", "IO_L1P_T0_34", "bidirectional", "SIG")])
+        inverter = ("U2", "74HC04", "74xx:74HC04",
+                    [("14", "VCC", "power_in", "+3V3"), ("7", "GND", "power_in", "GND"), ("2", "1Y", "output", "SIG")])
+        self.assert_one_error(vm001(parts_ctx([inverter, fpga])), "3.3V / 1.8V")
+
+    def test_fpga_named_only_by_its_part_number_keeps_its_bank_level(self):
+        fpga = ("U1", "XC7Z020-1CLG400C", "project:XC7Z020-CLG400",
+                [("1", "VCCO_34", "power_in", "+1V8"), ("2", "GND", "power_in", "GND"),
+                 ("3", "VCCINT", "power_in", "+1V0"), ("4", "IO_L1P_T0_34", "bidirectional", "SIG")])
+        inverter = ("U2", "74HC04", "74xx:74HC04",
+                    [("14", "VCC", "power_in", "+3V3"), ("7", "GND", "power_in", "GND"), ("2", "1Y", "output", "SIG")])
+        self.assertTrue(vd._is_fpga({"lib_id": "project:XC7Z020-CLG400", "value": "XC7Z020-1CLG400C"}))
+        self.assert_one_error(vm001(parts_ctx([inverter, fpga])), "3.3V / 1.8V")
+
+    def test_battery_and_analog_supply_pins_are_supply_inputs(self):
+        for name in ("VBATT", "VSUP", "VPWR", "AVIN", "PVIN", "VBAT", "VIN"):
+            with self.subTest(name=name):
+                self.assertTrue(vd._SUPPLY_INPUT_PIN.fullmatch(vd._compact_pin_name(name)))
+
+    def test_supply_status_pin_is_a_signal_endpoint(self):
+        # The supervisor's symbol types no power pin, so a supply-named pin is skipped as a supply.
+        supervisor = ("U2", "SUP1", "legacy:SUP1",
+                      [("1", "VDD", "input", "+5V"), ("2", "GND", "input", "GND"), ("3", "VDD_PG", "output", "SIG")])
+        self.assert_one_error(vm001(parts_ctx([stm32(), supervisor])), "5.0V / 3.3V")
+
+    def test_signed_input_named_like_a_supply_is_a_signal_endpoint(self):
+        amplifier = ("U2", "AMP1", "legacy:AMP1",
+                     [("1", "VDD", "input", "+5V"), ("2", "GND", "input", "GND"), ("3", "VIN+", "input", "SIG")])
+        self.assert_one_error(vm001(parts_ctx([stm32(), amplifier])), "5.0V / 3.3V")
+
+    def test_supply_pin_of_an_untyped_symbol_is_still_no_endpoint(self):
+        part = ("U2", "PART1", "legacy:PART1",
+                [("1", "VDD", "input", "+5V"), ("2", "GND", "input", "GND"), ("3", "VBATT", "input", "SIG")])
+        self.assertEqual(vm001(parts_ctx([stm32(), part])), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ import itertools
 import re
 
 from kicad_types import AnalysisContext
+from kicad_core.classify import classify_ic_function
 from kicad_core.netnames import is_usb_data_net_name, is_usb_signal_net_name, parse_voltage_from_net_name
 from kicad_core.parts import (is_load_switch_part, led_color, lookup_regulator_vref, names_analog_switch,
                               names_load_switch)
@@ -510,22 +511,25 @@ _VOLTAGE_THRESHOLDS = {
 
 
 # The supply pin that sets a part's logic levels, by its name without punctuation: IOVDD,
-# QSPI_IOVDD, VDDIO, VCCIO3, VCC_IO, DVDD_IO, VCCO_34, VDDQ, VCCQ, VIO, VL, VLOGIC, VDRIVE,
-# OVDD, DRVDD.
-_IO_SUPPLY_PIN = re.compile(
-    r'[A-Z]*IOV(?:DD|CC)\d*|[A-Z]*V(?:DD|CC)IO\w*|VCCO\d*|V(?:DD|CC)Q\d*|VIO\d*|VL|VLOGIC|VDRIVE|OVDD|DRVDD')
+# QSPI_IOVDD, VDDIO, VCCIO3, VCC_IO, DVDD_IO, VDDQ, VCCQ, VIO, VL, VLOGIC, VDRIVE, OVDD, DRVDD;
+# on an FPGA also its bank supply VCCO_34 (``_IO_SUPPLY_PIN``). A comparator's VCCO feeds only
+# its output stage (ADCMP600): its inputs do not run at that level.
+_NON_FPGA_IO_SUPPLY_PIN = re.compile(
+    r'[A-Z]*IOV(?:DD|CC)\d*|[A-Z]*V(?:DD|CC)IO\w*|V(?:DD|CC)Q\d*|VIO\d*|VL|VLOGIC|VDRIVE|OVDD|DRVDD')
+_IO_SUPPLY_PIN = re.compile(_NON_FPGA_IO_SUPPLY_PIN.pattern + r'|VCCO\d*')
 # The two sides of a dual-supply translator; a lone VCCA is an analog supply.
 _SIDE_SUPPLY_PIN = re.compile(r'V(?:CC|DD)?([AB])')
-# An input that feeds the part's own regulator (VIN, VIN1, VIN_IN, VBAT, VUSB, VBUS, VSYS): a
-# module's I/O runs from the regulated rail, not from it.
-_SUPPLY_INPUT_PIN = re.compile(r'V(?:IN|BAT|USB|BUS|SYS)\d*(?:IN)?')
+# An input that feeds the part's own regulator (VIN, VIN1, VIN_IN, VBAT, VBATT, VUSB, VBUS,
+# VSYS, VSUP, VPWR, AVIN, PVIN): a module's I/O runs from the regulated rail, not from it.
+_SUPPLY_INPUT_PIN = re.compile(r'V(?:IN|BATT?|USB|BUS|SYS|SUP|PWR)\d*(?:IN)?|[AP]VIN\d*')
 # A supply by its name on a symbol that types no power pin: VCC, VDD, AVDD, VDDIO, or a module's
 # rail pin named for its voltage (3V3, 5V).
 _SUPPLY_PIN_NAME = re.compile(r'(?:[ADP]|IO)?V(?:CC|DD)[A-Z0-9]*|\d+V\d*')
-# Any pin named as a supply: the regulator-input and supply spellings above, plus VSUP, VPWR,
-# VBATT, AVIN, PVIN. VOUT is left out: a DAC output carries that name.
-_SUPPLY_NAMED_PIN = re.compile(
-    _SUPPLY_INPUT_PIN.pattern + '|' + _SUPPLY_PIN_NAME.pattern + r'|V(?:SUP|PWR|BATT)\d*|[AP]VIN\d*')
+# Any pin named as a supply: the regulator-input and supply spellings above. VOUT is left out:
+# a DAC output carries that name.
+_SUPPLY_NAMED_PIN = re.compile(_SUPPLY_INPUT_PIN.pattern + '|' + _SUPPLY_PIN_NAME.pattern)
+# A status pin named after its supply (VDD_PG, VCC_OK, VDD_EN) is a signal, not a supply.
+_SUPPLY_STATUS_TAIL = re.compile(r'(?:[ADP]|IO)?V(?:CC|DD)\w*?(?:PG|PGOOD|GOOD|OK|EN|FLT|FAULT|DET)\d*')
 
 
 def _compact_pin_name(name: str) -> str:
@@ -582,16 +586,17 @@ def _rail_pins(ctx: AnalysisContext, ref: str) -> list[tuple[str, str, int, floa
     return out
 
 
-def _logic_levels(rows: list[tuple[str, str, int, float | None]]) -> tuple[tuple[float, ...], frozenset]:
+def _logic_levels(rows: list[tuple[str, str, int, float | None]],
+                  io_pin: re.Pattern = _IO_SUPPLY_PIN) -> tuple[tuple[float, ...], frozenset]:
     """``(levels, accepted)`` for a group of ``_rail_pins`` rows.
 
     *levels* are the voltages the group's pins are judged at, in pin order: those of the
-    supplies named as the I/O supply (``_IO_SUPPLY_PIN``, or both sides of a translator),
+    supplies named as the I/O supply (*io_pin*, or both sides of a translator),
     else of every supply input and of the part's own regulated rail. Empty when an I/O
     supply sits on a rail of unknown voltage, or when no positive voltage is known: a
     negative rail sets no logic level. *accepted* adds the other positive voltages the
     part touches; a peer at one of them is not a crossing."""
-    io = [r for r in rows if _IO_SUPPLY_PIN.fullmatch(r[1])]
+    io = [r for r in rows if io_pin.fullmatch(r[1])]
     if not io:
         sides = {m.group(1) for r in rows if r[2] == 0 and (m := _SIDE_SUPPLY_PIN.fullmatch(r[1]))}
         if sides == {'A', 'B'}:
@@ -605,6 +610,20 @@ def _logic_levels(rows: list[tuple[str, str, int, float | None]]) -> tuple[tuple
     if not levels:
         return (), frozenset()
     return tuple(levels), frozenset(r[3] for r in rows if r[3] is not None and r[3] > 0)
+
+
+# FPGA and CPLD part numbers, for a symbol whose library and Value name no FPGA: Gowin GW1N /
+# GW2A / GW5A, Xilinx XC7 / XCKU / XCVU / XCZU, Lattice LFE5 / LCMXO / iCE40 / LC4000 (ispMACH),
+# Intel EP and 10M.
+_FPGA_PN = re.compile(r'(?<![a-z0-9])(?:gw[125][an]|xc(?:\d|ku|vu|zu)|lfe\d|lcmxo|ice40|lc4\d|ep\d|10m\d)')
+
+
+def _is_fpga(comp: dict) -> bool:
+    if classify_ic_function(comp.get('lib_id') or '', comp.get('value') or '',
+                            comp.get('description') or '') == 'fpga':
+        return True
+    text = ' '.join(str(comp.get(k) or '') for k in ('lib_id', 'value', 'mpn')).lower()
+    return bool(_FPGA_PN.search(text))
 
 
 def _ic_logic_domains(ctx: AnalysisContext, ref: str):
@@ -637,7 +656,8 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
 
     rows = _rail_pins(ctx, ref)
     from_config = any(net and ctx.config_rail_voltage(net) is not None for net, _ in pins.values())
-    levels, accepted = _logic_levels(rows)
+    io_pin = _IO_SUPPLY_PIN if _is_fpga(comp) else _NON_FPGA_IO_SUPPLY_PIN
+    levels, accepted = _logic_levels(rows, io_pin)
     by_pin: dict[str, tuple] = {}
     units: dict = {}
     for c in ctx.components:
@@ -649,8 +669,8 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
         for unit in units.values():
             own = unit - shared
             own_rows = [r for r in rows if r[0] in own]
-            if any(_IO_SUPPLY_PIN.fullmatch(r[1]) for r in own_rows):
-                unit_domain = _logic_levels(own_rows)
+            if any(io_pin.fullmatch(r[1]) for r in own_rows):
+                unit_domain = _logic_levels(own_rows, io_pin)
                 for num in own - supply_nums:
                     by_pin[num] = unit_domain
     return levels, accepted, by_pin, from_config
@@ -680,11 +700,17 @@ def _closest_threshold(voltage: float) -> tuple:
 _EN_PIN_PATTERNS = ('EN', 'ENABLE', 'CE', 'SHDN', 'NSHDN', 'ON', 'ON_OFF', 'RUN')
 _PG_PIN_PATTERNS = ('PG', 'PGOOD', 'PWRGD', 'NPG')
 
+# Converter modules and buck ICs by part number, whose enable takes a logic level whatever
+# their VIN: Murata MYMGK (MYMGK00504ERSR datasheet A07, pin description and absolute maximum
+# ratings: ON/OFF -0.3 to 6.3 V); ADI MAX42410 / MAX42411 (19-101749 Rev 1, absolute maximum
+# ratings: EN to PGND -0.3 to +42 V, "High-Voltage Compatible Enable Input"); MPS MPM modules.
+_POWER_MODULE_PN = re.compile(r'(?<![A-Z0-9])(?:MYMGK|MPM\d|MAX4241[01])')
+
 
 def _is_regulator_like(ctx: AnalysisContext, ref: str) -> bool:
-    """A part the regulator detector reported, a regulator-family part by its value or MPN,
-    or one typed power_regulator. A load switch counts too (by family or by its text): its
-    enable is a logic input rated independently of its VIN."""
+    """A part the regulator detector reported, a regulator-family part or a power module by
+    its value or MPN, or one typed power_regulator. A load switch counts too (by family or by
+    its text): its enable is a logic input rated independently of its VIN."""
     if ref in ctx.regulator_refs:
         return True
     comp = ctx.comp_lookup.get(ref, {})
@@ -694,9 +720,19 @@ def _is_regulator_like(ctx: AnalysisContext, ref: str) -> bool:
             'MP23', 'MP15', 'XL40', 'RT8', 'SY8', 'MIC29', 'NCP',
             'LDO', 'BOOST', 'BUCK', 'REG')):
         return True
+    if _POWER_MODULE_PN.search(val_mpn):
+        return True
     symbol = symbol_name(comp.get('lib_id') or '')
     return (is_load_switch_part(comp.get('value') or '', symbol, comp.get('mpn') or '')
             or names_load_switch((val_mpn + ' ' + symbol).lower() + ' ' + (comp.get('description') or '')))
+
+
+def _en_name(name: str) -> bool:
+    """An enable pin name (``_EN_PIN_PATTERNS``): the bare name, the name with ``/`` read as
+    ``_`` (ON/OFF), or one of its ``/`` parts (EN/UVLO, EN/SYNC)."""
+    n = _bare_pin_name(name)
+    return (n in _EN_PIN_PATTERNS or n.replace('/', '_') in _EN_PIN_PATTERNS
+            or any(_bare_pin_name(t) in _EN_PIN_PATTERNS for t in n.split('/')))
 
 
 def _en_endpoint_compatible(ctx: AnalysisContext, p: dict, net_name: str, v_min: float) -> bool:
@@ -716,7 +752,7 @@ def _en_endpoint_compatible(ctx: AnalysisContext, p: dict, net_name: str, v_min:
                     return v_min >= 2 * en_ih
                 break
     if _is_regulator_like(ctx, p['ref']):
-        return _bare_pin_name(p.get('pin')) in _EN_PIN_PATTERNS   # ~{SHDN}, ~EN, /SHDN
+        return _en_name(p.get('pin'))   # ~{SHDN}, ~EN, /SHDN, ON/OFF, EN/UVLO
     return False
 
 
@@ -953,9 +989,12 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
                 if p.get('pin_type') in ('power_in', 'power_out'):
                     continue
                 # A legacy symbol types its VIN or VCC as an input: on a part that types no
-                # power pin, a supply-named pin is a supply, not a logic endpoint.
-                if (ref not in power_typed_refs
-                        and _SUPPLY_NAMED_PIN.fullmatch(_compact_pin_name(p.get('pin_name')))):
+                # power pin, a supply-named pin is a supply, not a logic endpoint. A status pin
+                # named after its supply (VDD_PG) and a signed input (VIN+) are signals.
+                compact = _compact_pin_name(p.get('pin_name'))
+                if (ref not in power_typed_refs and _SUPPLY_NAMED_PIN.fullmatch(compact)
+                        and not _SUPPLY_STATUS_TAIL.fullmatch(compact)
+                        and not str(p.get('pin_name') or '').rstrip().endswith(('+', '-'))):
                     continue
                 domain, by_pin = ic_domains[ref]
                 # A pin of a unit with its own supply pins is at that unit's level.
