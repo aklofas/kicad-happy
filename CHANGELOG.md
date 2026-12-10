@@ -256,6 +256,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - RS-002 (rail has no source unless a jumper is soldered) is not raised when a connector or battery sits on the rail, except a debug probe's target-reference pin on a rail that powers on-board parts; RS-001 reports it instead and names the open jumper.
 - The voltage-level check no longer flags power-module and load-switch enable pins (`ON/OFF`, `EN/UVLO`, `EN/SYNC`) or a comparator input judged at its output supply (`VCCO`), and reads `VBATT`, `VSUP`, `VPWR`, `AVIN` and `PVIN` pins as supply inputs.
 - An open-drain output with a pull-up and a pull-down is judged at the level the pair sets, and a logic optocoupler output (6N135-6N139, HCPL-0600 / 2601 / 2630 / 2730 and the other open-collector HCPL parts, H11L) at its pull-up rail.
+- BL1551B and ADG44x analog-switch signal pins are not judged as logic levels.
 
 ### Documentation
 

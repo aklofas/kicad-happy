@@ -160,6 +160,10 @@ class AnalogSwitchPins(unittest.TestCase):
                "Vishay DG467/DG468 doc. 74413 S12-2269 Rev. D p. 1; DG408/409 doc. 70062 p. 1; KiCad Analog_Switch:DG308..DG9422"),
         "ADG": (("ADG1408YRUZ", "ADG506A"),
                 "ADI ADG441/442/444 Rev. B p. 1; ADG506A/507A Rev. C p. 1; KiCad Analog_Switch:ADG1207..ADG884"),
+        "ADG44x placeholder": (("ADG44X",),
+                               "ADI ADG441/442/444 Rev. B p. 1 (the family symbol's value ADG44x)"),
+        "Belling": (("BL1551B", "BL1550"),
+                    "Belling BL1551B v1.0 p. 1 (SPDT analog switch: B, A1, A2 are data pins, ENB is the control)"),
         "MAX": (("MAX306", "MAX314CSE", "MAX4678"),
                 "Maxim MAX306/307 19-0270 Rev 5 p. 1; MAX4677-4679 19-1713 Rev 1 p. 1; KiCad Analog_Switch:MAX312..MAX394"),
     }
@@ -196,6 +200,10 @@ class AnalogSwitchPins(unittest.TestCase):
     def test_symbol_name_names_the_part(self):
         from kicad_core.parts import names_analog_switch
         self.assertTrue(names_analog_switch("~", "", "DG468"))
+
+    def test_bl1551b_channel_pins_pass_the_signal(self):
+        ctx = board("+5V", [("3", "B", "input", "SIG"), ("4", "A1", "passive", "A1")], value="BL1551B")
+        self.assertEqual(vm001(ctx), [])
 
 
 class OpenDrainStatus(unittest.TestCase):
