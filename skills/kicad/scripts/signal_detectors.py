@@ -5270,6 +5270,18 @@ _SWITCH_OUTPUT_PINS = frozenset({"VOUT", "OUT", "OUTPUT", "VO"})
 # FETs' common-source pins, which some symbols type as outputs). Its status pins (ST, ILIM, PG)
 # are ordinary outputs.
 _MUX_POWER_PATH_PINS = _SWITCH_OUTPUT_PINS | {"VS"}
+# Debug connector symbols (by library name or Value) whose VCC / VDD pin is the target-voltage sense.
+_DEBUG_SYMBOL = re.compile(r"JTAG|SWD|CORTEX[_-]?DEBUG|FTSH|TAG[_-]?CONNECT|STDC14", re.I)
+
+
+def _debug_target_reference(comp: dict, pin_name: str) -> bool:
+    """True for a debug connector's target-reference pin: the probe senses the rail there, it
+    does not feed it."""
+    name = pin_name.strip().upper()
+    if name == "VTREF":
+        return True
+    return name in ("VCC", "VDD") and bool(
+        _DEBUG_SYMBOL.search(f"{comp.get('lib_id') or ''} {comp.get('value') or ''}"))
 
 
 def _pchannel_switch_pins(ctx: AnalysisContext, transistor_circuits: list[dict]) -> list[tuple[str, str]]:
@@ -5557,6 +5569,22 @@ def audit_rail_sources(ctx: AnalysisContext,
             })
             continue
 
+        # A connector or battery on the rail is a supply entry, so an open jumper is only an
+        # alternative source (RS-001 names it). A debug probe's target-reference pin is not an
+        # entry on a rail that powers on-board parts: there it only senses the rail.
+        cleared_open: list[tuple[str, str]] = []
+        if open_sources:
+            rail_pins = [(p, ctx.comp_lookup.get(p.get("component")) or {})
+                         for n in conductor for p in nets.get(n, {}).get("pins", [])]
+            loaded = any(p.get("pin_type") == "power_in"
+                         and not (p.get("component") or "").startswith("#")
+                         and comp.get("type") not in ("connector", "battery")
+                         for p, comp in rail_pins)
+            if any(comp.get("type") in ("connector", "battery")
+                   and not (loaded and _debug_target_reference(comp, p.get("pin_name") or ""))
+                   for p, comp in rail_pins):
+                cleared_open, open_sources = open_sources, []
+
         if open_sources:
             neighbours = ", ".join(f"{n} via {j}" for n, j in open_sources)
             findings.append({
@@ -5631,7 +5659,11 @@ def audit_rail_sources(ctx: AnalysisContext,
             "description": (f"Net {net_name} {rs_load} but has "
                             "no power_out pin, no PWR_FLAG, no regulator "
                             "output mapping, and no bridged solder jumper "
-                            "path to a sourced net."),
+                            "path to a sourced net."
+                            + (" An open solder jumper also reaches a source ("
+                               + ", ".join(f"{n} via {j}" for n, j in cleared_open)
+                               + "); if the connector or battery on this net does not supply it, "
+                               "the jumper must be closed." if cleared_open else "")),
             "components": [],
             "nets": [net_name],
             "pins": power_in_pins[:10],

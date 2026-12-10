@@ -247,6 +247,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A rail-named net is not read as a divider tap when its upper resistor leads to a lower-voltage node that only feeds IC inputs; such a rail gets its RS-001 again.
 - The switch-node pin a bootstrap capacitor returns to (HS, SW, PH, VS) and the A4910 / TMC5160 CA / CC bootstrap pins no longer raise PP-001 or make their net a rail for RS-001; RS-001 wording on a rail of bootstrap pins follows the same test.
 - PP-001 reads more internal-regulator output pins as decoupling-only (VDDCR, DCOUPL, DCPL, VR_ANA / VR_DIG / VR_PA, REGN, REG, CAP, and per part CP2102N VDD, CH340 V3, ADuM4160 / ADuM3160 VDD1 / VDD2, USB3320 VDD33, USB2244 / USB2517 VDD18 / VDD18PLL, TPSI3050 VDDM, PSoC 4000 VCCD, ATM90E32 VDD18): info instead of error.
+- RS-002 (rail has no source unless a jumper is soldered) is not raised when a connector or battery sits on the rail, except a debug probe's target-reference pin on a rail that powers on-board parts; RS-001 reports it instead and names the open jumper.
 
 ### Documentation
 

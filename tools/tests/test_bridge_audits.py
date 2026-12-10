@@ -6,7 +6,9 @@ from signal_detectors import audit_rail_sources, audit_power_pin_dc_paths
 
 
 def _ctx(components, nets):
-    full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name="", pin_type=t) for r, p, t in pins],
+    # a pin is (ref, number, type) or (ref, number, type, name)
+    full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name=name[0] if name else "", pin_type=t)
+                                    for r, p, t, *name in pins],
                 "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": []}
             for n, pins in nets.items()}
     return build_analysis_context(components, full, {}, known_power_rails={"+3V3", "VBUS"})
@@ -56,6 +58,72 @@ class RailSources(unittest.TestCase):
                 "Net-(C2-Pad2)": [("U1", "2", "power_out"), ("NT?", "1", "passive")]}
         ctx = _ctx([U, nt, dict(nt)], nets)
         self.assertEqual([x["rule_id"] for x in audit_rail_sources(ctx) if x["nets"][0] == "VDD"], ["RS-001"])
+
+
+def _conn(ref, lib_id, value=None, kind="connector"):
+    return {"reference": ref, "type": kind, "lib_id": lib_id, "value": value or lib_id.split(":")[-1]}
+
+
+class OpenJumperBesideASupplyEntry(unittest.TestCase):
+    """JP1 is open between the rail and +3V3, which a regulator drives."""
+
+    def _audit(self, entry, entry_pin, rail="VCC", loaded=True):
+        comps = [U, {"reference": "U2", "type": "ic", "value": "AMS1117-3.3"},
+                 {"reference": "JP1", "type": "jumper", "value": "SolderJumper_2_Open"}, entry]
+        rail_pins = [(entry["reference"], "1") + entry_pin, ("JP1", "1", "passive")]
+        if loaded:
+            rail_pins.append(("U1", "1", "power_in"))
+        nets = {rail: rail_pins, "+3V3": [("U2", "2", "power_out"), ("JP1", "2", "passive")]}
+        f = audit_rail_sources(_ctx(comps, nets), solder_jumpers=[
+            {"reference": "JP1", "default_state": "open", "nets": [rail, "+3V3"]}])
+        return [x for x in f if x["nets"][0] == rail]
+
+    def assertSupplyEntry(self, found):
+        self.assertEqual([(x["rule_id"], x["severity"]) for x in found], [("RS-001", "warning")])
+        self.assertIn("(+3V3 via JP1)", found[0]["description"])
+        self.assertEqual(found[0]["components"], [])
+
+    def assertOpenJumperError(self, found):
+        self.assertEqual([x["rule_id"] for x in found], ["RS-002"])
+        self.assertEqual(found[0]["components"], ["JP1"])
+
+    def test_open_jumper_beside_a_connector_is_rs001_naming_the_jumper(self):
+        found = self._audit(_conn("J1", "Connector_Generic:Conn_01x02"), ("passive", "Pin_1"))
+        self.assertSupplyEntry(found)
+        self.assertTrue(found[0]["description"].endswith(
+            " An open solder jumper also reaches a source (+3V3 via JP1); if the connector or battery "
+            "on this net does not supply it, the jumper must be closed."))
+
+    def test_open_jumper_beside_a_battery_is_rs001(self):
+        self.assertSupplyEntry(self._audit(_conn("BT1", "Device:Battery_Cell", kind="battery"), ("passive", "+")))
+
+    def test_debug_vtref_on_a_loaded_rail_keeps_rs002(self):
+        self.assertOpenJumperError(self._audit(_conn("J1", "Connector:Conn_ARM_JTAG_SWD_10"), ("power_in", "VTref")))
+
+    def test_cortex_debug_vcc_on_a_loaded_rail_keeps_rs002(self):
+        self.assertOpenJumperError(self._audit(_conn("J2", "SparkFun-Connectors:CORTEX_DEBUG_PTH"),
+                                               ("bidirectional", "VCC")))
+        # the symbol may be generic when the Value names the debug port
+        self.assertOpenJumperError(self._audit(_conn("J2", "Connector_Generic:Conn_02x05_Odd_Even", "SWD"),
+                                               ("passive", "VCC")))
+
+    def test_debug_vtref_on_an_unloaded_rail_is_a_supply_entry(self):
+        # a probe's target-voltage pin: the target powers the rail, JP1 lets the probe power the target
+        self.assertSupplyEntry(self._audit(_conn("J7", "Connector:Conn_ARM_JTAG_SWD_10"), ("power_in", "VTref"),
+                                           rail="TARGET_3V3", loaded=False))
+
+    def test_generic_header_vcc_is_a_supply_entry(self):
+        self.assertSupplyEntry(self._audit(_conn("J1", "Connector_Generic:Conn_01x04"), ("passive", "VCC")))
+
+    def test_generic_header_used_as_swd_is_a_supply_entry(self):
+        # Known limit: a debug header drawn with a generic symbol and unnamed pins cannot be told
+        # from a power header, so its pin counts as a supply entry.
+        self.assertSupplyEntry(self._audit(_conn("J1", "Connector_Generic:Conn_02x05_Odd_Even", "SWD"),
+                                           ("passive", "Pin_1")))
+
+    def test_open_jumper_with_no_supply_entry_keeps_rs002(self):
+        self.assertOpenJumperError(self._audit({"reference": "C1", "type": "capacitor", "value": "100n"},
+                                               ("passive", "1")))
 
 
 class PowerPinPaths(unittest.TestCase):
