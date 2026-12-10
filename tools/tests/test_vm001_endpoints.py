@@ -364,6 +364,65 @@ class CrossDomainOpenDrain(unittest.TestCase):
         self.assertFalse(entry["needs_level_shifter"])
 
 
+class OpenDrainLevel(unittest.TestCase):
+    """An open-drain output sits at the level its pull-up and pull-down resistors set; a logic
+    optocoupler's output is an open collector."""
+
+    @staticmethod
+    def _resistor(ref, value):
+        return {"reference": ref, "type": "resistor", "value": value}
+
+    def _power_good(self, pull_down="10k"):
+        parts = [self._resistor("R1", "10k")]
+        extra = {"+5V": [("R1", "2", "~", "passive")]}
+        sig = [("R1", "1", "~", "passive")]
+        if pull_down is not None:
+            parts.append(self._resistor("R2", pull_down))
+            sig.append(("R2", "1", "~", "passive"))
+            extra["GND"] = [("R2", "2", "~", "passive")]
+        ctx = board("+12V", [("3", "PG", "open_collector", "SIG")], sig_extra=sig, parts=parts,
+                    extra_nets=extra, value="TPS54331")
+        ctx.known_power_rails.add("+5V")
+        return ctx
+
+    def test_divided_open_drain_level_is_judged(self):
+        self.assertEqual(vm001(self._power_good()), [])
+
+    def test_undivided_open_drain_keeps_its_pull_up_level(self):
+        (f,) = vm001(self._power_good(None))
+        self.assertEqual((f["severity"], f["summary"]),
+                         ("error", "Net SIG: 5.0V / 3.3V domain crossing without level shifter"))
+
+    def test_valueless_divider_falls_back_to_the_pull_up_rail(self):
+        (f,) = vm001(self._power_good(""))
+        self.assertEqual(f["summary"], "Net SIG: 5.0V / 3.3V domain crossing without level shifter")
+
+    def _opto(self, pull_up_rail):
+        comps = [{"reference": "U5", "type": "ic", "value": "6N138", "lib_id": "Isolator:6N138"},
+                 {"reference": "U6", "type": "ic", "value": "RP2040", "lib_id": "MCU_RaspberryPi:RP2040"},
+                 self._resistor("R1", "470")]
+        nets = {"+5V": [("U5", "8", "VCC", "power_in")],
+                "+3V3": [("U6", "1", "IOVDD", "power_in")],
+                "GND": [("U5", "5", "GND", "power_in"), ("U6", "2", "GND", "power_in")],
+                "SIG": [("U5", "6", "VO2", "passive"), ("U6", "3", "GPIO2", "bidirectional"),
+                        ("R1", "1", "~", "passive")]}
+        nets[pull_up_rail].append(("R1", "2", "~", "passive"))
+        return ctx_of(comps, nets, {"+5V", "+3V3", "GND"})
+
+    def test_opto_output_pulled_to_the_lower_rail(self):
+        self.assertEqual(vm001(self._opto("+3V3")), [])
+
+    def test_opto_output_pulled_to_the_higher_rail_keeps_its_error(self):
+        (f,) = vm001(self._opto("+5V"))
+        self.assertEqual(f["summary"], "Net SIG: 5.0V / 3.3V domain crossing without level shifter")
+
+    def test_opto_part_numbers_are_open_collector_only_where_cited(self):
+        for value, expected in (("6N137", True), ("HCPL-2630", True), ("HCPL2730", True), ("H11L1", True),
+                                ("HCPL-3120", False), ("HCPL-7800", False)):
+            with self.subTest(value=value):
+                self.assertEqual(bool(vd._OPTO_LOGIC_PN.search(value)), expected)
+
+
 def parts_ctx(parts):
     """*parts*: ``(ref, value, lib_id, [(pin number, pin name, pin type, net), ...])``, all ICs;
     every net named ``+...`` or ``GND`` carries a power symbol."""

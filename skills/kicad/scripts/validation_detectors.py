@@ -806,14 +806,30 @@ def _bare_pin_name(name: str) -> str:
     return n
 
 
+# Logic-output optocouplers whose output is an open collector. One data sheet per family:
+#   6N135 / 6N136: Lite-On 6N135 / 6N136 (Jan. 2009), p. 8 output collector voltage VO, p. 10 load RL.
+#   6N137, HCPL-0600 / 0601 / 0611 / 0630 / 0631 / 0661 / 2601 / 2611 / 2630 / 2631 / 4661:
+#       Broadcom 6N137 / HCPL-26xx / 06xx data sheet, p. 1 "output of the detector IC is an open collector".
+#   6N138 / 6N139, HCPL-2730 / 2731: onsemi HCPL2731M/D (Oct. 2022, Rev. 2), pp. 5-6 load RL on VO,
+#       "saturation voltage of output transistor".
+#   H11L1 / H11L2 / H11L3: onsemi H11L3M/D (Sept. 2024, Rev. 4), p. 1 "open-collector output".
+_OPTO_LOGIC_PN = re.compile(
+    r'(?<![A-Z0-9])(?:6N13[5-9]|HCPL-?(?:0600|0601|0611|0630|0631|0661|2601|2611|2630|2631|2730|2731|4661)'
+    r'|H11L[0-9])(?![0-9])', re.IGNORECASE)
+_OPTO_OUTPUT_PIN = re.compile(r'V?O(?:UT)?[0-9]?')
+
+
 def _is_open_drain_endpoint(ctx: AnalysisContext, p: dict, net_name: str | None = None) -> bool:
-    """An open-collector / open-drain output: by pin type, a charger status pin by name,
-    a power-good pin on a regulator or a charger, or a fault flag with a pull-up on
-    *net_name*."""
+    """An open-collector / open-drain output: by pin type, a logic optocoupler's output,
+    a charger status pin by name, a power-good pin on a regulator or a charger, or a fault
+    flag with a pull-up on *net_name*."""
     name = _bare_pin_name(p.get('pin'))
     if _is_tristate_status(ctx, p['ref'], name):
         return False   # MCP73831 STAT drives high to its supply, whatever the symbol types
     if p.get('pin_type') == 'open_collector':
+        return True
+    if _OPTO_OUTPUT_PIN.fullmatch(name) and _OPTO_LOGIC_PN.search(' '.join(
+            str(ctx.comp_lookup.get(p['ref'], {}).get(k) or '') for k in ('value', 'lib_id'))):
         return True
     if p.get('pin_type') == 'tri_state':
         return False
@@ -830,6 +846,39 @@ def _is_open_drain_endpoint(ctx: AnalysisContext, p: dict, net_name: str | None 
 def _pull_up_voltage(ctx: AnalysisContext, net_name: str) -> float | None:
     """The highest rail a resistor on *net_name* ties it to, or None."""
     return max((v for v in _pull_up_rails(ctx, net_name).values() if v is not None), default=None)
+
+
+def _pull_level(ctx: AnalysisContext, net_name: str) -> float | None:
+    """The level the resistors to rails and to ground hold *net_name* at (Thevenin), when
+    each has a value and a known rail; otherwise the pull-up rail (``_pull_up_voltage``)."""
+    v_pu = _pull_up_voltage(ctx, net_name)
+    if v_pu is None:
+        return None
+    conductance = current = 0.0
+    for q in ctx.nets.get(net_name, {}).get('pins', []):
+        comp = ctx.comp_lookup.get(q['component'], {})
+        if comp.get('type') != 'resistor':
+            continue
+        n1, n2 = ctx.get_two_pin_nets(q['component'])
+        other = n2 if n1 == net_name else n1
+        if not other or other == net_name:
+            continue
+        if ctx.is_ground(other):
+            v = 0.0
+        elif ctx.is_power_net(other):
+            v = ctx.rail_voltage_or(other, parse_voltage_from_net_name)
+            if v is None:
+                return v_pu
+        else:
+            continue
+        r = ctx.parsed_values.get(q['component'])
+        if not r or r <= 0:
+            return v_pu
+        conductance += 1.0 / r
+        current += v / r
+    if not conductance:
+        return v_pu
+    return round(current / conductance, 2)
 
 
 def _pull_up_rails(ctx: AnalysisContext, net_name: str) -> dict[str, float | None]:
@@ -1018,7 +1067,7 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
         # pull-up on the net it drives nothing high.
         od = [q for q in ic_pins_on_net if _is_open_drain_endpoint(ctx, q, net_name)]
         if od and len(ic_pins_on_net) >= 2:
-            v_pu = _pull_up_voltage(ctx, net_name)
+            v_pu = _pull_level(ctx, net_name)
             for q in od:
                 if v_pu is None:
                     ic_pins_on_net.remove(q)
