@@ -340,6 +340,12 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
 
             if not needs_pullup and not needs_pulldown:
                 continue
+            if needs_pullup and _is_tristate_status(ctx, ref, _bare_pin_name(pin_name)):
+                continue
+            # A pin wired to its own part's power output is tied to that rail, not pulled.
+            if any(q['component'] == ref and str(q.get('pin_type') or '').split('+')[0] == 'power_out'
+                   for q in _net_info.get('pins', [])):
+                continue
 
             checked_nets.add(net)
 
