@@ -17,12 +17,13 @@ RAILS = ("VCC", "GND")
 
 
 def _driver(nets, kind="mosfet", load_net="DRAIN", rails=RAILS, audit=False, pchannel=False,
-            q1=None, emitter=None):
+            q1=None, emitter=None, source=None, gate=None):
     """nets: {net: [(ref, pin, pin_name)]}; parts are typed by their reference letter, and
     q1 overrides Q1's part fields (lib_id, value, keywords, description). Returns the
-    led_driver block the enrichment gives the transistor Q1, or None."""
+    led_driver block the enrichment gives the transistor Q1, or None; with audit, also
+    the LED audit's drive method by LED."""
     types = {"Q": "transistor", "R": "resistor", "D": "led", "C": "capacitor",
-             "J": "connector"}
+             "J": "connector", "U": "ic"}
     refs = sorted({r for pins in nets.values() for r, _, _ in pins})
     comps = [{"reference": r, "type": types[r[0]], "value": "1k" if r[0] == "R" else "X",
               "lib_id": "", "pins": [], "footprint": ""} for r in refs]
@@ -38,11 +39,12 @@ def _driver(nets, kind="mosfet", load_net="DRAIN", rails=RAILS, audit=False, pch
           ("drain_net" if kind == "mosfet" else "collector_net"): load_net}
     if kind == "mosfet":
         tc["is_pchannel"] = pchannel
+        tc.update({k: v for k, v in (("source_net", source), ("gate_net", gate)) if v})
     elif emitter:
         tc["emitter_net"] = emitter
     sd.enrich_transistor_led_drivers(ctx, [tc])
     if audit:
-        audited = {r["summary"].split()[1] for r in dd.audit_led_circuits(ctx, [tc])
+        audited = {r["ref"]: r["drive_method"] for r in dd.audit_led_circuits(ctx, [tc])
                    if r.get("rule_id") == "LA-AUD"}
         return tc.get("led_driver"), audited
     return tc.get("led_driver")
@@ -126,11 +128,36 @@ class LedDriverThroughPullUp(unittest.TestCase):
 
     def test_p_channel_load_switch_drives_the_indicator_on_its_switched_rail(self):
         nets = {"+5V": [("Q1", "2", "S")],
+                "EN": [("Q1", "1", "G"), ("U1", "7", "PB0")],
                 "VOUT": [("Q1", "3", "D"), ("R1", "1", "~")],
                 "LEDA": [("R1", "2", "~"), ("D1", "1", "A")],
                 "GND": [("D1", "2", "K")]}
-        drv = _driver(nets, load_net="VOUT", rails=("+5V", "VOUT", "GND"), pchannel=True)
+        drv = _driver(nets, load_net="VOUT", rails=("+5V", "VOUT", "GND"), pchannel=True,
+                      source="+5V", gate="EN")
         self.assertEqual((drv["led_ref"], drv["current_resistor"]), ("D1", "R1"))
+
+    def test_p_channel_switch_with_its_gate_pulled_to_the_source_keeps_the_indicator(self):
+        nets = {"+5V": [("Q1", "2", "S"), ("R2", "1", "~")],
+                "EN_5V": [("Q1", "1", "G"), ("R2", "2", "~"), ("U1", "12", "PA5")],
+                "+5V_SW": [("Q1", "3", "D"), ("R1", "1", "~")],
+                "LEDA": [("R1", "2", "~"), ("D1", "1", "A")],
+                "GND": [("D1", "2", "K")]}
+        drv = _driver(nets, load_net="+5V_SW", rails=("+5V", "+5V_SW", "GND"), pchannel=True,
+                      source="+5V", gate="EN_5V")
+        self.assertEqual((drv["led_ref"], drv["current_resistor"]), ("D1", "R1"))
+
+    def test_p_channel_power_path_fet_does_not_drive_the_led_on_its_drain_rail(self):
+        # Gate on VBUS: a power-path FET that feeds +5V from the battery when USB is absent.
+        # The LED on +5V is that rail's power LED.
+        nets = {"VBAT": [("Q1", "2", "S")],
+                "VBUS": [("Q1", "1", "G")],
+                "+5V": [("Q1", "3", "D"), ("R1", "1", "~")],
+                "LEDA": [("R1", "2", "~"), ("D1", "1", "A")],
+                "GND": [("D1", "2", "K")]}
+        drv, audited = _driver(nets, load_net="+5V", rails=("VBAT", "VBUS", "+5V", "GND"),
+                               audit=True, pchannel=True, source="VBAT", gate="VBUS")
+        self.assertIsNone(drv)
+        self.assertEqual(audited.get("D1"), "resistor_limited")
 
     def test_low_side_switch_with_led_and_series_resistor_is_a_driver(self):
         nets = {"VCC": [("D1", "1", "A")],

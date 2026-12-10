@@ -4292,6 +4292,7 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
     Mutates *transistor_circuits* in place (detector, rule_id, category, summary of
     matching records); returns None by design.
     """
+    pchannel_switches = set(_pchannel_switch_pins(ctx, transistor_circuits))
     for tc in transistor_circuits:
         is_mosfet = tc.get("type") == "mosfet"
         is_bjt = tc.get("type") == "bjt"
@@ -4299,6 +4300,12 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             continue
         load_net = tc.get("drain_net") if is_mosfet else tc.get("collector_net")
         if not load_net:
+            continue
+        # A P-channel drain on a rail is a switched rail only when the FET is a high-side
+        # switch. A reverse-polarity, ideal-diode or power-path FET drives no LED.
+        if (is_mosfet and tc.get("is_pchannel") and ctx.is_power_net(load_net)
+                and not ctx.is_ground(load_net)
+                and (tc.get("source_net"), load_net) not in pchannel_switches):
             continue
         # A drain or collector on ground, or an N-channel drain on a supply (a high-side
         # NMOS, a drain tied to the rail), is not an LED's switch: the resistors there
