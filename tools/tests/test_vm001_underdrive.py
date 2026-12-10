@@ -5,9 +5,9 @@
 - A TTL-input part (74HCT / AHCT / ACT / VHCT, VIH 2 V) takes a 3.3 V output: no warning.
 - An LVC Schmitt single gate (74LVC1G17, 1G97, ...) is judged at its VT+ max, 3.04 V at 5 V: a 3.3 V
   output clears it.
-- On an analog switch only the control inputs are judged; a channel passes whatever level it is given.
-  A control-set name with numbered siblings (``A`` beside ``A0`` / ``A1`` on KiCad's CD4053B) is a
-  channel common.
+- On an analog switch only the control inputs of its family are judged; a channel passes whatever
+  level it is given. A control-set name with numbered siblings (``A`` beside ``A0`` / ``A1`` on KiCad's
+  CD4053B) is a channel common. A switch of no known family has no pin judged.
 - A gate driver named TC4xxx is not a 4000-series part.
 """
 import sys
@@ -72,6 +72,15 @@ def cd4053b(select_net, common_net):
              ("12", "A0", "bidirectional", "CH0"), ("13", "A1", "bidirectional", "CH1")])
 
 
+def adg1408(select_net, source_net, drain_net):
+    """KiCad's Analog_Switch:ADG1408YRUZ: address A0-A2, enable EN, sources S1-S8, drain D."""
+    return ("ADG1408YRUZ", "Analog_Switch:ADG1408YRUZ",
+            [("13", "VDD", "power_in", "+5V"), ("14", "GND", "power_in", "GND"),
+             ("3", "VSS", "power_in", "GND"), ("2", "EN", "input", "+5V"),
+             ("1", "A0", "input", select_net), ("4", "S1", "bidirectional", source_net),
+             ("8", "D", "bidirectional", drain_net)])
+
+
 class UnderDrive(unittest.TestCase):
 
     def test_3v3_output_into_74hc_warns(self):
@@ -100,6 +109,50 @@ class UnderDrive(unittest.TestCase):
         self.assertEqual(f["nets"], ["SEL"])
         self.assertIn("(3.5V)", f["description"])
         self.assertEqual(vm001(ctx_of({"U9": mcu("COM"), "U2": cd4053b("SEL", "COM")})), [])
+
+    def test_cd4053b_with_the_data_sheet_names_reads_a_b_c_as_selects(self):
+        # TI names the selects A / B / C and the commons X / Y / Z
+        for select in ("A", "B", "C"):
+            with self.subTest(select=select):
+                switch = ("CD4053B", "my:CD4053B",
+                          [("16", "VDD", "power_in", "+5V"), ("8", "VSS", "power_in", "GND"),
+                           ("7", "VEE", "power_in", "GND"), ("6", "INH", "input", "GND"),
+                           ("11", select, "input", "SEL"), ("14", "X", "bidirectional", "COM"),
+                           ("12", "X0", "bidirectional", "CH0"), ("13", "X1", "bidirectional", "CH1")])
+                (f,) = vm001(ctx_of({"U9": mcu("SEL"), "U2": switch}))
+                self.assertEqual(f["nets"], ["SEL"])
+                self.assertIn("(3.5V)", f["description"])
+
+    def test_74hc4051_s0_is_a_control(self):
+        def switch(net):
+            return ("74HC4051PW", "74xx:74HC4051",
+                    [("16", "VCC", "power_in", "+5V"), ("8", "GND", "power_in", "GND"),
+                     ("7", "VEE", "power_in", "GND"), ("6", "~{E}", "input", "GND"),
+                     ("11", "S0", "input", "SEL"), ("3", "A", "bidirectional", "COM"),
+                     ("13", "A0", "bidirectional", "CH0")])
+        (f,) = vm001(ctx_of({"U9": mcu("SEL"), "U2": switch("SEL")}))
+        self.assertEqual(f["nets"], ["SEL"])
+        self.assertIn("(3.5V)", f["description"])
+        self.assertEqual(vm001(ctx_of({"U9": mcu("COM"), "U2": switch("SEL")})), [])
+
+    def test_adg1408_source_and_drain_are_not_controls(self):
+        # the ADG family has no VIH row; one is supplied so that only the pin choice decides
+        with patch.object(vd, "_family_vih", lambda comp, v: round(0.7 * v, 2)):
+            for net in ("SRC", "DRN"):
+                with self.subTest(net=net):
+                    self.assertEqual(vm001(ctx_of({"U9": mcu(net), "U2": adg1408("SEL", "SRC", "DRN")})), [])
+            (f,) = vm001(ctx_of({"U9": mcu("SEL"), "U2": adg1408("SEL", "SRC", "DRN")}))
+            self.assertEqual(f["nets"], ["SEL"])
+
+    def test_a_switch_of_no_known_family_has_no_pin_judged(self):
+        # a 74LVC1G3157's A is its common, S its select; no data sheet of the part is read here
+        switch = ("74LVC1G3157", "74xGxx:74LVC1G3157",
+                  [("5", "VCC", "power_in", "+5V"), ("2", "GND", "power_in", "GND"),
+                   ("6", "S", "input", "SEL"), ("4", "A", "bidirectional", "COM"),
+                   ("3", "B0", "bidirectional", "CH0"), ("1", "B1", "bidirectional", "CH1")])
+        for net in ("SEL", "COM"):
+            with self.subTest(net=net):
+                self.assertEqual(vm001(ctx_of({"U9": mcu(net), "U2": switch})), [])
 
     def test_tc4427_is_not_4000_series(self):
         driver = ("TC4427", "Driver_FET:TC4427",

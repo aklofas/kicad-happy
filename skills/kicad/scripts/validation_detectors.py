@@ -1062,10 +1062,23 @@ _VIH_4000_BARE = re.compile(r'4(?!504$|0109$)[0-5]\d{2,3}[A-Z]?$', re.I)
 # Schmitt parts (SN74LVC2G17, SCES381O; SN74LVC2G14, SCES200P: 3.1 / 3.7 V).
 _VT_LVC_SCHMITT = re.compile(r'74LVC1G(?:14|17|57|58|97|98)(?!\d)', re.I)
 _VT_LVC_SCHMITT_POINTS = ((1.65, 1.16), (2.3, 1.56), (3.0, 1.92), (4.5, 2.74), (5.5, 3.33))
-# The logic inputs of an analog switch or multiplexer (address, inhibit, enable, select); its
-# channel pins pass the level they are given.
-_SWITCH_CONTROL_PINS = frozenset({'A', 'B', 'C', 'D', 'INH', 'E', 'EN', 'S0', 'S1', 'S2', 'S3',
-                                  'S', 'IN', 'IN1', 'IN2', 'IN3', 'IN4', 'CTRL'})
+# The logic inputs (address, inhibit, enable, select) of each analog-switch family, by the pin
+# names its data sheets use; the channel pins pass the level they are given. A switch of no
+# family here has no pin read as a logic input: one name is a select on one family and a channel
+# on another (S1 is a source of the ADG1408, A the common of a 74LVC1G3157).
+#   CD4051B / CD4052B / CD4053B: A, B, C, INH (TI SCHS047O, revised May 2026, Tables 4-1 to 4-3,
+#     pages 3-4); KiCad's CD4053B symbol names the selects (pins 11 / 10 / 9) S1-S3.
+#   74HC(T)4051 / 4052 / 4053: S0-S2, E (TI SCHS122O, revised January 2026, Tables 4-1 to 4-3,
+#     pages 3-5); 74HC(T)4067: S0-S3, E (TI SCHS209D, revised December 2024, pin functions,
+#     page 3).
+#   ADG / TMUX: IN (ADI ADG419 Rev. B, Table 4, page 6), IN1-IN4 (ADI ADG441 / ADG442 / ADG444
+#     Rev. B, Table 5, page 6), EN and A0-A2 (ADI ADG1408 / ADG1409 Rev. D, Table 8, page 10;
+#     TI TMUX1108 SCDS388B, revised February 2024, Table 5-1, page 3).
+_SWITCH_CONTROL_PINS = (
+    (re.compile(r'CD405[123]', re.I), frozenset({'A', 'B', 'C', 'INH', 'S1', 'S2', 'S3'})),
+    (re.compile(r'74HCT?(?:405[123]|4067)', re.I), frozenset({'S0', 'S1', 'S2', 'S3', 'E'})),
+    (re.compile(r'ADG|TMUX', re.I), frozenset({'IN', 'IN1', 'IN2', 'IN3', 'IN4', 'EN', 'A0', 'A1', 'A2'})),
+)
 
 
 def _interpolate(points: tuple, v: float) -> float:
@@ -1100,11 +1113,13 @@ def _family_vih(comp: dict, v: float) -> float | None:
 
 
 def _switch_control_pin(ctx: AnalysisContext, ref: str, pin: str | None) -> bool:
-    """Whether *pin* of the analog switch *ref* is a logic input. A control-set name with
-    numbered siblings on the same part names a channel common: KiCad's CD4053B calls its
-    commons A / B / C, beside the channels A0 / A1 and the selects S1-S3."""
+    """Whether *pin* of the analog switch *ref* is a logic input of its family. A control-set
+    name with numbered siblings on the same part names a channel common: KiCad's CD4053B calls
+    its commons A / B / C, beside the channels A0 / A1 and the selects S1-S3."""
+    comp = ctx.comp_lookup.get(ref, {})
+    text = ' '.join([comp.get('value') or '', comp.get('mpn') or '', symbol_name(comp.get('lib_id') or '')])
     name = _bare_pin_name(pin)
-    if name not in _SWITCH_CONTROL_PINS:
+    if not any(name in names and family.search(text) for family, names in _SWITCH_CONTROL_PINS):
         return False
     sibling = re.compile(re.escape(name) + r'\d+')
     for num, (_, info) in ctx.ref_pins.get(ref, {}).items():
