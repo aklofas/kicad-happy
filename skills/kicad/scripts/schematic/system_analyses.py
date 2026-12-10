@@ -2880,6 +2880,15 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 if r_info:
                     del r_info["_rp"]
 
+            # One Rd shared by CC1 and CC2: with an e-marked cable the plug's Ra on the other CC
+            # pin sits in parallel with it and the source reads an audio accessory (no VBUS).
+            # An IC pin on that net means the receptacle carries another signal (a CAN line).
+            shared_cc = (not single_cc and role == "sink"
+                         and cc1_net is not None and cc1_net == cc2_net
+                         and not any(comp_lookup.get(p["component"], {}).get("type") == "ic"
+                                     for p in nets.get(cc1_net, {}).get("pins", [])))
+            if shared_cc:
+                issues.append("shared_cc_resistor")
             if single_cc:
                 issues = [{"missing_cc1_resistor": "missing_cc_resistor"}.get(i, i)
                           for i in issues if i not in ("missing_cc2_resistor", "asymmetric_cc")]
@@ -2928,7 +2937,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 conn_checks["checks"]["cc1_pulldown_5k1"] = (
                     "pass" if cc1_ok else "info" if cc1_unread else "fail")
                 conn_checks["checks"]["cc2_pulldown_5k1"] = (
-                    "pass" if cc2_ok else "info" if cc2_unread else "fail")
+                    "fail" if shared_cc else "pass" if cc2_ok else "info" if cc2_unread else "fail")
 
         # --- D+/D- series resistors ---
         dp_net = None
@@ -3104,6 +3113,15 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 [],
             ),
             "cc2_pulldown_5k1": (
+                "UC-003",
+                f"CC1 and CC2 share one pull-down at {ref}",
+                f"USB-C sink {ref}: CC1 and CC2 are joined on one net with one pull-down. "
+                f"With an e-marked cable the plug's Ra on the other CC pin sits in parallel "
+                f"with it, the source reads an audio accessory and does not present VBUS.",
+                f"Give CC1 and CC2 a 5.1k pull-down each at {ref}.",
+                [],
+            ) if "shared_cc_resistor" in (conn_checks.get("usb_c_cc_status") or {}).get(
+                "issues", []) else (
                 "UC-003",
                 f"CC2 missing 5.1k pull-down at {ref}",
                 f"USB-C sink {ref}: CC2 has no 5.1k pull-down to GND and no "

@@ -795,5 +795,57 @@ class VbusCapacitanceBound(unittest.TestCase):
         self.assertEqual(len(self._uc004(_run(comps, nets))), 1)
 
 
+def _shared_cc_board(cc_value="5.1k", far="GND", extra_pins=(), extra_comps=()):
+    """A Type-C receptacle whose A5 and B5 pins sit on one net with one resistor."""
+    j = _conn("J1", "USB4105-GF-A", "Connector:USB_C_Receptacle_USB2.0",
+              pins=(*USB2_PINS, ("A5", "CC1"), ("B5", "CC2")))
+    nets = _usb2_nets("J1")
+    nets["CC"] = [("J1", "A5", "CC1"), ("J1", "B5", "CC2"), ("R1", "1", "~"), *extra_pins]
+    nets.setdefault(far, []).append(("R1", "2", "~"))
+    return _run([j, _res("R1", cc_value), *extra_comps], nets)
+
+
+class SharedCcPullDown(unittest.TestCase):
+    def _c(self, r):
+        return r["connectors"][0]
+
+    def test_shared_pull_down_on_a_sink_is_reported(self):
+        r = _shared_cc_board()
+        c = self._c(r)
+        self.assertEqual(c["usb_c_cc_status"]["status"], "fail")
+        self.assertIn("shared_cc_resistor", c["usb_c_cc_status"]["issues"])
+        self.assertEqual(c["checks"]["cc2_pulldown_5k1"], "fail")
+        found = _uc003(r)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "warning")
+        self.assertEqual(found[0]["summary"], "CC1 and CC2 share one pull-down at J1")
+
+    def test_ic_pin_on_the_shared_net_is_not_reported(self):
+        xcvr = {"reference": "U1", "type": "ic", "value": "TCAN1042", "lib_id": "MyLib:TCAN1042",
+                "footprint": "", "pins": [{"number": "6", "name": "CANL"}]}
+        r = _shared_cc_board(extra_pins=(("U1", "6", "CANL"),), extra_comps=(xcvr,))
+        self.assertNotIn("shared_cc_resistor", self._c(r)["usb_c_cc_status"]["issues"])
+        self.assertEqual([f for f in _uc003(r) if "share one" in f["summary"]], [])
+
+    def test_esd_array_on_a_shared_cc_net_is_not_reported(self):
+        esd = {"reference": "U2", "type": "ic", "value": "USBLC6-2SC6", "lib_id": "Power_Protection:USBLC6-2SC6",
+               "footprint": "", "pins": [{"number": "1", "name": "I/O1"}]}
+        r = _shared_cc_board(extra_pins=(("U2", "1", "I/O1"),), extra_comps=(esd,))
+        self.assertNotIn("shared_cc_resistor", self._c(r)["usb_c_cc_status"]["issues"])
+        self.assertEqual([f for f in _uc003(r) if "share one" in f["summary"]], [])
+
+    def test_separate_pull_downs_pass(self):
+        r = _type_c_cc((("R1", "5.1k", "GND"),), (("R2", "5.1k", "GND"),))
+        st = self._c(r)["usb_c_cc_status"]
+        self.assertEqual((st["status"], st["issues"]), ("pass", []))
+
+    def test_shared_pull_up_on_a_source_is_unchanged(self):
+        r = _shared_cc_board(cc_value="56k", far="VBUS")
+        st = self._c(r)["usb_c_cc_status"]
+        self.assertEqual(st["role"], "source")
+        self.assertNotIn("shared_cc_resistor", st["issues"])
+        self.assertEqual(self._c(r)["checks"]["cc2_pulldown_5k1"], "info")
+
+
 if __name__ == "__main__":
     unittest.main()
