@@ -871,7 +871,7 @@ def _pull_level(ctx: AnalysisContext, net_name: str) -> float | None:
     conductance = current = 0.0
     for q in ctx.nets.get(net_name, {}).get('pins', []):
         comp = ctx.comp_lookup.get(q['component'], {})
-        if comp.get('type') != 'resistor':
+        if comp.get('type') != 'resistor' or not is_fitted(comp):
             continue
         n1, n2 = ctx.get_two_pin_nets(q['component'])
         other = n2 if n1 == net_name else n1

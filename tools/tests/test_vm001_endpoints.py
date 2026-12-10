@@ -416,12 +416,12 @@ class OpenDrainLevel(unittest.TestCase):
     def _resistor(ref, value):
         return {"reference": ref, "type": "resistor", "value": value}
 
-    def _power_good(self, pull_down="10k"):
+    def _power_good(self, pull_down="10k", **pull_down_fields):
         parts = [self._resistor("R1", "10k")]
         extra = {"+5V": [("R1", "2", "~", "passive")]}
         sig = [("R1", "1", "~", "passive")]
         if pull_down is not None:
-            parts.append(self._resistor("R2", pull_down))
+            parts.append({**self._resistor("R2", pull_down), **pull_down_fields})
             sig.append(("R2", "1", "~", "passive"))
             extra["GND"] = [("R2", "2", "~", "passive")]
         ctx = board("+12V", [("3", "PG", "open_collector", "SIG")], sig_extra=sig, parts=parts,
@@ -436,6 +436,12 @@ class OpenDrainLevel(unittest.TestCase):
         (f,) = vm001(self._power_good(None))
         self.assertEqual((f["severity"], f["summary"]),
                          ("error", "Net SIG: 5.0V / 3.3V domain crossing without level shifter"))
+
+    def test_unfitted_pull_down_does_not_lower_the_level(self):
+        for fields in ({"dnp": True}, {"value": "DNP 10k"}):
+            with self.subTest(fields=fields):
+                (f,) = vm001(self._power_good(**fields))
+                self.assertEqual(f["summary"], "Net SIG: 5.0V / 3.3V domain crossing without level shifter")
 
     def test_valueless_divider_falls_back_to_the_pull_up_rail(self):
         (f,) = vm001(self._power_good(""))
