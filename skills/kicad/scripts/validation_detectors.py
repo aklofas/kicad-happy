@@ -279,6 +279,8 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
     cache_dir = getattr(ctx, 'cache_dir', None)
 
     for ic in ics:
+        if not is_fitted(ic):
+            continue
         ref = ic['reference']
         mpn = ic.get('mpn') or ic.get('value') or ''
         facts = get_facts(mpn, cache_dir=cache_dir, diagnostics=getattr(ctx, "diagnostics", None)) if mpn else None
@@ -411,6 +413,9 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
                                      if np['component'] == ref and np['pin_number'] == pnum), '')
                     for pu in pullups:
                         if (net, pu['ref']) in divider_tops and pin_type not in _PULLUP_DRIVER_PIN_TYPES:
+                            continue
+                        # An unfitted pull-up still counts as drawn above; only a fitted one is sized.
+                        if not is_fitted(ctx.comp_lookup.get(pu['ref']) or {}):
                             continue
                         if pu['ohms'] is not None:
                             if pu['ohms'] < pu_min:
@@ -874,6 +879,8 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
     ic_domains: dict[str, tuple] = {}
     config_voltage_ics: set[str] = set()
     for ic in get_unique_ics(ctx):
+        if not is_fitted(ic):
+            continue
         levels, accepted, by_pin, from_config = _ic_logic_domains(ctx, ic['reference'])
         if levels or any(d[0] for d in by_pin.values()):
             ic_domains[ic['reference']] = ((levels, accepted), by_pin)
@@ -1140,7 +1147,7 @@ def validate_i2c_bus(ctx: AnalysisContext) -> list[dict]:
     i2c_buses: dict[str, dict] = {}
     for ic in get_unique_ics(ctx):
         ref = ic['reference']
-        if not match_ic_keywords(ic, _I2C_IC_KEYWORDS):
+        if not is_fitted(ic) or not match_ic_keywords(ic, _I2C_IC_KEYWORDS):
             continue
         sda_net = get_pin_net(ctx, ref, _I2C_SDA_NAMES)
         scl_net = get_pin_net(ctx, ref, _I2C_SCL_NAMES)
@@ -1186,7 +1193,7 @@ def validate_i2c_bus(ctx: AnalysisContext) -> list[dict]:
 
         for net_label, pullups in [('SDA', sda_pullups), ('SCL', scl_pullups)]:
             for pu in pullups:
-                if pu['ohms'] is not None:
+                if pu['ohms'] is not None and is_fitted(ctx.comp_lookup.get(pu['ref']) or {}):
                     low, high = _I2C_PULLUP_RANGES['standard']
                     if pu['ohms'] < low or pu['ohms'] > high:
                         findings.append(make_finding(
@@ -1235,7 +1242,7 @@ def validate_spi_bus(ctx: AnalysisContext) -> list[dict]:
 
     for ic in get_unique_ics(ctx):
         ref = ic['reference']
-        if not match_ic_keywords(ic, _SPI_IC_KEYWORDS):
+        if not is_fitted(ic) or not match_ic_keywords(ic, _SPI_IC_KEYWORDS):
             continue
         cs_net = get_pin_net(ctx, ref, _SPI_CS_NAMES)
         if cs_net and not ctx.is_power_net(cs_net) and not ctx.is_ground(cs_net):
@@ -1264,7 +1271,7 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
 
     can_transceivers = []
     for ic in get_unique_ics(ctx):
-        if match_ic_keywords(ic, _CAN_IC_KEYWORDS):
+        if is_fitted(ic) and match_ic_keywords(ic, _CAN_IC_KEYWORDS):
             ref = ic['reference']
             canh = get_pin_net(ctx, ref, CAN_H_PIN_NAMES)
             canl = get_pin_net(ctx, ref, CAN_L_PIN_NAMES)
@@ -1324,7 +1331,7 @@ def validate_usb_bus(ctx: AnalysisContext) -> list[dict]:
     resistor_nets, net_to_resistors = index_two_pin_components(ctx, resistors)
 
     for comp in ctx.components:
-        if comp['type'] != 'connector':
+        if comp['type'] != 'connector' or not is_fitted(comp):
             continue
         val_lib = (comp.get('value', '') + ' ' + comp.get('lib_id', '')).lower()
         if 'usb' not in val_lib:
@@ -1572,7 +1579,7 @@ def validate_led_resistors(ctx: AnalysisContext) -> list[dict]:
     dissipation_reported: set[str] = set()
 
     for led in leds:
-        if is_addressable_led(led):
+        if is_addressable_led(led) or not is_fitted(led):
             continue
         ref = led['reference']
         mpn = led.get('mpn') or led.get('value') or ''

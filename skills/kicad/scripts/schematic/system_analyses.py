@@ -1001,7 +1001,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
     # ---- IC absolute max voltage check ----
     abs_max_by_mpn: dict = {}   # read once per part, so a bad file is reported once
     for comp in components:
-        if comp["type"] != "ic":
+        if comp["type"] != "ic" or not is_fitted(comp):
             continue
         mpn = comp.get("mpn", "").strip()
         if not mpn or len(mpn) < 3:
@@ -2669,6 +2669,8 @@ def analyze_usb_compliance(ctx: AnalysisContext,
         if ref in _seen_refs:
             continue
         _seen_refs.add(ref)
+        if not is_fitted(comp):
+            continue
         val = comp.get("value", "").upper()
         fp = comp.get("footprint", "").upper()
         lib = comp.get("lib_id", "").upper()

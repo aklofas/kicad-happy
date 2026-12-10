@@ -5107,11 +5107,11 @@ def audit_led_circuits(ctx: AnalysisContext,
                             if rp["component"] == rc["reference"]:
                                 continue
                             src = ctx.comp_lookup.get(rp["component"])
-                            if src and src["type"] == "ic":
+                            if src and src["type"] == "ic" and is_fitted(src):
                                 driver_source = rp["component"]
                                 break
                     return res, False
-                elif rc["type"] in ("ic", "transistor") and not driver_source:
+                elif rc["type"] in ("ic", "transistor") and not driver_source and is_fitted(rc):
                     driver_source = rc["reference"]
             return None, found_unparsed
 
@@ -5127,7 +5127,8 @@ def audit_led_circuits(ctx: AnalysisContext,
             driver_source = next((p["component"] for net in check_nets
                                   for p in ctx.nets.get(net, {}).get("pins", [])
                                   if p["component"] != ref
-                                  and ctx.comp_lookup.get(p["component"], {}).get("type") in ("ic", "transistor")),
+                                  and ctx.comp_lookup.get(p["component"], {}).get("type") in ("ic", "transistor")
+                                  and is_fitted(ctx.comp_lookup[p["component"]])),
                                  None)
 
         # If no resistor found, trace through LED chains (LED→LED→...→resistor)

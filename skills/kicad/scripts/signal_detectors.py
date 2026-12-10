@@ -1720,7 +1720,7 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
                 sense_ics = comps_on_n1 & comps_on_n2
         for ic_ref in sorted(sense_ics):
             ic_comp = ctx.comp_lookup.get(ic_ref)
-            if not ic_comp:
+            if not ic_comp or not is_fitted(ic_comp):
                 continue
             # Only consider ICs (sense amplifiers, MCUs with ADC)
             if ic_comp["type"] not in ("ic",):
@@ -1779,7 +1779,7 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
                 continue
             for p in ctx.nets[net_name]["pins"]:
                 ic_comp = ctx.comp_lookup.get(p["component"])
-                if not ic_comp or ic_comp["type"] != "ic":
+                if not ic_comp or ic_comp["type"] != "ic" or not is_fitted(ic_comp):
                     continue
                 # Skip excluded IC families
                 _val_lower2 = (ic_comp.get("value", "") + " " + ic_comp.get("lib_id", "")).lower()
@@ -4750,7 +4750,7 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
 
     # 6. Regulator feedback voltage estimation
     for reg in results.get("power_regulators", []):
-        if "estimated_vout" in reg:
+        if "estimated_vout" in reg and is_fitted(ctx.comp_lookup.get(reg["ref"]) or {}):
             obs = {
                 "category": "regulator_voltage",
                 "component": reg["ref"],
@@ -5769,8 +5769,9 @@ def _bootstrap_capacitor(ctx: AnalysisContext, ref: str, net: str) -> bool:
     def _cap_to_own_pin(n, depth):
         for p in ctx.nets.get(n, {}).get("pins", []):
             other_ref = p.get("component") or ""
-            kind = (ctx.comp_lookup.get(other_ref) or {}).get("type")
-            if kind not in ("capacitor", "resistor") or other_ref == ref:
+            other = ctx.comp_lookup.get(other_ref) or {}
+            kind = other.get("type")
+            if kind not in ("capacitor", "resistor") or other_ref == ref or not is_fitted(other):
                 continue
             n1, n2 = ctx.get_two_pin_nets(other_ref)
             far = n2 if n1 == n else n1
@@ -5958,7 +5959,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
 
     def _switch_to_rail(ref: str, cur_net: str) -> bool:
         # An on/off or selector switch with another pin on a rail or a supply connector.
-        if (components.get(ref) or {}).get("type") != "switch":
+        c = components.get(ref) or {}
+        if c.get("type") != "switch" or not is_fitted(c):
             return False
         return any(n != cur_net and not ctx.is_ground(n)
                    and (_is_dc_rail(n, ref) or n in nets_with_connector)
@@ -6003,6 +6005,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             pin_name = p.get("pin_name") or ""
             if not ref or ref.startswith("#"):
                 continue  # PWR_FLAG / power symbol virtuals
+            if not is_fitted(components.get(ref) or {}):
+                continue
 
             # Ground pins (VSS, GND, AGND, SGND, VSSA, etc.) are already
             # at the ground reference — they don't need a path to a positive
