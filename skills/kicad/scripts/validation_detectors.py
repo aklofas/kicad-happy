@@ -612,9 +612,16 @@ def _logic_levels(rows: list[tuple[str, str, int, float | None]],
     return tuple(levels), frozenset(r[3] for r in rows if r[3] is not None and r[3] > 0)
 
 
-# FPGA and CPLD part numbers, for a symbol whose library and Value name no FPGA: Gowin GW1N /
-# GW2A / GW5A, Xilinx XC7 / XCKU / XCVU / XCZU, Lattice LFE5 / LCMXO / iCE40 / LC4000 (ispMACH),
-# Intel EP and 10M.
+# FPGA and CPLD part numbers, for a symbol whose library and Value name no FPGA. Each family
+# powers its I/O banks from VCCO or VCCIO:
+#   gw[125][an]  Gowin GW1N series Data Sheet DS100-1.8E, 3.3.1 I/O Buffer, p. 13
+#   xc           Xilinx 7 Series FPGAs Data Sheet: Overview DS180 v2.6.1, Input/Output, p. 10
+#   lfe          Lattice ECP5 and ECP5-5G Data Sheet FPGA-DS-02012-3.4, 4.1 Signal Descriptions, p. 93
+#   lcmxo        Lattice MachXO2 Data Sheet FPGA-DS-02056-4.3, Table 4.1 Signal Descriptions, p. 85
+#   ice40        Lattice iCE40 UltraPlus Data Sheet FPGA-DS-02008-2.4, 5.1 Signal Descriptions, p. 40
+#   lc4          Lattice ispMACH 4000V/B/C/Z Data Sheet FPGA-DS-02091 rev. 23.6, Signal Descriptions, p. 43
+#   ep           Altera Cyclone IV Device Datasheet CYIV-53001-2.1, Table 1-1, p. 1-2
+#   10m          Intel MAX 10 FPGA Device Datasheet 683794 (2022.10.31), Table 2, p. 4
 _FPGA_PN = re.compile(r'(?<![a-z0-9])(?:gw[125][an]|xc(?:\d|ku|vu|zu)|lfe\d|lcmxo|ice40|lc4\d|ep\d|10m\d)')
 
 
