@@ -272,6 +272,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Voltage-reference outputs and solid-state relay / photorelay inputs are not judged as logic levels; their enable pins still are.
 - Teensy, Raspberry Pi Pico and Arduino boards are judged at their I/O voltage, not at their input supply.
 - A FET whose drain sits on a ground net is no longer reported as having its drain on a power rail.
+- A part on a sheet whose name holds an oscillator word (an Altium-imported "Local Oscillator" sheet) is typed by its own description: a temperature sensor or a flip-flop there is no longer reported as an oscillator.
 
 ### Documentation
 

@@ -252,6 +252,16 @@ def _v_letter_part(prefix: str, lib_low: str, val_low: str, fp_low: str, desc_lo
     return "other"
 
 
+_OSCILLATOR_WORDS = re.compile(r"oscillat|\bosc\b|\b[a-z]*xo\b|clock|\bclk|crystal|resonat|mems|timing",
+                               re.IGNORECASE)
+
+
+def names_other_part(description: str) -> bool:
+    """A description that says what the part is without an oscillator, clock or crystal word."""
+    text = (description or "").strip()
+    return bool(text) and not _OSCILLATOR_WORDS.search(text)
+
+
 def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False,
                        footprint: str = "", in_bom: bool = False,
                        description: str = "", pins: list | None = None) -> str:
@@ -363,8 +373,10 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             if has_xtal:
                 return "crystal"
             # an oscillator word in a resistor, capacitor or connector's library is the sheet or
-            # block it sits in (Altium "Local Oscillator_2_RES_0"), not the part
-            if has_osc and result not in ("resistor", "capacitor", "connector"):
+            # block it sits in (Altium "Local Oscillator_2_RES_0"), not the part; so is one in the
+            # library of a part whose description names something else (a sensor, a flip-flop)
+            if (has_osc and result not in ("resistor", "capacitor", "connector")
+                    and not names_other_part(description)):
                 return "oscillator"
         # Description-based oscillator detection for custom lib symbols
         if result not in ("crystal", "oscillator", "resistor", "capacitor", "connector"):

@@ -26,7 +26,7 @@ from kicad_core.parts import (
     default_switching_freq,
     match_known_switching as _match_known_switching,
 )
-from kicad_core.classify import classify_jumper_default_state, gpio_port_pins
+from kicad_core.classify import classify_jumper_default_state, gpio_port_pins, names_other_part
 from kicad_core.values import component_value, format_frequency as _format_frequency, parse_value
 from kicad_core.netnames import (
     is_earth_name,
@@ -1283,6 +1283,10 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
             if not (any(kw in val_lower or kw in lib_lower for kw in _OSC_WORDS)
                     or _OSC_PART.search(val_lower)
                     or _OSC_PART.search(symbol_name(comp.get("lib_id", "")).lower())):
+                continue
+            # an oscillator word in the library of an IC whose description names another part is
+            # the sheet it sits in (Altium "Local Oscillator_0_MCP9801_0"), not the part
+            if comp["type"] == "ic" and names_other_part(comp.get("description")):
                 continue
             # Exclude RF/analog ICs that happen to match oscillator keywords
             _osc_exclude = ("switch", "mux", "balun", "filter", "amplifier", "lna",
