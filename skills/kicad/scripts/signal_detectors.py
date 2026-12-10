@@ -5765,13 +5765,49 @@ def _is_module_internal_rail(net_name: str) -> bool:
 # Pin names of an IC's own internal-regulator output (STM32 VCAP_1, ST25R3916 VDD_DR,
 # MPR121 VREG, SAM VDDCORE): the IC drives the pin and it needs only its decoupling
 # capacitor. VREG_IN / VREGIN / VREG_VIN / VREG_AVDD are the regulator's supply inputs.
-_INTERNAL_REG_PIN = re.compile(r"(?:VCAP|VDD_?CORE)\w*?(?<!IN)|VDD_DR|VREG(?:_?OUT|A_OUT|\d*)")
+# The other names, each a regulator output or bypass-only pin in its datasheet's pin table:
+#   VDDCR     LAN8720A DS00002165C, Table 2-7 p.11 ("supplied by the on-chip regulator")
+#   DCOUPL    CC1101 SWRS061I, Table 19 p.21 ("digital power supply output for decoupling")
+#   DCPL      CC1120 SWRS112H, pin table §3.2 p.6 (DCPL, DCPL_VCO, DCPL_PFD_CHP, DCPL_XOSC)
+#   VR_ANA, VR_DIG  SX1276 Rev. 5 (Aug 2016), Table 2 p.11 ("regulated supply voltage")
+#   VR_PA     SX1280 Rev 3.2, Table 2-1 p.17 ("regulated supply for the PA")
+#   REGN      BQ25895 SLUSC88C, Table 6-1 p.5 ("PWM low side driver positive supply output")
+#   REG       DRV2605L SLOS854D, Pin Functions p.4 ("1.8-V regulator output")
+#   CAP       AD9833 Rev. G, Table 4 p.6 (CAP/2.5V, "generated from VDD using an on-board regulator")
+_INTERNAL_REG_PIN = re.compile(r"(?:VCAP|VDD_?CORE)\w*?(?<!IN)|VDD_DR|VREG(?:_?OUT|A_OUT|\d*)"
+                               r"|VDDCR\d*|DCOUPL\d*|DCPL\w*|VR_(?:ANA|DIG|PA)|REGN|REG|CAP")
+
+# Pin names that are a supply input on most parts but the regulator output (or a bypass-only
+# pin) on these, read from the part's value, lib_id and MPN.
+_INTERNAL_REG_PART_PINS = (
+    # CP2102N Rev. 1.5, Table 5.1 p.28: VDD "Supply Power Input / 5V Regulator Output"
+    (re.compile(r"CP2102N"), frozenset({"VDD"})),
+    # WCH CH340 manual v3D, §4 pin table p.2: V3 takes a 0.1 uF decoupling cap at 5 V
+    (re.compile(r"CH340"), frozenset({"V3"})),
+    # ADuM4160 Rev. E / ADuM3160 Rev. D, Table 9 p.9: bus-powered, VDD1 / VDD2 take a bypass cap
+    (re.compile(r"ADUM[34]160"), frozenset({"VDD1", "VDD2"})),
+    # USB3320 DS00001792E, Table 2-1 p.7: VDD33 "3.3V Regulator Output" (VDD18 is an input)
+    (re.compile(r"USB3320"), frozenset({"VDD33"})),
+    # USB2244 DS00001979A Table 6-1 p.16, USB2517 DS00001598C Table 5-1 p.15: internal
+    # 1.8 V regulator, capacitor-only VDD18 / VDD18PLL
+    (re.compile(r"USB2244|USB2517"), frozenset({"VDD18", "VDD18PLL"})),
+    # TPSI3050-Q1 SLVSFJ7D, Table 5-1 p.4: VDDM "Generated mid supply"
+    (re.compile(r"TPSI3050"), frozenset({"VDDM"})),
+    # PSoC 4000 001-89638 Rev. *L, p.8: VCCD "Regulated digital supply", bypassed (p.12)
+    (re.compile(r"CY8C40"), frozenset({"VCCD"})),
+    # ATM90E32AS Atmel-46003B, §3.1 p.10: "The regulated 1.8V power is connected to the VDD18 pin"
+    (re.compile(r"ATM90E32"), frozenset({"VDD18"})),
+)
 
 
-def _is_internal_regulator_pin(pin_name: str) -> bool:
-    """True for an IC pin named as its internal regulator's output."""
-    return any(_INTERNAL_REG_PIN.fullmatch(part.strip())
-               for part in (pin_name or "").upper().split("/"))
+def _is_internal_regulator_pin(pin_name: str, part: str = "") -> bool:
+    """True for an IC pin named as its internal regulator's output; *part* is the part's
+    value, lib_id and MPN text, for the names that count only on a named part."""
+    names = {p.strip() for p in (pin_name or "").upper().split("/")}
+    if any(_INTERNAL_REG_PIN.fullmatch(n) for n in names):
+        return True
+    part = (part or "").upper()
+    return any(rx.search(part) and names & pins for rx, pins in _INTERNAL_REG_PART_PINS)
 
 
 def _is_bootstrap_pin_name(pin_name: str) -> bool:
@@ -6171,8 +6207,11 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             # Module-internal LDO rails (VDDPLL_*, VDDA_INT_*, VDDCORE_*, etc.)
             # are driven by an INTERNAL regulator inside the IC — they don't
             # need an external DC source, only decoupling. Demote to info.
+            _part = components.get(ref) or {}
             _is_internal_rail = (_is_module_internal_rail(net_name)
-                                 or _is_internal_regulator_pin(pin_name))
+                                 or _is_internal_regulator_pin(
+                                     pin_name, " ".join(str(_part.get(k) or "")
+                                                        for k in ("value", "lib_id", "mpn"))))
             _severity = 'info' if _is_internal_rail else 'error'
             _summary_prefix = (
                 f"IC power pin {pin_label} on internal-LDO rail "
