@@ -170,13 +170,19 @@ def _lc(fit, unfitted="L1"):
     return [(f["inductor"]["ref"], f["capacitor"]["ref"], f["resonant_hz"]) for f in sd.detect_lc_filters(ctx)]
 
 
-def _crystal(fit):
-    """A 16 MHz 18 pF crystal with 47 pF load caps (``fit``) on both legs: CL 26.5 pF, out of spec."""
-    comps = [_part("Y1", "crystal", "16MHz 18pF"),
-             _part("C1", "capacitor", "47p", fit), _part("C2", "capacitor", "47p", fit)]
-    ctx = _ctx(comps, [("XI", [("Y1", "1", "1", P), ("C1", "1", "", P)]),
-                       ("XO", [("Y1", "2", "2", P), ("C2", "1", "", P)]),
-                       ("GND", [("C1", "2", "", P), ("C2", "2", "", P)])])
+def _crystal(fit, y_fit=None, ctype="crystal", value="16MHz 18pF", caps=True, middle_gnd=False):
+    """A 16 MHz 18 pF crystal Y1 (``y_fit``) with 47 pF load caps (``fit``) on both legs: CL 26.5 pF,
+    out of spec. ``middle_gnd`` adds a grounded third pin (a ceramic resonator)."""
+    comps = [_part("Y1", ctype, value, y_fit)]
+    xi, xo, gnd = [("Y1", "1", "1", P)], [("Y1", "2", "2", P)], []
+    if middle_gnd:
+        gnd.append(("Y1", "3", "3", P))
+    if caps:
+        comps += [_part("C1", "capacitor", "47p", fit), _part("C2", "capacitor", "47p", fit)]
+        xi.append(("C1", "1", "", P))
+        xo.append(("C2", "1", "", P))
+        gnd += [("C1", "2", "", P), ("C2", "2", "", P)]
+    ctx = _ctx(comps, [("XI", xi), ("XO", xo)] + ([("GND", gnd)] if gnd else []))
     xtals = sd.detect_crystal_circuits(ctx)
     return ([(x["reference"], [c["ref"] for c in x["load_caps"]], x.get("load_cap_status")) for x in xtals],
             [(f["rule_id"], f["components"]) for f in validate_crystal_load_caps(ctx, xtals)])
@@ -258,7 +264,25 @@ class UnfittedPartsFormNoCircuit(unittest.TestCase):
 
     def test_crystal_load_caps_leave_out_unfitted_caps(self):
         self.assertEqual(_crystal({}), ([("Y1", ["C1", "C2"], "out_of_spec")], [("XT-001", ["Y1", "C1", "C2"])]))
-        self._each_unfitted(_crystal, ([("Y1", [], None)], []))
+        self._each_unfitted(_crystal, ([("Y1", [], None)], [("XT-001", ["Y1", "C1", "C2"])]))
+
+    def test_unfitted_crystal_with_unfitted_caps_is_silent(self):
+        for y_fit in UNFITTED:
+            with self.subTest(y_fit=y_fit):
+                self.assertEqual(_crystal({"dnp": True}, y_fit)[1], [])
+
+    def test_active_oscillator_with_an_unfitted_cap_is_silent(self):
+        found, findings = _crystal({"dnp": True}, ctype="oscillator", value="SiT8008 16MHz")
+        self.assertEqual(found, [("Y1", [], None)])
+        self.assertEqual(findings, [])
+
+    def test_crystal_drawn_without_caps_stays_silent(self):
+        self.assertEqual(_crystal({}, caps=False)[1], [])
+
+    def test_resonator_with_unfitted_caps_gets_the_info(self):
+        found, findings = _crystal({"dnp": True}, value="RESONATOR 8MHz", middle_gnd=True)
+        self.assertEqual(found, [("Y1", [], None)])
+        self.assertEqual(findings, [("XT-001", ["Y1", "C1", "C2"])])
 
     def test_crystal_pins_of_an_ic_leave_out_unfitted_load_caps(self):
         # 22p per leg: 22 * 22 / 44 + 3 pF stray = 14 pF; one leg left is no crystal circuit

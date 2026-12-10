@@ -1733,6 +1733,52 @@ def validate_led_resistors(ctx: AnalysisContext) -> list[dict]:
 # XT-001: Crystal load capacitance mismatch
 # ---------------------------------------------------------------------------
 
+def _unfitted_load_caps(ctx: AnalysisContext, xc: dict) -> list[dict]:
+    """XT-001 (info) for a fitted passive crystal whose load capacitors are drawn but none is
+    fitted: as built, only stray and pin capacitance load it, unless the oscillator provides
+    load capacitance."""
+    ref = xc.get('reference', '')
+    if xc.get('type') or not is_fitted(ctx.comp_lookup.get(ref) or {}):
+        return []
+    caps, nets = [], []
+    for net, _ in ctx.ref_pins.get(ref, {}).values():
+        if not net or net in nets or ctx.is_power_net(net) or ctx.is_ground(net):
+            continue
+        for p in ctx.nets.get(net, {}).get('pins', []):
+            comp = ctx.comp_lookup.get(p['component']) or {}
+            if comp.get('type') != 'capacitor' or is_fitted(comp) or p['component'] in caps:
+                continue
+            n1, n2 = ctx.get_two_pin_nets(p['component'])
+            if ctx.is_ground(n2 if n1 == net else n1):
+                caps.append(p['component'])
+                if net not in nets:
+                    nets.append(net)
+    if not caps:
+        return []
+    tgt = xc.get('target_load_pF')
+    tgt_str = f'{tgt:.1f}pF' if tgt else 'its rated load capacitance'
+    return [make_finding(
+        detector='validate_crystal_load_caps',
+        rule_id='XT-001',
+        category='timing',
+        summary=f'Crystal {ref}: load capacitors not fitted ({", ".join(caps)})',
+        description=(
+            f'Crystal {ref} has load capacitors drawn ({", ".join(caps)}) but none is fitted, '
+            f'so only stray and pin capacitance load it against {tgt_str}. '
+            f'An oscillator without internal load capacitance runs off frequency or fails to start.'
+        ),
+        severity='info',
+        confidence='heuristic',
+        evidence_source='topology',
+        components=[ref] + caps,
+        nets=nets,
+        recommendation='Fit the load capacitors, or confirm the oscillator provides the load capacitance internally.',
+        provenance=make_provenance('xtal_load_cap_check', 'heuristic'),
+        schema_era='v1.4',
+        source=ctx.source,
+    )]
+
+
 def validate_crystal_load_caps(
     ctx: AnalysisContext,
     crystal_circuits: list[dict],
@@ -1751,6 +1797,8 @@ def validate_crystal_load_caps(
 
     for xc in crystal_circuits:
         status = xc.get('load_cap_status')
+        if not xc.get('load_caps'):
+            findings.extend(_unfitted_load_caps(ctx, xc))
         if status not in ('out_of_spec', 'marginal'):
             continue
 
