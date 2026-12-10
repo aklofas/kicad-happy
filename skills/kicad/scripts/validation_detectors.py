@@ -1052,10 +1052,31 @@ _VIH_CMOS = re.compile(r'74(?:HC|AHC|AC|VHC)(?!T)(?:U|\d|[12]G)|74LV(?!1T)\d|74L
 _VIH_TTL = re.compile(r'74(?:HCT|AHCT|ACT|VHCT)', re.I)
 _VIH_4000 = re.compile(r'(?<![A-Z0-9])(?:(?:CD|HEF|MC1|NTE)4(?!504|0109)[0-5]\d{2,3}|TC4[0-5]\d{2,3}U?B)', re.I)
 _VIH_4000_BARE = re.compile(r'4(?!504$|0109$)[0-5]\d{2,3}[A-Z]?$', re.I)
+# An LVC Schmitt single gate reads high above its positive-going threshold VT+, whose maximum is
+# below 0.7 x VCC.
+# VT+ max 1.16 / 1.56 / 1.92 / 2.74 / 3.33 V at 1.65 / 2.3 / 3 / 4.5 / 5.5 V, the highest of these
+# sheets at each VCC (Electrical Characteristics; at 3 V the 1G17 gives 1.92 V, the others 1.87 V):
+#   TI SN74LVC1G14, SCES218AA; SN74LVC1G17, SCES351Y; SN74LVC1G57, SCES414Q;
+#   SN74LVC1G58, SCES415O; SN74LVC1G97, SCES416O; SN74LVC1G98, SCES417M.
+# Not in this row: the SN74LVC1G99 (SCES609G, 2.84 / 3.43 V at 4.5 / 5.5 V) and the 2G / 3G
+# Schmitt parts (SN74LVC2G17, SCES381O; SN74LVC2G14, SCES200P: 3.1 / 3.7 V).
+_VT_LVC_SCHMITT = re.compile(r'74LVC1G(?:14|17|57|58|97|98)(?!\d)', re.I)
+_VT_LVC_SCHMITT_POINTS = ((1.65, 1.16), (2.3, 1.56), (3.0, 1.92), (4.5, 2.74), (5.5, 3.33))
 # The logic inputs of an analog switch or multiplexer (address, inhibit, enable, select); its
 # channel pins pass the level they are given.
 _SWITCH_CONTROL_PINS = frozenset({'A', 'B', 'C', 'D', 'INH', 'E', 'EN', 'S0', 'S1', 'S2', 'S3',
                                   'S', 'IN', 'IN1', 'IN2', 'IN3', 'IN4', 'CTRL'})
+
+
+def _interpolate(points: tuple, v: float) -> float:
+    """*v* read off the piecewise-linear *points* ``((v, t), ...)``, held at the end values
+    outside them."""
+    if v <= points[0][0]:
+        return points[0][1]
+    for (v0, t0), (v1, t1) in zip(points, points[1:]):
+        if v <= v1:
+            return round(t0 + (t1 - t0) * (v - v0) / (v1 - v0), 2)
+    return points[-1][1]
 
 
 def _family_vih(comp: dict, v: float) -> float | None:
@@ -1064,6 +1085,8 @@ def _family_vih(comp: dict, v: float) -> float | None:
     text = ' '.join([comp.get('value') or '', comp.get('mpn') or '', symbol_name(comp.get('lib_id') or '')])
     if _VIH_TTL.search(text):
         return 2.0
+    if _VT_LVC_SCHMITT.search(text):
+        return _interpolate(_VT_LVC_SCHMITT_POINTS, v)
     if _VIH_CMOS.search(text):
         return round(0.7 * v, 2)
     lib = comp.get('lib_id') or ''
@@ -1072,12 +1095,24 @@ def _family_vih(comp: dict, v: float) -> float | None:
                                   and _VIH_4000_BARE.match((comp.get('value') or '').strip())):
         if v <= 5.0:
             return round(0.7 * v, 2)
-        points = ((5.0, 3.5), (10.0, 7.0), (15.0, 11.0))
-        for (v0, t0), (v1, t1) in zip(points, points[1:]):
-            if v <= v1:
-                return round(t0 + (t1 - t0) * (v - v0) / (v1 - v0), 2)
-        return 11.0
+        return _interpolate(((5.0, 3.5), (10.0, 7.0), (15.0, 11.0)), v)
     return None
+
+
+def _switch_control_pin(ctx: AnalysisContext, ref: str, pin: str | None) -> bool:
+    """Whether *pin* of the analog switch *ref* is a logic input. A control-set name with
+    numbered siblings on the same part names a channel common: KiCad's CD4053B calls its
+    commons A / B / C, beside the channels A0 / A1 and the selects S1-S3."""
+    name = _bare_pin_name(pin)
+    if name not in _SWITCH_CONTROL_PINS:
+        return False
+    sibling = re.compile(re.escape(name) + r'\d+')
+    for num, (_, info) in ctx.ref_pins.get(ref, {}).items():
+        for q in (info or {}).get('pins', []):
+            if (q.get('component') == ref and q.get('pin_number') == num
+                    and sibling.fullmatch(_bare_pin_name(q.get('pin_name')))):
+                return False
+    return True
 
 
 def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | None = None,
@@ -1246,7 +1281,7 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
             for p in ic_pins_on_net:
                 if p in od or p['voltage'] <= v_max or p['pin_type'] not in ('input', 'bidirectional'):
                     continue
-                if is_analog_switch(p['ref']) and _bare_pin_name(p.get('pin')) not in _SWITCH_CONTROL_PINS:
+                if is_analog_switch(p['ref']) and not _switch_control_pin(ctx, p['ref'], p.get('pin')):
                     continue
                 vih = _family_vih(ctx.comp_lookup.get(p['ref'], {}), p['voltage'])
                 if vih is not None and v_max < vih:

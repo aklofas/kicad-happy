@@ -3,7 +3,11 @@
 - A 3.3 V output into a 74HC / AHC / AC / VHC / LV / LVC input at 5 V (VIH 0.7 x VCC = 3.5 V)
   or a CD4000-series input at 5 V (VIH 3.5 V) is one warning.
 - A TTL-input part (74HCT / AHCT / ACT / VHCT, VIH 2 V) takes a 3.3 V output: no warning.
+- An LVC Schmitt single gate (74LVC1G17, 1G97, ...) is judged at its VT+ max, 3.04 V at 5 V: a 3.3 V
+  output clears it.
 - On an analog switch only the control inputs are judged; a channel passes whatever level it is given.
+  A control-set name with numbered siblings (``A`` beside ``A0`` / ``A1`` on KiCad's CD4053B) is a
+  channel common.
 - A gate driver named TC4xxx is not a 4000-series part.
 """
 import sys
@@ -59,6 +63,15 @@ def cd4051(channel_type="passive"):
              ("11", "A", "input", "SIG"), ("13", "X0", channel_type, "CH"), ("3", "X", "passive", "COM")])
 
 
+def cd4053b(select_net, common_net):
+    """KiCad's Analog_Switch:CD4053B: selects S1-S3, commons A / B / C, channels A0 / A1 ..."""
+    return ("CD4053B", "Analog_Switch:CD4053B",
+            [("16", "VDD", "power_in", "+5V"), ("8", "VSS", "power_in", "GND"),
+             ("7", "VEE", "power_in", "GND"), ("6", "INH", "input", "GND"),
+             ("11", "S1", "input", select_net), ("14", "A", "bidirectional", common_net),
+             ("12", "A0", "bidirectional", "CH0"), ("13", "A1", "bidirectional", "CH1")])
+
+
 class UnderDrive(unittest.TestCase):
 
     def test_3v3_output_into_74hc_warns(self):
@@ -82,6 +95,12 @@ class UnderDrive(unittest.TestCase):
             with self.subTest(channel_type=channel_type):
                 self.assertEqual(vm001(ctx_of({"U9": mcu("CH"), "U2": cd4051(channel_type)})), [])
 
+    def test_cd4053b_select_warns_common_does_not(self):
+        (f,) = vm001(ctx_of({"U9": mcu("SEL"), "U2": cd4053b("SEL", "COM")}))
+        self.assertEqual(f["nets"], ["SEL"])
+        self.assertIn("(3.5V)", f["description"])
+        self.assertEqual(vm001(ctx_of({"U9": mcu("COM"), "U2": cd4053b("SEL", "COM")})), [])
+
     def test_tc4427_is_not_4000_series(self):
         driver = ("TC4427", "Driver_FET:TC4427",
                   [("6", "VDD", "power_in", "+12V"), ("3", "GND", "power_in", "GND"),
@@ -93,6 +112,11 @@ class UnderDrive(unittest.TestCase):
         (f,) = vm001(ctx_of({"U9": mcu(), "U2": gate("74HC14", "74xx:74HC14")}))
         self.assertEqual(f["severity"], "warning")
         self.assertIn("(3.5V)", f["description"])
+
+    def test_lvc_schmitt_single_gate_takes_3v3_at_5v(self):
+        for value in ("74LVC1G17", "74LVC1G97"):
+            with self.subTest(value=value):
+                self.assertEqual(vm001(ctx_of({"U9": mcu(), "U2": gate(value, "74xGxx:" + value)})), [])
 
     def test_bare_74lvc_buffer_at_5v_warns(self):
         buf = ("74LVC1G125", "74xGxx:74LVC1G125",
@@ -118,6 +142,15 @@ class UnderDrive(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(vih(value, v), threshold)
         self.assertEqual(vih("4017", 5.0, "4xxx:4017"), 3.5)
+        # LVC Schmitt single gates: VT+ max 2.74 V at 4.5 V, 3.33 V at 5.5 V, 1.92 V at 3 V.
+        for value in ("74LVC1G17", "SN74LVC1G14DBVR", "74LVC1G57", "74LVC1G58", "SN74LVC1G97", "74LVC1G98"):
+            with self.subTest(value=value):
+                self.assertEqual(vih(value, 5.0), 3.04)
+        for v, threshold in ((4.5, 2.74), (5.5, 3.33), (3.0, 1.92), (3.3, 2.08)):
+            with self.subTest(v=v):
+                self.assertEqual(vih("74LVC1G17", v), threshold)
+        # The 74LVC1G175 is a D flip-flop with plain CMOS inputs.
+        self.assertEqual(vih("74LVC1G175", 5.0), 3.5)
         # Not in the table: level shifters, a gate driver, an LV1T translator, a bare number
         # under another library.
         for value, lib_id in (("MC14504B", ""), ("CD40109B", ""), ("4504", "4xxx:4504"), ("TC4427", ""),
