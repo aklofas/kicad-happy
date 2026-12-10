@@ -149,7 +149,7 @@ PCHANNEL_ORDERING_FORMS = ("SI7463DP-T1-E3", "DMG3415UQ-7", "DMG3415UFY", "PMV28
 
 
 def _circuit(value="", lib_id="Device:Q_NMOS_GDS", description="", mpn="", source="+5V",
-             drain="OUT", rails=("+5V", "GND")):
+             drain="OUT", rails=("+5V", "GND"), vss_rails=()):
     """TR-DET record of Q1, a FET whose source sits on *source* and whose drain feeds R1 to ground
     (*drain* names the drain net; *rails* are the known power nets)."""
     comps = [
@@ -169,6 +169,8 @@ def _circuit(value="", lib_id="Device:Q_NMOS_GDS", description="", mpn="", sourc
         c.setdefault("pins", [])
         c.setdefault("footprint", "")
     ctx = build_analysis_context(comps, full, {}, known_power_rails=set(rails))
+    if vss_rails:
+        object.__setattr__(ctx, "vss_supply_rails", frozenset(vss_rails))
     fet_pins = {"Q1": {"gate": "GATE", "drain": drain, "source": source,
                        "value": value, "lib_id": lib_id}}
     (circuit,) = [c for c in sd.detect_transistor_circuits(ctx, set(), fet_pins)
@@ -283,6 +285,23 @@ class DrainIsPower(unittest.TestCase):
         circuit = _circuit(value="2N7002", lib_id="Device:Q_NMOS_GDS", source="OUT", drain="+12V",
                            rails=("+12V", "GND"))
         self.assertFalse(circuit["is_pchannel"])
+        self.assertTrue(circuit["drain_is_power"])
+
+    def test_p_channel_drain_on_a_ground_named_net_is_not_power(self):
+        circuit = _circuit(value="AO3401A", lib_id="Device:Q_PMOS_GSD", source="GND", drain="GND_BAT",
+                           rails=("+3V3", "GND", "GND_BAT"))
+        self.assertTrue(circuit["is_pchannel"])
+        self.assertFalse(circuit["drain_is_power"])
+
+    def test_n_channel_drain_on_ground_is_not_power(self):
+        circuit = _circuit(value="2N7002", lib_id="Device:Q_NMOS_GDS", source="-BATT", drain="GND",
+                           rails=("GND", "-BATT"))
+        self.assertFalse(circuit["is_pchannel"])
+        self.assertFalse(circuit["drain_is_power"])
+
+    def test_drain_on_a_regulator_driven_vss_stays_power(self):
+        circuit = _circuit(value="2N7002", lib_id="Device:Q_NMOS_GDS", source="OUT", drain="VSS",
+                           rails=("VSS", "GND"), vss_rails=("VSS",))
         self.assertTrue(circuit["drain_is_power"])
 
 

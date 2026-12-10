@@ -402,6 +402,15 @@ class LoadOnGroundTest(unittest.TestCase):
                                                  f"{why} (load on ground): no switching bench")
 
 
+class GroundReturnSwitchTest(unittest.TestCase):
+    def test_no_bench_for_a_drain_on_a_ground_named_net(self):
+        for drain in ("GND", "GND_BAT", "-BATT"):
+            with self.subTest(drain=drain):
+                det = dict(_NMOS, drain_net=drain, source_net="GND",
+                           source_is_power=True, drain_is_power=False)
+                self.assertIsNone(T.generate_transistor_circuit(det, "b.out"))
+
+
 class TransistorSweepWithoutCurrentTest(unittest.TestCase):
     # with no current vector the sweep never ran, so a printed threshold is not one
     def test_fet_threshold_without_a_current_is_dropped(self):

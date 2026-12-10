@@ -4129,7 +4129,7 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
             "gate_net": gate_net,
             "drain_net": drain_net,
             "source_net": source_net,
-            "drain_is_power": ctx.is_power_net(drain_net) or (
+            "drain_is_power": (ctx.is_power_net(drain_net) and not ctx.is_ground(drain_net)) or (
                 is_pchannel and ctx.is_power_net(source_net) and not ctx.is_ground(source_net)),
             "source_is_ground": ctx.is_ground(source_net),
             "source_is_power": ctx.is_power_net(source_net),

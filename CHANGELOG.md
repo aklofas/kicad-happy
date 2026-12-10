@@ -271,6 +271,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - BL1551B and ADG44x analog-switch signal pins are not judged as logic levels.
 - Voltage-reference outputs and solid-state relay / photorelay inputs are not judged as logic levels; their enable pins still are.
 - Teensy, Raspberry Pi Pico and Arduino boards are judged at their I/O voltage, not at their input supply.
+- A FET whose drain sits on a ground net is no longer reported as having its drain on a power rail.
 
 ### Documentation
 

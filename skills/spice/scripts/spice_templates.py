@@ -1063,8 +1063,8 @@ def _generate_mosfet_testbench(det, output_file, context=None, parasitics=None):
     # Skip complex topologies we can't reconstruct reliably
     if load_type in ("level_shifter",):
         return None  # Level shifters need both FETs modeled together
-    if source_is_pwr and drain_is_pwr:
-        return None  # Power switch between two rails — need full circuit context
+    if source_is_pwr and (drain_is_pwr or is_ground_name(det.get("drain_net"))):
+        return None  # Switch between two rails, or a rail and ground — need full circuit context
     if load_type == "high_side_switch":
         return None  # High-side switches need load context to simulate
 
