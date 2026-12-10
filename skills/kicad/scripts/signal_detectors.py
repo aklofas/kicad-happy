@@ -4475,12 +4475,28 @@ def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> boo
             far = n2 if n1 == net_name else n1
             if far and ctx.is_ground(far):
                 to_ground = True
-            elif far and ctx.is_power_net(far):
+            elif far and ctx.is_power_net(far) and not (
+                    _lower_named_voltage(far, net_name) and _sense_node(ctx, far, ref)):
                 ohms = ctx.parsed_values.get(ref)
                 if ohms is None or ohms < 1000:
                     return False  # a series feed from a rail (4.7 ohm): the net is a supply
                 to_rail = True
     return to_rail and to_ground
+
+
+def _sense_node(ctx: AnalysisContext, net: str, ref: str) -> bool:
+    """Only *ref* and at least one IC input on *net*: a divider output feeding a sense pin."""
+    pins = [p for p in ctx.nets.get(net, {}).get("pins", [])
+            if not (p.get("component") or "").startswith("#")]
+    others = [p for p in pins if p.get("component") != ref]
+    return bool(others) and all(
+        (ctx.comp_lookup.get(p.get("component")) or {}).get("type") == "ic"
+        and str(p.get("pin_type") or "").split("+")[0] == "input" for p in others)
+
+
+def _lower_named_voltage(far: str, net: str) -> bool:
+    vf, vn = _parse_voltage_from_net_name(far), _parse_voltage_from_net_name(net)
+    return vf is not None and vn is not None and vf < vn
 
 
 def _reference_net(ctx: AnalysisContext, net_name: str, regulator_outputs: set) -> bool:
