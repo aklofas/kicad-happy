@@ -290,7 +290,17 @@ class EthernetIntegratedMagnetics(unittest.TestCase):
                      ("GND",))
         (eth,) = dd.detect_ethernet_interfaces(ctx)
         self.assertEqual(eth["connectors"], [])
-        self.assertEqual(eth["impedance_advisory"]["status"], "warning")
+        self.assertNotIn("impedance_advisory", eth)
+
+    def test_phy_without_magnetics_or_connector_has_no_advisory(self):
+        ctx = ctx_of([ic("U1", "LAN8720A")],
+                     {"TXP": [("U1", "1", "TXP", "output")],
+                      "GND": [("U1", "5", "GND", "power_in")]},
+                     ("GND",))
+        (eth,) = dd.detect_ethernet_interfaces(ctx)
+        self.assertEqual(eth["magnetics"], [])
+        self.assertEqual(eth["connectors"], [])
+        self.assertNotIn("impedance_advisory", eth)
 
     def test_unwired_transformer_does_not_pass(self):
         # A sonar transformer elsewhere on the sheet is not the Ethernet magnetics.

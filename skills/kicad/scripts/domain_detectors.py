@@ -746,6 +746,9 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                     "status": "pass",
                     "detail": f"Magnetics integrated in connector {integrated[0]['reference']}",
                 }
+            elif not found_magnetics and not found_connectors:
+                # The line side leaves the sheet: nothing here to judge.
+                impedance_advisory = None
             elif not found_magnetics:
                 impedance_advisory = {
                     "status": "warning",
@@ -773,7 +776,7 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                     for c in found_connectors
                 ],
                 "bob_smith_termination": bob_smith,
-                "impedance_advisory": impedance_advisory,
+                **({"impedance_advisory": impedance_advisory} if impedance_advisory else {}),
                 "detector": "detect_ethernet_interfaces",
                 "rule_id": "ET-DET",
                 "category": "networking",

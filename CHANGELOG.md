@@ -47,6 +47,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - USB-C: the PD controller behind a TPD6S300 / TPD8S300 port protector is named instead of the protector.
 - CAN: TI TCAN, Microchip MCP2542 / MCP2558, Infineon TLE925x and other transceivers are recognised, so their bus pins are checked.
 - CAN: two spellings of one bus line (CAN_H and CAN_HIGH) pair with their own partner, and a found terminator is not lost.
+- Ethernet: no magnetics advisory on a sheet that holds neither magnetics nor the connector.
 - A net named with angle brackets (`<GND>`, `<+3V3>`), as KiCad names a net from a label written that way, is read as that ground or rail by the schematic, PCB, EMC and cross-analysis checks.
 - Every script, `analyze_thermal.py` included, runs under `python3 -I` (isolated mode).
 - LTspice installed for all users on Windows (`Program Files\ADI\LTspice`) is found.
