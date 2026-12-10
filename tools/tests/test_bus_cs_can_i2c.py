@@ -937,6 +937,13 @@ class I2cVoltageCompatibility(unittest.TestCase):
         self.assertEqual(vc["status"], "fail")
         self.assertEqual(issues, ["Pull-up rail +5V (5.0V) but device(s) on 3.3V — voltage mismatch"])
 
+    def test_a_device_with_a_rail_at_the_pull_up_is_not_listed(self):
+        # the RP2040's 1.1 V core rail is no mismatch once its 3.3 V rail matches the pull-up
+        vc, issues = _i2c_voltage([(RP2040, "6", "7", {"1": "+3V3", "23": "+1V1"}),
+                                   (ATMEGA328P, "27", "28", {"7": "+5V", "20": "+5V"})], "+3V3")
+        self.assertEqual(vc["status"], "fail")
+        self.assertEqual(issues, ["Pull-up rail +3V3 (3.3V) but device(s) on 5.0V — voltage mismatch"])
+
     def test_module_with_a_five_volt_pin_passes_as_declared(self):
         # A 3.3 V-I/O module whose 5 V supply pin matches the pull-up passes: the rail
         # match cannot tell a supply input from the I/O level.
