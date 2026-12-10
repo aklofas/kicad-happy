@@ -2608,6 +2608,29 @@ def _dead_battery_rd(ic: dict, pin: dict, net_pins: list) -> bool:
                     and (q.get("pin_name") or "").upper().startswith("RPD_G") for q in net_pins))
 
 
+def _cc_controller_behind_protector(ctx: AnalysisContext, ic: dict, pin: dict) -> str | None:
+    """The IC on the system side of a TPD6S300 / TPD8S300 CC line: the protector's C_CCn pin
+    faces the connector and its CCn pin goes to the CC / PD controller (TPD8S300 data sheet
+    SLVSDD6B and TPD6S300 SLVSDK3C, pin functions C_CC1 / CC1, p. 3). The controller is the
+    other IC with a CC pin (CC1, UCPD1_CC1) on the net of the protector's CCn pin."""
+    name = ((ic.get("value") or "") + " " + (ic.get("lib_id") or "")).lower()
+    m = re.fullmatch(r"C_CC([12])", (pin.get("pin_name") or "").upper())
+    if not m or not ("tpd8s300" in name or "tpd6s300" in name):
+        return None
+    ref = pin["component"]
+    for net_name, _ in ctx.ref_pins.get(ref, {}).values():
+        pins = ctx.nets.get(net_name, {}).get("pins", [])
+        if not any(q["component"] == ref and (q.get("pin_name") or "").upper() == "CC" + m.group(1)
+                   for q in pins):
+            continue
+        for q in pins:
+            other = ctx.comp_lookup.get(q["component"])
+            if (q["component"] != ref and other and other["type"] == "ic"
+                    and _cc_side(q.get("pin_name") or "") in ("CC1", "CC2", "CC")):
+                return q["component"]
+    return None
+
+
 _TYPE_C_NAME = re.compile(r"(?<![A-Z0-9])(?:USB[_-]?C|TYPE[-_]?C)(?![A-Z0-9])")
 # Non-Type-C receptacles that are device ports, and the dual-role ones among them.
 _USB_DEVICE_PORT = re.compile(
@@ -2763,8 +2786,14 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                         ic = comp_lookup.get(p["component"])
                         if not ic or ic["type"] != "ic":
                             continue
-                        if (type_c_cc_controller(ic) is not None
-                                or _dead_battery_rd(ic, p, nets[net_name]["pins"])):
+                        if type_c_cc_controller(ic) is not None:
+                            pd_controller = p["component"]
+                            break
+                        # A port protector passes the CC line on to the controller behind it.
+                        pd_controller = _cc_controller_behind_protector(ctx, ic, p)
+                        if pd_controller:
+                            break
+                        if _dead_battery_rd(ic, p, nets[net_name]["pins"]):
                             pd_controller = p["component"]
                             break
 

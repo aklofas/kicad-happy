@@ -847,5 +847,48 @@ class SharedCcPullDown(unittest.TestCase):
         self.assertEqual(self._c(r)["checks"]["cc2_pulldown_5k1"], "info")
 
 
+def _protector_board(tied=False, system_pin_on_connector=False, value="TPD8S300A",
+                     controller="TPS25751"):
+    """J1 -> protector C_CC1 / C_CC2; its CC1 / CC2 pins lead to *controller*'s CC pins."""
+    j = _conn("J1", "USB4105-GF-A", "Connector:USB_C_Receptacle_USB2.0",
+              pins=(*USB2_PINS, ("A5", "CC1"), ("B5", "CC2")))
+    prot = {"reference": "U4", "type": "ic", "value": value, "lib_id": "MyLib:" + value,
+            "footprint": "", "pins": [{"number": "1", "name": "C_CC1"}, {"number": "2", "name": "C_CC2"},
+                                      {"number": "3", "name": "CC1"}, {"number": "4", "name": "CC2"},
+                                      {"number": "5", "name": "RPD_G1"}, {"number": "6", "name": "RPD_G2"}]}
+    ctrl = {"reference": "U5", "type": "ic", "value": controller, "lib_id": "MyLib:" + controller,
+            "footprint": "", "pins": [{"number": "1", "name": "CC1"}, {"number": "2", "name": "CC2"}]}
+    nets = _usb2_nets("J1")
+    nets["CC1"] = [("J1", "A5", "CC1"), ("U4", "1", "C_CC1")]
+    nets["CC2"] = [("J1", "B5", "CC2"), ("U4", "2", "C_CC2")]
+    if system_pin_on_connector:
+        nets["CC1"].append(("U4", "3", "CC1"))
+    else:
+        nets["CC1_SYS"] = [("U4", "3", "CC1"), ("U5", "1", "CC1")]
+        nets["CC2_SYS"] = [("U4", "4", "CC2"), ("U5", "2", "CC2")]
+    if tied:
+        nets["CC1"].append(("U4", "5", "RPD_G1"))
+        nets["CC2"].append(("U4", "6", "RPD_G2"))
+    return _run([j, prot, ctrl], nets)
+
+
+class ProtectorPdController(unittest.TestCase):
+    def _pd(self, r):
+        return r["connectors"][0]["usb_c_cc_status"]["pd_controller"]
+
+    def test_controller_behind_a_tpd8s300_is_named(self):
+        self.assertEqual(self._pd(_protector_board()), "U5")
+
+    def test_protector_system_pin_on_the_connector_does_not_walk(self):
+        self.assertIsNone(self._pd(_protector_board(system_pin_on_connector=True)))
+
+    def test_other_part_with_c_cc_pins_does_not_walk(self):
+        self.assertIsNone(self._pd(_protector_board(value="TPD4E05U06")))
+
+    def test_rpd_g_tie_without_a_controller_names_the_protector(self):
+        r = _tpd_board("TPD8S300A", tied=True)
+        self.assertEqual(self._pd(r), "U1")
+
+
 if __name__ == "__main__":
     unittest.main()
