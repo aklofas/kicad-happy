@@ -8,7 +8,7 @@ from kicad_types import (
 from kicad_core.classify import classify_ic_function
 from kicad_core.coords import to_iu
 from detector_helpers import (
-    _CAN_NUMBERED_LINE, can_line, can_pin_pair, can_split_termination, is_protection_part, not_i2c_despite_name, rail_behind_bridged_jumper,
+    _CAN_NUMBERED_LINE, can_line, can_pin_pair, can_split_termination, is_fitted, is_protection_part, not_i2c_despite_name, rail_behind_bridged_jumper,
 )
 from kicad_core.sexp import unescape_string
 from kicad_core.values import component_value
@@ -1285,7 +1285,7 @@ def _detect_can_buses(ctx: AnalysisContext) -> list[dict]:
                 other_net, _ = pin_net.get((p["component"], other_pin), (None, None))
                 if other_net != canl_net:
                     continue
-                if comp.get("dnp"):
+                if not is_fitted(comp):
                     # An unfitted terminator is the per-node option: only bus-end nodes fit it
                     dnp_ref = dnp_ref or p["component"]
                     continue
@@ -1671,7 +1671,7 @@ def _detect_differential_pairs(ctx: AnalysisContext) -> list:
                                             "value": c["value"],
                                             "ohms": r_ohms,
                                         }
-                                        if c.get("dnp"):
+                                        if not is_fitted(c):
                                             term["dnp"] = True
                                         term_resistors.append(term)
                         entry["termination"] = term_resistors

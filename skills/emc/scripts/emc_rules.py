@@ -47,6 +47,7 @@ from kicad_core.hotloop import triangle_loop_area
 from kicad_core.project import existing_source_dir
 from kicad_core.render import normalize_severity
 from kicad_core.sexp import unescape_string
+from detector_helpers import is_fitted
 from finding_schema import Det, get_findings
 from pcb.geometry import outline_edge_distance, outline_loops, point_in_outline
 
@@ -998,7 +999,7 @@ def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> Li
                             for n in (c.get('pin_nets') or {}).values()}
             conn_nets = {n for n in set(_connector_net_names(conn)) | sch_pin_nets
                          if n and not _is_power_or_ground(n)}
-            dnp = {c.get('reference') for c in schematic.get('components', []) if c.get('dnp')}
+            dnp = {c.get('reference') for c in schematic.get('components', []) if not is_fitted(c)}
             if conn_nets:
                 for pd in get_findings(schematic, Det.PROTECTION_DEVICES):
                     # A fuse or a reverse-polarity diode does not filter or clamp an I/O line.
@@ -3063,14 +3064,14 @@ _FERRITE_MAX_HENRY = 10e-3
 def _input_lc_filter(schematic: Dict, input_rail: str, *, exclude=()) -> tuple:
     """(found, lowest fc in Hz) of series-L / shunt-C filters on a regulator input rail.
 
-    C_in is every non-DNP capacitor from input_rail to ground; the inductor has
+    C_in is every fitted capacitor from input_rail to ground; the inductor has
     one pin on input_rail and the other on a different power net, so a boost
     inductor to the switch node is not a filter; nets in `exclude` (the regulator's
     own switch and output nets) are never the far side. fc = 1 / (2 pi sqrt(L C_in)).
     """
     if not input_rail:
         return False, None
-    parts = [c for c in schematic.get('components', []) if not c.get('dnp')]
+    parts = [c for c in schematic.get('components', []) if is_fitted(c)]
 
     c_in = 0.0
     for c in parts:

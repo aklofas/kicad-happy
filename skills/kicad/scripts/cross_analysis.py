@@ -23,6 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from detector_helpers import is_fitted
 from finding_schema import make_finding, compute_trust_summary, assign_finding_ids, show_decoded_names
 from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.fields import merge_unit_fields
@@ -374,8 +375,7 @@ def check_esd_coverage_gaps(schematic: dict, pcb: dict | None, recorder=None) ->
     # The pin's own net must reach no IC, or that IC sits in front of the clamp.
     via_series: set[str] = set()
     for c in components:
-        if (c.get('type') not in ('resistor', 'ferrite_bead', 'inductor')
-                or c.get('dnp') or c.get('on_board') is False):
+        if c.get('type') not in ('resistor', 'ferrite_bead', 'inductor') or not is_fitted(c):
             continue
         ends = {n for n in (c.get('pin_nets') or {}).values() if n}
         if len(ends) != 2:
@@ -476,9 +476,9 @@ def check_decoupling_adequacy(schematic: dict, pcb: dict | None, recorder=None) 
         _record(recorder, 'DA-001', False, 'no decoupling detector findings in schematic analysis', 0, findings)
         return findings
 
-    # A DNP or excluded-from-board IC is not fitted, so it needs no decoupling.
+    # An IC that is not fitted (DNP, off the board or valued as not fitted) needs no decoupling.
     ics = [c for c in schematic.get('components', [])
-           if c.get('type') == 'ic' and not c.get('dnp') and c.get('on_board') is not False]
+           if c.get('type') == 'ic' and is_fitted(c)]
     by_ref = _units_by_ref(schematic)
     for rail in rails:
         rail_name = rail.get('rail', '')

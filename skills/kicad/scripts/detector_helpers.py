@@ -232,7 +232,7 @@ def can_split_termination(ctx: AnalysisContext, canh_net: str, canl_net: str
                 n1, n2 = ctx.get_two_pin_nets(p["component"])
                 far = n2 if n1 == net else n1
                 if far and far not in (canh_net, canl_net):
-                    out.append((p["component"], ohms, far, bool(comp.get("dnp"))))
+                    out.append((p["component"], ohms, far, not is_fitted(comp)))
         return out
 
     on_bus = {p["component"] for net in (canh_net, canl_net)
@@ -458,13 +458,12 @@ def _names_clamp_ic(comp: dict) -> bool:
 def is_protection_part(comp: dict, ctx: AnalysisContext, pair_suffixes) -> bool:
     """True when *comp* is a clamp (TVS/ESD diode or array, varistor), not a protected device.
 
-    SPICE source symbols and unfitted parts (DNP or off the board) never count.  An IC without a
-    protection name still counts when it only reaches ground, supplies, at most one node of
-    its own (open or decoupled) and differential-pair lines (upper-case net suffixes in
-    *pair_suffixes*) and drives none of them: an unnamed ESD array.
+    SPICE source symbols and unfitted parts (DNP, off the board or valued as not fitted) never
+    count.  An IC without a protection name still counts when it only reaches ground, supplies,
+    at most one node of its own (open or decoupled) and differential-pair lines (upper-case net
+    suffixes in *pair_suffixes*) and drives none of them: an unnamed ESD array.
     """
-    if (comp.get("dnp") or comp.get("on_board") is False
-            or (comp.get("lib_id") or "").startswith("Simulation_SPICE:")):
+    if not is_fitted(comp) or (comp.get("lib_id") or "").startswith("Simulation_SPICE:"):
         return False
     ctype = comp.get("type")
     if ctype in ("varistor", "surge_arrester"):

@@ -102,7 +102,7 @@ def analyze_pdn_impedance(ctx: AnalysisContext, signal_analysis: dict | None = N
             comp = comp_lookup.get(p["component"])
             if not comp or comp["type"] != "capacitor":
                 continue
-            if comp.get("dnp") or comp.get("on_board") is False:
+            if not is_fitted(comp):
                 continue
             # Use pre-computed parsed_values (has component_type context)
             cap_val = ctx.parsed_values.get(comp["reference"])
@@ -566,8 +566,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
                                 led_far = [n for n, _ in ref_pins.get(ref, {}).values()
                                            if n and n != net_name]
                                 hardwired = (bool(led_far) and all(is_ground(n) for n in led_far)
-                                             and not any(c.get("dnp") or c.get("on_board") is False
-                                                         for c in (comp, r_comp)))
+                                             and all(is_fitted(c) for c in (comp, r_comp)))
                                 rail_currents.setdefault(rn, []).append({
                                     "ref": ref,
                                     "value": comp.get("value", "LED"),
@@ -1271,7 +1270,7 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
             worst = None
             for line_name, line_pullups in (("sda", sda_pullups), ("scl", scl_pullups)):
                 vol_pullups = [pu for pu in line_pullups if ctx and pu.get("ohms", 0) > 0
-                               and not ctx.comp_lookup.get(pu.get("ref"), {}).get("dnp")]
+                               and is_fitted(ctx.comp_lookup.get(pu.get("ref")) or {})]
                 vol_rails = [_pull_up_rail_voltage(ctx, pu.get("to_rail")) for pu in vol_pullups]
                 if not vol_pullups or any(v is None for v in vol_rails):
                     continue
@@ -1472,7 +1471,7 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
     findings_before_can = len(findings)
 
     values_by_ref = {c.get("reference"): c.get("value") or "" for c in components}
-    unfitted = {c.get("reference") for c in components if c.get("dnp")}
+    unfitted = {c.get("reference") for c in components if not is_fitted(c)}
 
     def _judge(nets_of_bus, has_term, term_value, dnp_ref=None):
         issues, obs = [], []
@@ -1514,7 +1513,7 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
                 for p in ctx.nets.get(net, {}).get("pins", []):
                     ref = p["component"]
                     comp = ctx.comp_lookup.get(ref)
-                    if not comp or comp.get("dnp") or comp.get("type") not in _CAN_SERIES_TYPES:
+                    if not comp or not is_fitted(comp) or comp.get("type") not in _CAN_SERIES_TYPES:
                         continue
                     ohms = ctx.parsed_values.get(ref)
                     if comp["type"] == "resistor" and (ohms is None or ohms >= 100):
@@ -1740,7 +1739,7 @@ def analyze_power_budget(ctx: AnalysisContext,
     resistor_nets: dict[str, tuple[str | None, str | None]] = {}
     net_to_resistors: dict[str, list[str]] = {}
     for comp in components:
-        if comp["type"] != "resistor" or comp.get("dnp") or comp.get("on_board") is False:
+        if comp["type"] != "resistor" or not is_fitted(comp):
             continue
         rref = comp["reference"]
         rn1, rn2 = ctx.get_two_pin_nets(rref)
@@ -1778,7 +1777,7 @@ def analyze_power_budget(ctx: AnalysisContext,
     rail_other: dict[str, list[dict]] = {}
     numbered_seen: set[str] = set()
     for comp in components:
-        if comp["type"] != "led" or comp.get("dnp") or comp.get("on_board") is False:
+        if comp["type"] != "led" or not is_fitted(comp):
             continue
         # mounting tabs, shields and no-connect pins are not LED terminals
         led_pins = {k: v for k, v in ref_pins.get(comp["reference"], {}).items()
@@ -2767,7 +2766,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                     rc = comp_lookup.get(p["component"])
                     if not rc or rc["type"] != "resistor":
                         continue
-                    if rc.get("dnp") or rc.get("value", "").strip().upper() in ("DNI", "DNP"):
+                    if not is_fitted(rc):
                         continue
                     r_val = component_value(rc, component_type="resistor")
                     if r_val is None:
@@ -2997,7 +2996,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 if pc["type"] == "capacitor":
                     has_decoupling = True
                     cap_val = component_value(pc, component_type="capacitor")
-                    if pc.get("dnp") or pc.get("on_board") is False:
+                    if not is_fitted(pc):
                         continue
                     returns = [n for pn, (n, _) in ref_pins.get(pc["reference"], {}).items()
                                if n and n != vbus_net]

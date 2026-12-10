@@ -34,7 +34,7 @@ except ImportError:
 from domain_detectors import is_single_supply_lvc
 from detector_helpers import (
     CAN_H_PIN_NAMES, CAN_L_PIN_NAMES, can_split_termination, get_components_by_type,
-    get_pin_net, get_unique_ics, index_two_pin_components, is_addressable_led, is_led_rail,
+    get_pin_net, get_unique_ics, index_two_pin_components, is_addressable_led, is_fitted, is_led_rail,
     led_forward_voltage, led_string, match_ic_keywords, part_label, rail_behind_bridged_jumper,
     symbol_name,
 )
@@ -1285,7 +1285,7 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
             if other == canl:
                 ohms = ctx.parsed_values.get(rref)
                 if ohms is not None and 100 <= ohms <= 150:
-                    if ctx.comp_lookup.get(rref, {}).get('dnp'):
+                    if not is_fitted(ctx.comp_lookup.get(rref) or {}):
                         unfitted = unfitted or rref
                         continue
                     term_found = True

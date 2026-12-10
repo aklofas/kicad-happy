@@ -3251,7 +3251,7 @@ def _opamp_gain_adjustable(ctx: AnalysisContext, opamp_ref: str, out_net: str, n
     for p in ctx.nets.get(neg_net, {}).get("pins", []):
         r = p["component"]
         comp = ctx.comp_lookup.get(r)
-        if r == opamp_ref or r in gain_parts or not comp or comp.get("dnp"):
+        if r == opamp_ref or r in gain_parts or not comp or not is_fitted(comp):
             continue
         if comp["type"] != "resistor" and not (comp["type"] == "varistor" and _is_potentiometer(ctx, r)):
             continue
@@ -4972,7 +4972,7 @@ def detect_shorted_two_pin_components(ctx: AnalysisContext) -> list[dict]:
     for comp in ctx.components:
         if comp.get("type") not in SHORTABLE:
             continue
-        if comp.get("dnp"):
+        if not is_fitted(comp):
             continue
 
         ref = comp.get("reference")
@@ -5950,7 +5950,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
         if not 1.0 < fact.resistance <= 1000.0:
             return False
         c = components.get(ref) or {}
-        if c.get("dnp") or c.get("on_board") is False:
+        if not is_fitted(c):
             return False
         return any(n != cur_net and not ctx.is_ground(n)
                    and (_is_dc_rail(n, ref) or n in nets_with_connector)
