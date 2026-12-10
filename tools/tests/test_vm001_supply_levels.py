@@ -266,6 +266,22 @@ class ModuleIoLevels(unittest.TestCase):
         ctx = ctx_of({"U1": self.teensy("Teensy3.2"), "U2": self.HC04}, {"+5V", "GND"})
         self.assertEqual(vm001(ctx), [])
 
+    def test_board_rails_at_another_level_keep_their_reading(self):
+        # The Nano's own 5V and 3V3 pins both sit on +3V3: the board runs at 3.3 V here, not 5 V.
+        nano = ("Arduino_Nano_v3.x", [("27", "5V", "power_out", "+3V3"), ("17", "3V3", "power_out", "+3V3"),
+                                      ("13", "D10", "bidirectional", "SIG"), ("29", "GND", "power_in", "GND")])
+        ctx = ctx_of({"A1": nano,
+                      "U2": ("B3V3", [("1", "VDD", "power_in", "+3V3"), ("2", "IN", "input", "SIG"), GND])},
+                     {"+3V3", "GND"})
+        self.assertEqual(vm001(ctx), [])
+
+    def test_board_on_rails_of_no_known_voltage_is_not_judged(self):
+        ctx = ctx_of({"U1": ("Teensy4.1", [("48", "VIN", "power_in", "VRAW"), ("46", "3V3", "power_in", "T3V3"),
+                                           ("2", "0_RX1", "bidirectional", "SIG"), ("1", "GND", "power_in", "GND")]),
+                      "U2": self.HC04},
+                     {"+5V", "VRAW", "GND"})
+        self.assertEqual(vm001(ctx), [])
+
     def test_board_names_in_the_table(self):
         for value, lib_id, level in (("Teensy4.1", "", 3.3), ("Teensy LC", "", 3.3), ("Teensy3.2", "", 3.3),
                                      ("RaspberryPi_Pico_W", "", 3.3), ("Pico", "", 3.3),
