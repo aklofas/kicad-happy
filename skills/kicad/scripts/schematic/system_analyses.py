@@ -394,7 +394,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
     # --- Resistors between power and ground ---
     _seen_refs = set()
     for comp in components:
-        if comp["type"] != "resistor":
+        if comp["type"] != "resistor" or not is_fitted(comp):
             continue
         ref = comp["reference"]
         if ref in _seen_refs:
@@ -622,7 +622,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
     if signal_analysis:
         for reg in signal_analysis.get("power_regulators", []):
             out_rail = reg.get("output_rail", "")
-            if not out_rail:
+            if not out_rail or not is_fitted(ctx.comp_lookup.get(reg["ref"]) or {}):
                 continue
             # Look up Iq by part prefix
             reg_value = reg.get("value", "").upper()
@@ -1662,14 +1662,18 @@ def analyze_power_budget(ctx: AnalysisContext,
     # Map regulators to output rails (built first: candidate_rails below
     # needs it so a regulator's output rail counts even when its name
     # doesn't look power-y and carries no #PWR symbol).
+    # An unfitted regulator still marks its output net as a rail, but regulates nothing on it.
     reg_by_rail: dict[str, dict] = {}
+    reg_rails: set[str] = set()
     for reg in signal_analysis.get("power_regulators", []):
         out_rail = reg.get("output_rail")
         if out_rail:
-            reg_by_rail[out_rail] = reg
+            reg_rails.add(out_rail)
+            if is_fitted(ctx.comp_lookup.get(reg["ref"]) or {}):
+                reg_by_rail[out_rail] = reg
 
     # Rails of interest: power-named nets, plus regulator output rails.
-    candidate_rails = {n for n in nets if is_power_net(n) and not is_ground(n)} | set(reg_by_rail)
+    candidate_rails = {n for n in nets if is_power_net(n) and not is_ground(n)} | reg_rails
 
     # A fuse passes its rail through: loads on its unnamed far side draw from the rail.
     fed_through: dict[str, str] = {}

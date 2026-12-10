@@ -123,5 +123,32 @@ class IndicatorLeds(unittest.TestCase):
         self.assertNotIn("_hardwired", _led_rail("GND"))
 
 
+def _sleep_paths(comps, nets, regs=()):
+    out = analyze_sleep_current(_ctx(comps, nets, {"+3V3", "GND"}),
+                                {"power_regulators": list(regs)})
+    return out.get("rails", {}).get("+3V3", {}).get("current_paths", [])
+
+
+class UnfittedParts(unittest.TestCase):
+    def test_unfitted_regulator_has_no_quiescent_path(self):
+        reg = {"ref": "U1", "value": "TPS62840", "lib_id": "Regulator:TPS62840",
+               "output_rail": "+3V3", "topology": "switching"}
+        nets = {"+3V3": [("U1", "2", "power_out")], "GND": [("U1", "1", "power_in")]}
+        fitted = _sleep_paths([_part("U1", "ic", "TPS62840", "Regulator:TPS62840")], nets, [reg])
+        self.assertEqual([p["ref"] for p in fitted if p["type"] == "regulator_iq"], ["U1"])
+        for extra in ({"dnp": True}, {"on_board": False}, {"value": "TPS62840 DNP"}):
+            u1 = dict(_part("U1", "ic", "TPS62840", "Regulator:TPS62840"), **extra)
+            paths = _sleep_paths([u1], nets, [dict(reg, value=u1["value"])])
+            self.assertEqual([p for p in paths if p["type"] == "regulator_iq"], [], extra)
+
+    def test_unfitted_pull_up_draws_no_sleep_current(self):
+        nets = {"+3V3": [("R1", "1", "passive")], "GND": [("R1", "2", "passive")]}
+        fitted = _sleep_paths([_part("R1", "resistor", "10k")], nets)
+        self.assertEqual(len(fitted), 1)
+        for extra in ({"dnp": True}, {"value": "10k DNP"}):
+            r1 = dict(_part("R1", "resistor", "10k"), **extra)
+            self.assertEqual(_sleep_paths([r1], nets), [], extra)
+
+
 if __name__ == "__main__":
     unittest.main()

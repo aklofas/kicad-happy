@@ -279,5 +279,38 @@ class FusePassThrough(unittest.TestCase):
         self.assertNotIn("VBUS", rails)
 
 
+def _shared_output(u3_extra):
+    """An unfitted U3 and a fitted U1 regulate the same +3.3V net, which feeds U2."""
+    comps = [_part("U1", "ic", "TPS561243", "Regulator:TPS561243", 3),
+             dict(_part("U3", "ic", "TPS561243", "Regulator:TPS561243", 3), **u3_extra),
+             _part("U2", "ic", "ESP32-S3", "RF:ESP32", 2)]
+    nets = {"+3.3V": [("U1", "2", "OUT", "power_out"), ("U3", "2", "OUT", "power_out"),
+                      ("U2", "1", "VDD", "power_in")],
+            "GND": [("U2", "2", "GND", "power_in")]}
+    regs = [{"ref": r, "value": "TPS561243", "output_rail": "+3.3V", "topology": "switching",
+             "estimated_vout": 3.3} for r in ("U1", "U3")]
+    return analyze_power_budget(_ctx(comps, nets, ("+3.3V", "GND")),
+                                {"power_regulators": regs}).get("rails", {})
+
+
+class UnfittedRegulators(unittest.TestCase):
+    def test_rail_names_its_fitted_regulator_when_an_unfitted_one_shares_it(self):
+        for extra in ({"dnp": True}, {"value": "TPS561243 DNP"}):
+            self.assertEqual(_shared_output(extra)["+3.3V"]["regulator"]["ref"], "U1", extra)
+
+    def test_unfitted_regulators_output_net_keeps_its_loads(self):
+        comps = [_part("U3", "ic", "TPS561243", "Regulator:TPS561243", 3, dnp=True),
+                 _part("U2", "ic", "ESP32-S3", "RF:ESP32", 2)]
+        nets = {"RAIL_X": [("U3", "2", "OUT", "power_out"), ("U2", "1", "VDD", "power_in")],
+                "GND": [("U2", "2", "GND", "power_in")]}
+        regs = [{"ref": "U3", "value": "TPS561243", "output_rail": "RAIL_X",
+                 "topology": "switching", "estimated_vout": 3.3}]
+        rails = analyze_power_budget(_ctx(comps, nets, ("GND",)),
+                                     {"power_regulators": regs}).get("rails", {})
+        self.assertIn("RAIL_X", rails)
+        self.assertNotIn("regulator", rails["RAIL_X"])
+        self.assertGreater(rails["RAIL_X"]["estimated_load_mA"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
