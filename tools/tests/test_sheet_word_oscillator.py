@@ -24,6 +24,9 @@ class SheetWordOscillator(unittest.TestCase):
         self.assertEqual(cc("U8", LIB + "SI570_0", "SI570", description="I2C programmable XO"), "oscillator")
         self.assertEqual(cc("U9", LIB + "SPXO_0", "SPXO-25M", description="SPXO 25MHz"), "oscillator")
 
+    def test_a_part_in_kicads_oscillator_library_is_one_whatever_its_description(self):
+        self.assertEqual(cc("U1", "Oscillator:Foo", "Foo", description="3.3V 50MHz LVCMOS SMD"), "oscillator")
+
     def test_oscillator_library_parts_keep_their_type(self):
         for lib, value, desc in (("Oscillator:ASE-xxxMHz", "ASE-24MHz", ""),
                                  ("Oscillator:Si5351A-B-GT", "Si5351A", "I2C-programmable any-frequency CMOS clock generator"),
@@ -47,6 +50,9 @@ class SheetWordActiveOscillator(unittest.TestCase):
     def test_an_ic_named_another_part_is_not_an_active_oscillator(self):
         self.assertEqual(_active_oscillators("MCP9801", LIB + "MCP9801_0",
                                              "2-Wire High-Accuracy Temperature Sensor"), [])
+
+    def test_a_stock_library_part_with_a_bare_description_is_one(self):
+        self.assertEqual(len(_active_oscillators("Foo", "Oscillator:Foo", "3.3V 50MHz LVCMOS SMD")), 1)
 
     def test_an_ic_described_as_an_oscillator_still_is(self):
         self.assertEqual(len(_active_oscillators("DSC1001", "Oscillator:DSC1001", "MEMS oscillator")), 1)

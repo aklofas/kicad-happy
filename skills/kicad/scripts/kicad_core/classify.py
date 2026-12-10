@@ -262,6 +262,11 @@ def names_other_part(description: str) -> bool:
     return bool(text) and not _OSCILLATOR_WORDS.search(text)
 
 
+def in_stock_oscillator_library(lib_id: str) -> bool:
+    """The part is in KiCad's own Oscillator library, whatever its description says."""
+    return (lib_id or "").split(":", 1)[0] == "Oscillator"
+
+
 def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False,
                        footprint: str = "", in_bom: bool = False,
                        description: str = "", pins: list | None = None) -> str:
@@ -373,10 +378,11 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             if has_xtal:
                 return "crystal"
             # an oscillator word in a resistor, capacitor or connector's library is the sheet or
-            # block it sits in (Altium "Local Oscillator_2_RES_0"), not the part; so is one in the
-            # library of a part whose description names something else (a sensor, a flip-flop)
+            # block it sits in (Altium "Local Oscillator_2_RES_0"), not the part; so is one in a
+            # library named after an oscillator sheet when the part's description names something
+            # else (a sensor, a flip-flop). KiCad's own Oscillator library is always oscillators.
             if (has_osc and result not in ("resistor", "capacitor", "connector")
-                    and not names_other_part(description)):
+                    and (in_stock_oscillator_library(lib_id) or not names_other_part(description))):
                 return "oscillator"
         # Description-based oscillator detection for custom lib symbols
         if result not in ("crystal", "oscillator", "resistor", "capacitor", "connector"):
