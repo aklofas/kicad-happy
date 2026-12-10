@@ -7,7 +7,7 @@ import sys
 from kicad_core.diagnostics import record
 from detector_helpers import (
     can_line, can_pin_pair, is_addressable_led, is_esd_array_ic, is_fitted, is_tvs_diode, is_type_c_rd,
-    led_forward_voltage,
+    led_forward_voltage, part_label,
     type_c_cc_controller, type_c_rp,
 )
 from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, gpio_port_pins, is_active_low_enable, is_touch_pad
@@ -958,7 +958,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
             findings.append(make_finding(
                 detector="analyze_voltage_derating", rule_id="VD-001",
                 category="component_derating",
-                summary=(f"{ref} ({comp['value']}) {'exceeds' if severity == 'critical' else 'has marginal'} "
+                summary=(f"{ref} ({part_label(comp)}) {'exceeds' if severity == 'critical' else 'has marginal'} "
                          f"voltage derating {where} ({v_rail:.1f}V on {rated_v:.0f}V {dielectric} cap)"),
                 description=(f"Applied {v_rail:.1f}V {where}; {rated_v:.0f}V-rated {dielectric} capacitor. "
                              f"Derating rule: {derating_rule}. Margin {round(margin_pct, 1)}%."),
@@ -983,9 +983,9 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
             findings.append(make_finding(
                 detector="analyze_voltage_derating", rule_id="VD-004",
                 category="component_derating",
-                summary=(f"{ref} ({comp['value']}) is over-designed across {pwr_net} and {other_rail} "
+                summary=(f"{ref} ({part_label(comp)}) is over-designed across {pwr_net} and {other_rail} "
                          f"({rated_v:.0f}V on {v_rail:.1f}V)" if other_rail else
-                         f"{ref} ({comp['value']}) is over-designed for {pwr_net} ({rated_v:.0f}V on {v_rail:.1f}V rail)"),
+                         f"{ref} ({part_label(comp)}) is over-designed for {pwr_net} ({rated_v:.0f}V on {v_rail:.1f}V rail)"),
                 description=(f"{rated_v:.0f}V-rated capacitor with {v_rail:.1f}V {where} — margin {round(margin_pct, 1)}%."
                              if other_rail else
                              f"{rated_v:.0f}V-rated capacitor on a {v_rail:.1f}V rail — margin {round(margin_pct, 1)}%."),
@@ -1039,7 +1039,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
                 detector="analyze_voltage_derating", rule_id="VD-002",
                 category="component_derating",
                 summary=f"{ref} exceeds datasheet absolute-max voltage on {max_rail_name} ({max_rail_v:.1f}V > {vin_max:.1f}V)",
-                description=(f"{ref} ({comp['value']}) sees {max_rail_v:.1f}V on {max_rail_name}; datasheet "
+                description=(f"{ref} ({part_label(comp)}) sees {max_rail_v:.1f}V on {max_rail_name}; datasheet "
                              f"absolute-max input is {vin_max:.1f}V. Margin {round(margin_pct, 1)}%."),
                 severity="error", confidence="datasheet-backed", evidence_source="datasheet",
                 components=[ref], nets=[max_rail_name],
@@ -1055,7 +1055,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
                 detector="analyze_voltage_derating", rule_id="VD-002",
                 category="component_derating",
                 summary=f"{ref} operates near datasheet absolute-max voltage on {max_rail_name} ({round(margin_pct, 1)}% margin)",
-                description=(f"{ref} ({comp['value']}) sees {max_rail_v:.1f}V on {max_rail_name}; datasheet "
+                description=(f"{ref} ({part_label(comp)}) sees {max_rail_v:.1f}V on {max_rail_name}; datasheet "
                              f"absolute-max input is {vin_max:.1f}V. Only {round(margin_pct, 1)}% margin."),
                 severity="warning", confidence="datasheet-backed", evidence_source="datasheet",
                 components=[ref], nets=[max_rail_name],
@@ -1112,7 +1112,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
             findings.append(make_finding(
                 detector="analyze_voltage_derating", rule_id="VD-003",
                 category="component_derating",
-                summary=(f"{ref} ({comp['value']}) {'exceeds' if severity == 'critical' else 'has marginal'} "
+                summary=(f"{ref} ({part_label(comp)}) {'exceeds' if severity == 'critical' else 'has marginal'} "
                          f"power derating ({power_w*1000:.0f}mW on {rated_power*1000:.0f}mW {pkg})"),
                 description=(f"{ref} dissipates ~{power_w*1000:.0f}mW ({v_across:.1f}V across {pv:.0f}Ω); "
                              f"{pkg} package rated {rated_power*1000:.0f}mW. Derating rule: {derating_rule}. "
@@ -1144,7 +1144,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
             findings.append(make_finding(
                 detector="analyze_voltage_derating", rule_id="VD-004",
                 category="component_derating",
-                summary=f"{ref} ({comp['value']}) package is over-designed ({power_w*1000:.1f}mW in {pkg})",
+                summary=f"{ref} ({part_label(comp)}) package is over-designed ({power_w*1000:.1f}mW in {pkg})",
                 description=f"{ref} dissipates ~{power_w*1000:.1f}mW in a {pkg} ({rated_power*1000:.0f}mW rated) — margin {round(margin_pct, 1)}%.",
                 severity="info", confidence="heuristic", evidence_source="topology",
                 components=[ref], nets=[],

@@ -1,4 +1,5 @@
-"""A part with an empty Value is named by its symbol in power-path and pull-up findings."""
+"""A part with an empty Value is named by its symbol in finding text."""
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,8 @@ from detector_helpers import part_label  # noqa: E402
 from domain_detectors import detect_power_path  # noqa: E402
 from tools.tests.test_load_switch_not_regulator import _switch_ctx  # noqa: E402
 from tools.tests.test_validation_w4 import ctx_of, ic, rule, vd  # noqa: E402
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"
 
 
 def _power_path_summary(value, lib_id):
@@ -55,6 +58,29 @@ class EmptyValueLabels(unittest.TestCase):
     def test_pu001_keeps_a_value(self):
         got = _pu001("MCU", "MCU_Test:STM32F4")
         self.assertIn("on U2 (MCU)", got[0]["description"])
+
+
+def _lr001(value):
+    led = {"reference": "D1", "type": "led", "value": value, "lib_id": "Device:LED"}
+    ctx = ctx_of([led], {"+3V3": [("D1", "2", "A", "passive")], "GND": [("D1", "1", "K", "passive")]},
+                 {"+3V3", "GND"})
+    return rule(vd.validate_led_resistors(ctx), "LR-001")
+
+
+class EmptyValueLabelsElsewhere(unittest.TestCase):
+    def test_lr001_names_the_symbol_when_value_is_empty(self):
+        got = _lr001("")
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("LED D1 (LED) has no series", got[0]["description"])
+
+    def test_no_finding_text_prints_a_bare_value(self):
+        # every '<ref> (<value>)' in finding text goes through part_label
+        bare = re.compile(r"""\(\{\w+(?:\.get\((['"])value\1,\s*(['"])\2\)|\[(['"])value\3\])\}\)""")
+        for name in ("domain_detectors.py", "validation_detectors.py", "schematic/system_analyses.py",
+                     "cross_analysis.py"):
+            with self.subTest(name=name):
+                text = (SCRIPTS / name).read_text(encoding="utf-8")
+                self.assertEqual([m.group(0) for m in bare.finditer(text)], [])
 
 
 if __name__ == "__main__":

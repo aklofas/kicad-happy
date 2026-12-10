@@ -23,7 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from detector_helpers import is_fitted
+from detector_helpers import is_fitted, part_label
 from finding_schema import make_finding, compute_trust_summary, assign_finding_ids, show_decoded_names
 from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.fields import merge_unit_fields
@@ -422,7 +422,7 @@ def check_esd_coverage_gaps(schematic: dict, pcb: dict | None, recorder=None) ->
                 category='esd_protection',
                 summary=f'Connector {ref}: {len(unprotected_nets)} unprotected signal pin(s)',
                 description=(
-                    f'External connector {ref} ({conn.get("value", "")}) has '
+                    f'External connector {ref} ({part_label(conn)}) has '
                     f'{len(unprotected_nets)} unprotected signal net(s): '
                     f'{", ".join(unprotected_nets[:5])}{"..." if len(unprotected_nets) > 5 else ""}.'
                 ),

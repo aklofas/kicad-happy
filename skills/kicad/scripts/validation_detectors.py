@@ -1526,7 +1526,7 @@ def validate_spi_bus(ctx: AnalysisContext) -> list[dict]:
                 findings.append(make_finding(
                     detector='validate_spi_bus', rule_id='PR-002', category='protocol_integrity',
                     summary=f'SPI device {ref}: CS pin ({cs_net}) missing pull-up',
-                    description=f'SPI CS on {ref} ({ic.get("value", "")}) net {cs_net} has no pull-up. Device may be inadvertently selected during reset.',
+                    description=f'SPI CS on {ref} ({part_label(ic)}) net {cs_net} has no pull-up. Device may be inadvertently selected during reset.',
                     severity='warning', confidence='heuristic', evidence_source='topology',
                     components=[ref], nets=[cs_net],
                     recommendation=f'Add a 10k pull-up on {cs_net}.',
@@ -1551,7 +1551,7 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
             canh = get_pin_net(ctx, ref, CAN_H_PIN_NAMES)
             canl = get_pin_net(ctx, ref, CAN_L_PIN_NAMES)
             if canh or canl:
-                can_transceivers.append({'ref': ref, 'value': ic.get('value', ''), 'canh': canh, 'canl': canl})
+                can_transceivers.append({'ref': ref, 'label': part_label(ic), 'canh': canh, 'canl': canl})
 
     for xcvr in can_transceivers:
         canh, canl = xcvr['canh'], xcvr['canl']
@@ -1584,7 +1584,7 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
             findings.append(make_finding(
                 detector='validate_can_bus', rule_id='PR-003', category='protocol_integrity',
                 summary=f'CAN transceiver {xcvr["ref"]}: no termination found on this board',
-                description=(f'CAN transceiver {xcvr["ref"]} ({xcvr["value"]}) has no fitted 120R resistor between '
+                description=(f'CAN transceiver {xcvr["ref"]} ({xcvr["label"]}) has no fitted 120R resistor between '
                              f'CANH ({canh}) and CANL ({canl}) and no split termination (two 60R resistors to a '
                              f'shared midpoint). A bus needs 120R at each end; a node in the middle of the bus, '
                              f'or one terminated in the cable, has none on the board.{option}'),
@@ -1945,7 +1945,7 @@ def validate_led_resistors(ctx: AnalysisContext) -> list[dict]:
                 findings.append(make_finding(
                     detector='validate_led_resistors', rule_id='LR-001', category='component_integrity',
                     summary=f'LED {ref}: no current-limiting resistor found',
-                    description=f'LED {ref} ({led.get("value", "")}) has no series current-limiting resistor.',
+                    description=f'LED {ref} ({part_label(led)}) has no series current-limiting resistor.',
                     severity='error', confidence=lr_confidence, evidence_source=lr_evidence,
                     components=[ref], nets=[n for n in (n1, n2) if n],
                     recommendation='Add a current-limiting resistor (typically 330R-1k for 3.3V).',
@@ -2252,7 +2252,7 @@ def validate_feedback_stability(
                     findings.append(make_finding(
                         detector='validate_feedback_stability', rule_id='FS-001', category='power_integrity',
                         summary=f'Regulator {ref}: missing compensation capacitor',
-                        description=f'Regulator {ref} ({comp.get("value", "")}) typically requires external compensation on {check_net}.',
+                        description=f'Regulator {ref} ({part_label(comp)}) typically requires external compensation on {check_net}.',
                         severity='warning', confidence='heuristic', evidence_source='heuristic_rule',
                         components=[ref], nets=[check_net],
                         recommendation=f'Add a compensation network per {comp.get("value", "")} datasheet.',
