@@ -29,12 +29,19 @@ class _Nq:
 class _Ctx:
     """The slice of AnalysisContext the detector reads."""
 
-    def __init__(self, parts):
-        # parts: ref -> (type, {pin: net})
+    def __init__(self, parts, pin_types=None):
+        # parts: ref -> (type, {pin: net}); pin_types: (ref, pin) -> electrical type
         self.types = {r: t for r, (t, _) in parts.items()}
         self.pins = {r: p for r, (_, p) in parts.items()}
         self.components = [{"reference": r, "type": t, "value": ""} for r, t in self.types.items()]
         self.nq = _Nq(self)
+        self.comp_lookup = {c["reference"]: c for c in self.components}
+        self.nets = {}
+        for ref, pins in self.pins.items():
+            for pin, net in pins.items():
+                self.nets.setdefault(net, {"pins": []})["pins"].append(
+                    {"component": ref, "pin_number": pin,
+                     "pin_type": (pin_types or {}).get((ref, pin), "passive")})
 
     def is_ground(self, net):
         return net in GROUNDS
@@ -51,8 +58,8 @@ def _npn(collector, emitter):
     return {"collector_net": collector, "emitter_net": emitter}
 
 
-def _run(parts, circuits):
-    return detect_buzzer_speakers(_Ctx(parts), circuits)
+def _run(parts, circuits, pin_types=None):
+    return detect_buzzer_speakers(_Ctx(parts, pin_types), circuits)
 
 
 class BuzzerDrivenSideTest(unittest.TestCase):
@@ -96,6 +103,56 @@ class BuzzerDrivenSideTest(unittest.TestCase):
         (b,) = _run(parts, [_npn("COL", "GND")])
         self.assertEqual(b["signal_net"], "COL")
         self.assertTrue(b["has_transistor_driver"])
+
+
+class BuzzerIcDrivenSideTest(unittest.TestCase):
+    def test_gpio_output_on_the_second_pin_is_the_driver(self):
+        parts = {
+            "BZ1": ("buzzer", {"1": "SIG1", "2": "BUZ"}),
+            "R6": ("resistor", {"1": "SIG1", "2": "GND"}),
+            "U1": ("ic", {"PA1": "BUZ"}),
+        }
+        (b,) = _run(parts, [], {("U1", "PA1"): "bidirectional"})
+        self.assertEqual(b["signal_net"], "BUZ")
+        self.assertEqual(b["driver_ic"], "U1")
+        self.assertTrue(b["direct_gpio_drive"])
+        self.assertEqual(b["series_resistor"]["reference"], "R6")
+
+    def test_gpio_on_the_first_pin_is_unchanged(self):
+        parts = {
+            "BZ1": ("buzzer", {"1": "BUZ", "2": "OTHER"}),
+            "U1": ("ic", {"PA1": "BUZ"}),
+        }
+        (b,) = _run(parts, [], {("U1", "PA1"): "output"})
+        self.assertEqual(b["signal_net"], "BUZ")
+        self.assertEqual(b["driver_ic"], "U1")
+
+    def test_transistor_switched_side_wins_over_an_ic_net(self):
+        parts = {
+            "BZ1": ("buzzer", {"1": "IC_SIDE", "2": "SW"}),
+            "U1": ("ic", {"PA1": "IC_SIDE"}),
+            "Q1": ("transistor", {"B": "D", "C": "SW", "E": "GND"}),
+        }
+        (b,) = _run(parts, [_npn("SW", "GND")], {("U1", "PA1"): "output"})
+        self.assertEqual(b["signal_net"], "SW")
+
+    def test_amplifier_output_on_the_first_pin_takes_no_far_pin_resistor(self):
+        parts = {
+            "BZ1": ("buzzer", {"1": "OUT", "2": "FB"}),
+            "R1": ("resistor", {"1": "FB", "2": "IN"}),
+            "U1": ("ic", {"OUT": "OUT"}),
+        }
+        (b,) = _run(parts, [], {("U1", "OUT"): "output"})
+        self.assertEqual(b["signal_net"], "OUT")
+        self.assertNotIn("series_resistor", b)
+
+    def test_bridge_tied_speaker_keeps_the_first_driven_pin(self):
+        parts = {
+            "LS1": ("speaker", {"1": "OUTP", "2": "OUTN"}),
+            "U1": ("ic", {"OUTP": "OUTP", "OUTN": "OUTN"}),
+        }
+        (b,) = _run(parts, [], {("U1", "OUTP"): "output", ("U1", "OUTN"): "output"})
+        self.assertEqual(b["signal_net"], "OUTP")
 
 
 class BuzzerDriverTest(unittest.TestCase):

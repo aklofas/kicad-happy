@@ -56,9 +56,17 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
         # With neither pin on a rail (the supply side sits behind a jumper, a resistor or a
         # diode), the driven side is the one a transistor switches: the collector or drain
         # net of a transistor whose emitter or source is on ground or a rail.
-        signal_net = next((net for net in candidates
-                           if any(_is_rail_switch(ctx, tc) for tc in tc_by_output_net.get(net, []))),
-                          candidates[0])
+        switched = next((net for net in candidates
+                         if any(_is_rail_switch(ctx, tc) for tc in tc_by_output_net.get(net, []))),
+                        None)
+        # Without a switch, the side an IC output or I/O pin drives directly.
+        ic_driven = None if switched else next(
+            (net for net in candidates
+             if any(ctx.comp_lookup.get(p["component"], {}).get("type") == "ic"
+                    and str(p.get("pin_type") or "").split("+")[0] in ("output", "bidirectional", "tri_state")
+                    for p in ctx.nets.get(net, {}).get("pins", []))),
+            None)
+        signal_net = switched or ic_driven or candidates[0]
         net_comps = ctx.nq.components_on_net(signal_net, exclude_refs={ref})
         driver_ic_ref = None
         series_resistor = None
@@ -78,6 +86,11 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
                             driver_ic_ref = rc["reference"]
             elif nc["type"] == "transistor":
                 has_transistor_driver = True
+        # Moved off the first pin, the series resistor read there stays.
+        if ic_driven and ic_driven != candidates[0] and not series_resistor:
+            series_resistor = next((nc for net in candidates if net != signal_net
+                                    for nc in ctx.nq.components_on_net(net, exclude_refs={ref})
+                                    if nc["type"] == "resistor"), None)
         # Check indexed transistor circuits for this net
         for tc in tc_by_output_net.get(signal_net, []):
             has_transistor_driver = True

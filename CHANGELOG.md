@@ -52,6 +52,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - LR-001 reports a missing LED resistor only where the sheet shows the whole path: a string straight from a power rail to ground, with the rail above the string's forward voltage. An LED on an IC or module pin, a connector, another LED string or a dangling pin is not judged (an unconnected pin is still reported as a single-pin net), nor is a string of three or more fed only through a connector from a rail of unknown voltage.
 - The LED audit reads a 1-10 ohm series resistor (an IR LED's 3 ohm), except one on the node of an IC, which is that IC's current-sense resistor.
 - An LED on the drain rail of a P-channel FET is credited to the FET only when the FET switches that rail; a reverse-polarity, ideal-diode or power-path FET drives no LED.
+- A buzzer or speaker an IC output drives on its second pin reports that IC as its driver.
 - Decoupling capacitors on a rail no regulator drives are derated at the voltage the rail's name (or a configured override) gives, so they get an applied voltage, derating factor and effective capacitance like the ones on a regulator output.
 - Net names such as `USB_2P0` or `PCIE_3P0` (a version) are no longer read as 2.0 V or 3.0 V, and a channel name such as `V-1` no longer marks a regulator output as negative.
 - Connectors whose symbol name counts N x 1 pins (CONN_3x1, JUMP_2x1, HEADER_2x01, Conn_02x01) are reported as single-row, not dual-row.
