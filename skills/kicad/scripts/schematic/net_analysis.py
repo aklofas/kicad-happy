@@ -1303,6 +1303,8 @@ def _detect_can_buses(ctx: AnalysisContext) -> list[dict]:
                 termination = f"{int(split[0])}\u03A9 split ({split[1]}+{split[2]})"
             elif split:
                 dnp_ref = dnp_ref or split[1]
+        if termination is None and term_by_net.get(canh_net) is not None:
+            continue  # another pairing of this CANH already found its terminator
         term_by_net[canh_net] = termination
         dnp_by_net[canh_net] = dnp_ref
         if term_by_net.get(canl_net) is None:
@@ -1357,8 +1359,23 @@ def can_bus_pairs(canh_nets: list, canl_nets: list) -> list[tuple[str, str]]:
         cands = [lo for lo in canl_nets if can_pair_key(lo) == can_pair_key(h)]
         if not cands and len(canl_nets) == 1:
             cands = list(canl_nets)
-        pairs += [(h, lo) for lo in cands]
+        # CAN_H and CAN_HIGH (or CAN_H+) share a key: each pairs with its own spelling
+        own = [lo for lo in cands if lo.upper() == _can_mirror(h)]
+        pairs += [(h, lo) for lo in (own or cands)]
     return pairs
+
+
+def _can_mirror(net_name: str) -> str:
+    """The CANL spelling of a CANH net name: its last H marker as L (HIGH as LOW), a trailing
+    + as -."""
+    u = net_name.upper()
+    if u.endswith("+"):
+        u = u[:-1] + "-"
+    i = max(u.rfind("CANH"), u.rfind("CAN_H"))
+    if i < 0:
+        return u
+    j = u.index("H", i)
+    return u[:j] + ("LOW" + u[j + 4:] if u.startswith("HIGH", j) else "L" + u[j + 1:])
 
 
 def _detect_rs485_buses(ctx: AnalysisContext) -> list[dict]:

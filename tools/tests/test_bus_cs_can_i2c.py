@@ -823,6 +823,37 @@ class CanTransceiverFamilies(unittest.TestCase):
         self.assertEqual([f["nets"] for f in findings], [[]])
 
 
+class CanSpellingPairs(unittest.TestCase):
+    def test_h_and_high_spellings_pair_with_their_own_low_spelling(self):
+        self.assertEqual(can_bus_pairs(["CAN_H", "CAN_HIGH"], ["CAN_L", "CAN_LOW"]),
+                         [("CAN_H", "CAN_L"), ("CAN_HIGH", "CAN_LOW")])
+
+    def test_polarity_suffixed_spelling_pairs_with_its_own_partner(self):
+        self.assertEqual(can_bus_pairs(["CAN_H", "CAN_H+"], ["CAN_L", "CAN_L-"]),
+                         [("CAN_H", "CAN_L"), ("CAN_H+", "CAN_L-")])
+
+    def test_buses_without_two_spellings_pair_as_before(self):
+        self.assertEqual(can_bus_pairs(["CAN1_H", "CAN2_H"], ["CAN1_L", "CAN2_L"]),
+                         [("CAN1_H", "CAN1_L"), ("CAN2_H", "CAN2_L")])
+        self.assertEqual(can_bus_pairs(["/a/CAN_H", "/b/CAN_H"], ["/a/CAN_L", "/b/CAN_L"]),
+                         [("/a/CAN_H", "/a/CAN_L"), ("/b/CAN_H", "/b/CAN_L")])
+        self.assertEqual(can_bus_pairs(["CAN_H"], ["CAN_LOW"]), [("CAN_H", "CAN_LOW")])
+
+    def test_found_terminator_is_kept(self):
+        # CAN_H pairs with CAN_LOW and with CAN_L- (neither is its own spelling); the 120 ohm sits
+        # across CAN_H and CAN_LOW only
+        lines = {"CAN_LOW": [("U7", "6", "CANL", "bidirectional"), ("R1", "2", "~", "passive")],
+                 "CAN_L-": [("J1", "2", "2", "passive")]}
+        for order in (["CAN_LOW", "CAN_L-"], ["CAN_L-", "CAN_LOW"]):
+            with self.subTest(order):
+                nets = {"CAN_H": [("U7", "7", "CANH", "bidirectional"), ("R1", "1", "~", "passive"),
+                                  ("J1", "1", "1", "passive")]}
+                nets.update((n, lines[n]) for n in order)
+                term, _ = _can_findings([_x(), _res("R1", "120"), _conn()], nets)
+                self.assertEqual(term["CAN_H"], "120Ω (R1)")
+                self.assertEqual(term["CAN_LOW"], "120Ω (R1)")
+
+
 class I2cRiseTime(unittest.TestCase):
     def test_rise_past_standard_mode_has_no_mode_and_warns(self):
         # UM10204: tr = 0.8473 * Rp * Cb = 0.8473 * 10k * 150p = 1271 ns > 1000 ns (Standard-mode limit)
