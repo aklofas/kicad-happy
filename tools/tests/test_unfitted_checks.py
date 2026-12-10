@@ -338,13 +338,13 @@ class PowerPinFeeds(unittest.TestCase):
                      _part("C26", "capacitor", "10uF"),
                      _part("5.0V/3.3V1", "other", "Closed(1-2)/Opened(2-3)"),
                      _part("R48", "resistor", r48_value, fit), _part("R49", "resistor", "10k")]
-            wiring = {"VDD_CAN": [("U6", "3", "VDD", "power_in"), ("C25", "2", "~", P), ("C26", "2", "~", P),
-                                  ("5.0V/3.3V1", "2", "2", P), ("R48", "2", "~", P)],
+            wiring = {"__unnamed_54": [("U6", "3", "VDD", "power_in"), ("C25", "2", "~", P),
+                                       ("C26", "2", "~", P), ("5.0V/3.3V1", "2", "2", P), ("R48", "2", "~", P)],
                       "STBY": [("U6", "8", "STBY", "input"), ("R48", "1", "~", P), ("R49", "1", "~", P)],
                       "+5V": [("5.0V/3.3V1", "1", "1", P)], "+3V3": [("5.0V/3.3V1", "3", "3", P)],
                       "GND": [("U6", "2", "GND", "power_in"), ("C25", "1", "~", P), ("C26", "1", "~", P),
                               ("R49", "2", "~", P)]}
-            ctx = _ctx(comps, wiring, flagged=("VDD_CAN",))
+            ctx = _ctx(comps, wiring, flagged=("__unnamed_54",))
             return [f for f in sd.audit_power_pin_dc_paths(ctx) if f["rule_id"] == "PP-001"]
 
         for value, fit in (("NA/R0603", None), ("10k", {"dnp": True}), ("10k", {"on_board": False}),
