@@ -19,7 +19,8 @@ import re
 
 import _core_path  # noqa: F401
 from kicad_core.diagnostics import record
-from kicad_core.netnames import is_ground_name, negative_split_rails, parse_voltage_from_net_name
+from kicad_core.netnames import (_clean_hierarchical_name, is_ground_name, negative_split_rails,
+                                 parse_voltage_from_net_name)
 from spice_results import crystal_load_legs
 from spice_models import (
     get_generic_models,
@@ -1047,6 +1048,17 @@ def generate_transistor_circuit(det, output_file, context=None, parasitics=None)
     return None
 
 
+def _ground_rail(net, context):
+    """Whether *net* is a ground rail. A net only named like ground (GND_OUT1 on a fan's low
+    side) is not, unless the analysis lists it among its power rails."""
+    if not is_ground_name(net):
+        return False
+    if context is None:
+        return True
+    rails = {r.get("name") for r in (context.get("statistics") or {}).get("power_rails", [])}
+    return _clean_hierarchical_name(net) in rails
+
+
 def _generate_mosfet_testbench(det, output_file, context=None, parasitics=None):
     """Generate MOSFET switching testbench."""
     ref = det["reference"]
@@ -1063,7 +1075,7 @@ def _generate_mosfet_testbench(det, output_file, context=None, parasitics=None):
     # Skip complex topologies we can't reconstruct reliably
     if load_type in ("level_shifter",):
         return None  # Level shifters need both FETs modeled together
-    if source_is_pwr and (drain_is_pwr or is_ground_name(det.get("drain_net"))):
+    if source_is_pwr and (drain_is_pwr or _ground_rail(det.get("drain_net"), context)):
         return None  # Switch between two rails, or a rail and ground — need full circuit context
     if load_type == "high_side_switch":
         return None  # High-side switches need load context to simulate

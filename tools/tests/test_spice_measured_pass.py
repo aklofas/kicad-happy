@@ -410,6 +410,20 @@ class GroundReturnSwitchTest(unittest.TestCase):
                            source_is_power=True, drain_is_power=False)
                 self.assertIsNone(T.generate_transistor_circuit(det, "b.out"))
 
+    def test_a_drain_only_named_like_ground_keeps_its_bench(self):
+        # GND_OUT1 (a fan's switched low side) is no rail of the schematic; GND_BAT is one, and a
+        # sheet's ground spelled with its sheet path is the rail GND
+        ctx = {"statistics": {"power_rails": [{"name": "GND", "voltage": None},
+                                              {"name": "GND_BAT", "voltage": None}]}}
+
+        def bench(drain):
+            det = dict(_NMOS, drain_net=drain, source_net="GND", source_is_power=True, drain_is_power=False)
+            return T.generate_transistor_circuit(det, "b.out", context=ctx)
+        self.assertIsNotNone(bench("GND_OUT1"))
+        for drain in ("GND_BAT", "/00000000-0000-0000-0000-00005f7c3a84/GND"):
+            with self.subTest(drain=drain):
+                self.assertIsNone(bench(drain))
+
 
 class TransistorSweepWithoutCurrentTest(unittest.TestCase):
     # with no current vector the sweep never ran, so a printed threshold is not one
