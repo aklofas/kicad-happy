@@ -93,5 +93,40 @@ class InputSideFetsSourceNothing(unittest.TestCase):
                          [("RS-001", "5V_SW")])
 
 
+def _backup_fet_rails(gate_pins):
+    """Rails with RS-001 when U1 (LM66100, VIN on unsourced VBUS, VOUT on VSYS) shares VSYS with
+    the source of Q2 (AO3401A, drain on VBAT, which TP4057 U4 sources). gate_pins: [(ref, pin,
+    pin_name)] on Q2's gate."""
+    nets = {"VBUS": [("U1", "1", "VIN", "power_in")],
+            "VSYS": [("U1", "2", "VOUT", "power_out"), ("Q2", "2", "S", "passive"),
+                     ("U3", "1", "VDD", "power_in")],
+            "VBAT": [("Q2", "3", "D", "passive"), ("U4", "1", "BAT", "power_out")],
+            "QG": [("Q2", "1", "G", "input")] + [(r, p, n, "output") for r, p, n in gate_pins],
+            "GND": [("U1", "3", "GND", "power_in"), ("U3", "2", "GND", "power_in")]}
+    refs = sorted({r for pins in nets.values() for r, _, _, _ in pins})
+    values = {"U1": "LM66100", "U3": "U3", "U4": "TP4057", "Q2": "AO3401A", "U5": "ESP32"}
+    comps = [{"reference": r, "type": TYPES[r[0]], "value": values.get(r, r),
+              "lib_id": ("Transistor_FET:AO3401A") if r == "Q2" else "", "pins": [],
+              "footprint": ""} for r in refs]
+    full = {n: {"name": n, "point_count": 0, "no_connect": False, "labels": [],
+                "has_pwr_flag": False,
+                "pins": [dict(component=r, pin_number=p, pin_name=pn, pin_type=t)
+                         for r, p, pn, t in pins]}
+            for n, pins in nets.items()}
+    ctx = build_analysis_context(comps, full, {})
+    _, matched, fet_pins = sd.detect_bridge_circuits(ctx)
+    tcs = sd.detect_transistor_circuits(ctx, matched, fet_pins)
+    found = sd.audit_rail_sources(ctx, transistor_circuits=tcs)
+    return sorted(f["summary"].split()[0] for f in found if f["rule_id"] == "RS-001")
+
+
+class PowerMuxBackupFet(unittest.TestCase):
+    def test_mux_gated_backup_pfet_feeds_the_mux_output(self):
+        self.assertEqual(_backup_fet_rails([("U1", "4", "ST")]), ["VBUS"])
+
+    def test_gpio_gated_pfet_does_not_feed_its_source_rail(self):
+        self.assertEqual(_backup_fet_rails([("U5", "9", "IO9")]), ["VBUS", "VSYS"])
+
+
 if __name__ == "__main__":
     unittest.main()

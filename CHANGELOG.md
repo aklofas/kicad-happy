@@ -40,6 +40,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A fitted crystal whose drawn load capacitors are all unfitted gets an XT-001 info note naming them.
 - The sleep-current audit leaves out unfitted resistors and regulators, and the power budget names a rail's fitted regulator when an unfitted one shares its output net; the unfitted regulator's net keeps its loads.
 - Power sequencing and the power tree read `CE#`, `CE_N`, `/CE`, `nCE`, `EN#`, `EN_N`, `/EN` and `nEN` as active-low enables (a charger's CE before its EN1 / EN2 current-limit pins), and the power tree leaves out unfitted regulators, load switches and enable drivers.
+- A P-channel FET gated by a power mux's status pin (the LM66100 backup path) feeds the mux output from its drain rail, so that rail no longer gets RS-001.
 - A net named with angle brackets (`<GND>`, `<+3V3>`), as KiCad names a net from a label written that way, is read as that ground or rail by the schematic, PCB, EMC and cross-analysis checks.
 - Every script, `analyze_thermal.py` included, runs under `python3 -I` (isolated mode).
 - LTspice installed for all users on Windows (`Program Files\ADI\LTspice`) is found.

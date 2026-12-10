@@ -5292,7 +5292,8 @@ def _pchannel_switch_pins(ctx: AnalysisContext, transistor_circuits: list[dict])
     ground or a rail, pulled toward ground by a resistor, or driven by a controller's GATE
     pin belongs to a reverse-polarity, ideal-diode or power-path FET, whose drain is
     usually the input; so is a drain that is USB bus power (named VBUS, or on an IC's VBUS
-    pin), as in the Arduino USB / VIN selector.
+    pin), as in the Arduino USB / VIN selector. A gate driven by a power mux is the mux's
+    backup path, which also feeds the source rail from the drain.
     """
     def letters(pin: dict) -> str:
         return re.sub(r"[^A-Z]", "", (pin.get("pin_name") or "").upper())
@@ -5324,6 +5325,15 @@ def _pchannel_switch_pins(ctx: AnalysisContext, transistor_circuits: list[dict])
                for p in gate_pins):
             continue
         pairs.append((src, drn))
+        # A power mux's status pin on the gate makes this the backup path of an ORing circuit
+        # (LM66100 SLVSEZ8A, 9.2.3 "ORing with Discrete MOSFET"): the FET conducts from its
+        # drain supply to the source, the mux output.
+        if any(part_type(p) == "ic" and is_power_mux_part(
+                   ctx.comp_lookup[p["component"]].get("value", ""),
+                   symbol_name(ctx.comp_lookup[p["component"]].get("lib_id", "")),
+                   ctx.comp_lookup[p["component"]].get("mpn") or "")
+               for p in gate_pins):
+            pairs.append((drn, src))
     return pairs
 
 
