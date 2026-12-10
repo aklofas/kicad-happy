@@ -1286,8 +1286,10 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
                 continue
             # an oscillator word in a library named after an oscillator sheet (Altium "Local
             # Oscillator_0_MCP9801_0") is not the part when its description names another part
+            # and its own Value names no oscillator
             if (comp["type"] == "ic" and not in_stock_oscillator_library(comp.get("lib_id", ""))
-                    and names_other_part(comp.get("description"))):
+                    and names_other_part(comp.get("description"))
+                    and not (any(kw in val_lower for kw in _OSC_WORDS) or _OSC_PART.search(val_lower))):
                 continue
             # Exclude RF/analog ICs that happen to match oscillator keywords
             _osc_exclude = ("switch", "mux", "balun", "filter", "amplifier", "lna",

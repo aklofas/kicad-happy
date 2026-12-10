@@ -1,5 +1,6 @@
 """An oscillator word in an IC's library names the sheet when the part's description names
-another part (Altium import libraries carry the sheet name in every symbol name)."""
+another part (Altium import libraries carry the sheet name in every symbol name). A part whose own
+Value names an oscillator is detected as one whatever its library and description."""
 import sys
 import unittest
 from pathlib import Path
@@ -56,6 +57,17 @@ class SheetWordActiveOscillator(unittest.TestCase):
 
     def test_an_ic_described_as_an_oscillator_still_is(self):
         self.assertEqual(len(_active_oscillators("DSC1001", "Oscillator:DSC1001", "MEMS oscillator")), 1)
+
+    def test_an_ic_whose_value_names_an_oscillator_is_one_whatever_its_description(self):
+        for lib_id in ("Custom:SiT8008", LIB + "SiT8008_0"):
+            with self.subTest(lib_id=lib_id):
+                (osc,) = _active_oscillators("SiT8008BI-12-33E-25.000000", lib_id,
+                                             "1-110 MHz LVCMOS output, 2.5 x 2.0 mm")
+                self.assertEqual((osc["rule_id"], osc["reference"]), ("XL-DET", "U10"))
+
+    def test_a_flip_flop_on_the_sheet_is_not_an_active_oscillator(self):
+        self.assertEqual(_active_oscillators("PO74G74A", LIB + "74LCX74M_0",
+                                             "Low Voltage Dual D-Type Positive Edge-Triggered Flip-Flop"), [])
 
 
 if __name__ == "__main__":
