@@ -5,7 +5,7 @@ import math
 import re
 
 from kicad_core.classify import is_touch_pad
-from kicad_core.netnames import is_ground_name
+from kicad_core.netnames import is_ground_name, unbracket
 from pcb.dfm import _degenerate_drills, _is_real_drill, _pad_drills
 from pcb.geometry import (ZoneFills, _pad_on_layer, _pad_sample_points, _point_in_pad,
                           copper_connected, outline_edge_distance)
@@ -156,7 +156,7 @@ def _find_thermal_pads(fp: dict) -> list[dict]:
             continue
 
         # Must be on a ground or power net (thermal pads dissipate heat)
-        net_upper = net_name.upper()
+        net_upper = unbracket(net_name).upper()
         is_power_or_gnd = (
             net_upper in ("GND", "VSS", "AGND", "DGND", "PGND", "VCC", "VDD",
                           "AVCC", "AVDD", "DVCC", "DVDD", "VBUS")

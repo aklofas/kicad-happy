@@ -6,7 +6,7 @@ import re
 
 from kicad_core.classify import is_touch_pad
 from kicad_core.hotloop import polygon_loop_area
-from kicad_core.netnames import IC_SIGNAL_PIN_TYPES, is_ground_name, is_power_net_name
+from kicad_core.netnames import IC_SIGNAL_PIN_TYPES, is_ground_name, is_power_net_name, unbracket
 from pcb.geometry import (_outline_shape_points, _refined_overlap_mm2, _signed_depth,
                           courtyards_collide, outline_edge_distance, outline_loops,
                           overlap_area_mm2, point_in_outline)
@@ -38,7 +38,7 @@ def _min_power_pad_distance(ic_fp: dict, cap_fp: dict) -> float:
         net = pad.get("net_name", "")
         if not net:
             continue
-        nu = net.upper()
+        nu = unbracket(net).upper()
         is_pwr_gnd = (
             nu in ("GND", "VSS", "AGND", "DGND", "PGND", "VCC", "VDD",
                    "AVCC", "AVDD", "DVCC", "DVDD") or
@@ -1042,7 +1042,7 @@ def analyze_test_point_coverage(footprints: list[dict], net_names: dict) -> dict
     for net_id, name in net_names.items():
         if not name:
             continue
-        n = name.upper()
+        n = unbracket(name).upper()
         is_pg = n in ("GND", "VSS", "VDD", "VCC") or n.startswith(("+", "GND"))
         if not is_pg:
             all_signal_nets.add(name)

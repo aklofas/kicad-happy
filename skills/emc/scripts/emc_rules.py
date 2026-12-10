@@ -40,7 +40,7 @@ from kicad_core.parts import (
 )
 from kicad_core.classify import classify_component
 from kicad_core.netnames import (is_ground_name, is_power_net_name, is_rail_signal_name,
-                                 net_leaf)
+                                 net_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map
 from kicad_core.diagnostics import record
 from kicad_core.hotloop import triangle_loop_area
@@ -124,7 +124,7 @@ def is_emc_ground_name(name: str) -> bool:
     # Strip hierarchical sheet path prefix (e.g., "/Power Supply/GND" → "GND")
     if "/" in name:
         name = name.rsplit("/", 1)[-1]
-    low = name.lower()
+    low = unbracket(name).lower()
     if low in ('gnd', 'vss', 'agnd', 'dgnd', 'pgnd', 'gnda', 'gndd',
                'earth', 'vee', 'gndpwr', '0v'):
         return True

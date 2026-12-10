@@ -28,7 +28,7 @@ from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.fields import merge_unit_fields
 from kicad_core.netnames import (RAIL_SIGNAL_SUFFIXES, _VOLTAGE_SIGNAL_SUFFIXES,
                                  _clean_hierarchical_name, is_ground_name,
-                                 is_pin_guarded_signal, is_power_net_name, net_leaf)
+                                 is_pin_guarded_signal, is_power_net_name, net_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map as _build_net_id_map
 from kicad_core.pairing import pair_by_path
 from schematic.erc_pins import pin_kind
@@ -50,13 +50,13 @@ def is_cross_analysis_ground_name(name: str) -> bool:
     """Ground net: the shared schematic rule (kicad_core.netnames.is_ground_name) plus EARTH and CHASSIS."""
     if not name:
         return False
-    return is_ground_name(name) or net_leaf(name).upper() in ('EARTH', 'CHASSIS')
+    return is_ground_name(name) or unbracket(net_leaf(name)).upper() in ('EARTH', 'CHASSIS')
 
 
 def _is_power_net(name: str) -> bool:
     if not name:
         return False
-    n = name.upper()
+    n = unbracket(name).upper()
     if is_cross_analysis_ground_name(name):
         return True
     # A signal about a rail (VBUS_DET, VIN_EN, +5V_SENSE, 5VEN) is not the rail.

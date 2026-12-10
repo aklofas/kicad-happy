@@ -6,6 +6,7 @@ from kicad_types import (
 )
 from detector_helpers import is_fitted
 from kicad_core.coords import to_iu
+from kicad_core.netnames import unbracket
 from schematic.connectivity import (
     get_net_neighbors,
 )
@@ -351,7 +352,7 @@ def analyze_ic_pinouts(ctx: AnalysisContext,
             is_power_pin = pin["type"] in ("power_in", "power_out")
             if not is_power_pin and net_name:
                 # Check net name against common power rail patterns
-                net_upper = net_name.upper()
+                net_upper = unbracket(net_name).upper()
                 is_power_pin = (
                     net_upper in ("GND", "VSS", "AGND", "DGND", "PGND",
                                   "VCC", "VDD", "AVCC", "AVDD", "DVCC", "DVDD",
@@ -370,7 +371,7 @@ def analyze_ic_pinouts(ctx: AnalysisContext,
             if is_power_pin:
                 # For decoupling cap detection, only list caps directly on THIS net
                 # (not the entire GND net which connects everything)
-                net_is_ground = net_name and net_name.upper() in (
+                net_is_ground = net_name and unbracket(net_name).upper() in (
                     "GND", "VSS", "AGND", "DGND", "PGND")
                 if net_is_ground:
                     # Don't list decoupling caps for ground pins — they're shared globally
