@@ -90,13 +90,14 @@ class LR001(unittest.TestCase):
         self.assertEqual([f["summary"] for f in _lr(ctx) if f["severity"] == "warning"],
                          ["LED D1: current too high (64mA via R1)"])
 
-    def test_dangling_led_keeps_its_missing_resistor_error(self):
-        # Anode net holds nothing but D1; a 10k from GND to a rail is not its resistor.
-        # No IC or transistor sits on GND here: one there still silences the error.
+    def test_dangling_led_is_not_judged(self):
+        # Anode net holds nothing but D1; a 10k from GND to a rail is not its resistor. The
+        # sheet shows no current path, so LR-001 has nothing to judge (the open pin is a
+        # single-pin net, reported elsewhere).
         ctx = _ctx([_led("D1"), _r("R5", "10k")],
                    {"LED_A": [_p("D1", "2")], "GND": [_p("D1", "1"), _p("R5", "1")],
                     "+5V": [_p("R5", "2")]}, {"+5V", "GND"})
-        self.assertEqual([f["summary"] for f in _lr(ctx)], ["LED D1: no current-limiting resistor found"])
+        self.assertEqual(_lr(ctx), [])
 
     def test_resistor_network_on_the_led_node(self):
         ctx = _ctx([_led("D1"), {"reference": "RN1", "type": "resistor_network", "value": "1k"}],
@@ -274,6 +275,142 @@ class LedAcrossSupply(unittest.TestCase):
         ctx = _named_ctx([_led("D1"), _IC],
                          {"+5V": [("D1", "2", "A")], "GND": [("U1", "2", "VSS")]}, {"+5V", "GND"})
         self.assertEqual(_lr(ctx), [])
+
+
+_NO_R = "no current-limiting resistor found"
+
+
+def _rail_ctx(components, nets, rails, volts=None):
+    """_named_ctx with the rail voltages the schematic pipeline would map."""
+    ctx = _named_ctx(components, nets, rails)
+    ctx.rail_by_net = dict(volts or {})
+    return ctx
+
+
+def _across(rail, leds, volts, extra=(), extra_rail_pins=()):
+    """rail -> leds[0] -> ... -> leds[-1] -> GND, anode towards the rail, no resistor."""
+    refs = [led["reference"] for led in leds]
+    nets = {rail: [(refs[0], "2", "A")] + list(extra_rail_pins), "GND": [(refs[-1], "1", "K")]}
+    for i, (a, b) in enumerate(zip(refs, refs[1:])):
+        nets[f"N{i}"] = [(a, "1", "K"), (b, "2", "A")]
+    return _rail_ctx(list(leds) + list(extra), nets, {rail, "GND"}, volts)
+
+
+def _no_r_refs(ctx):
+    return sorted(f["components"][0] for f in _lr(ctx) if _NO_R in f["summary"])
+
+
+class OnlyAShownPathIsJudged(unittest.TestCase):
+    """LR-001's missing-resistor error: an LED string straight from a power-symbol rail to
+    ground with no resistor keeps its error; an LED on an IC or module pin is not judged
+    (there is no drive model, and silence does not mean the current is safe); a series
+    resistor anywhere on the shown path gives no error."""
+
+    def test_led_across_a_power_symbol_rail_keeps_its_error(self):
+        one = _across("+5V", [_led("D1")], {"+5V": 5.0, "GND": 0})
+        self.assertEqual([(f["severity"], f["components"]) for f in _lr(one)], [("error", ["D1"])])
+        two = _across("+5V", [_led("D1"), _led("D2")], {"+5V": 5.0, "GND": 0})
+        self.assertEqual(_no_r_refs(two), ["D1", "D2"])
+
+    def test_reversed_led_across_a_rail_is_not_judged(self):
+        ctx = _rail_ctx([_led("D1")], {"+5V": [("D1", "1", "K")], "GND": [("D1", "2", "A")]},
+                        {"+5V", "GND"}, {"+5V": 5.0, "GND": 0})
+        self.assertEqual(_lr(ctx), [])
+
+    def test_led_on_an_ic_pin_is_not_judged(self):
+        """An IC output pin limits the current only through its output resistance, often past
+        its absolute maximum: there is no drive model to judge it by, so no error either way."""
+        ctx = _rail_ctx([_led("D1"), _IC],
+                        {"GPIO": [("U1", "3", "PA0"), ("D1", "2", "A")], "GND": [("D1", "1", "K"),
+                                                                             ("U1", "2", "VSS")],
+                         "+3V3": [("U1", "1", "VDD")]},
+                        {"+3V3", "GND"}, {"+3V3": 3.3, "GND": 0})
+        self.assertEqual(_lr(ctx), [])
+        # the same pin feeding a string: the LED away from the pin is not judged either
+        ctx = _rail_ctx([_led("D1"), _led("D2"), _IC],
+                        {"GPIO": [("U1", "3", "PA0"), ("D1", "2", "A")],
+                         "NB": [("D1", "1", "K"), ("D2", "2", "A")],
+                         "GND": [("D2", "1", "K")], "+3V3": [("U1", "1", "VDD")]},
+                        {"+3V3", "GND"}, {"+3V3": 3.3, "GND": 0})
+        self.assertEqual(_lr(ctx), [])
+
+    def test_series_resistor_at_either_string_end_gives_no_missing_resistor_error(self):
+        for value, ohms in (("470", 470.0), ("4k7", 4700.0)):
+            for top in (True, False):
+                comps = [_led("D1"), _led("D2"), _r("R1", value)]
+                if top:
+                    nets = {"+12V": [("R1", "1", "~")], "NA": [("R1", "2", "~"), ("D1", "2", "A")],
+                            "NB": [("D1", "1", "K"), ("D2", "2", "A")], "GND": [("D2", "1", "K")]}
+                else:
+                    nets = {"+12V": [("D1", "2", "A")], "NB": [("D1", "1", "K"), ("D2", "2", "A")],
+                            "NC": [("D2", "1", "K"), ("R1", "1", "~")], "GND": [("R1", "2", "~")]}
+                ctx = _rail_ctx(comps, nets, {"+12V", "GND"}, {"+12V": 12.0, "GND": 0})
+                self.assertEqual(_no_r_refs(ctx), [], (value, top))
+                self.assertEqual(ctx.parsed_values["R1"], ohms)
+                # (12 V - 2 x 2.0 V red) / R for each LED of the string
+                self.assertEqual(_audit(ctx, "D1").get("estimated_current_mA"),
+                                 round(8.0 / ohms * 1000, 1), (value, top))
+
+    def test_connector_or_driver_end_is_not_judged(self):
+        conn = {"reference": "J1", "type": "connector", "value": "Conn_01x02"}
+        ctx = _rail_ctx([_led("D1"), conn],
+                        {"LED_IN": [("J1", "1", "Pin_1"), ("D1", "2", "A")],
+                         "GND": [("D1", "1", "K"), ("J1", "2", "Pin_2")]},
+                        {"GND"}, {"GND": 0})
+        self.assertEqual(_lr(ctx), [])
+        # +5V -> D1 -> D2 -> a driver's sink pin: the driver sets the string's current
+        ctx = _rail_ctx([_led("D1"), _led("D2"), _IC],
+                        {"+5V": [("D1", "2", "A"), ("U1", "1", "VDD")],
+                         "NB": [("D1", "1", "K"), ("D2", "2", "A")],
+                         "SINK": [("D2", "1", "K"), ("U1", "3", "OUT0")],
+                         "GND": [("U1", "2", "VSS")]},
+                        {"+5V", "GND"}, {"+5V": 5.0, "GND": 0})
+        self.assertEqual(_lr(ctx), [])
+
+    def test_rail_at_or_below_the_string_forward_voltage_is_not_judged(self):
+        self.assertEqual(_lr(_across("+1V8", [_led("D1", "LED")], {"+1V8": 1.8, "GND": 0})), [])
+        # 2 x 1.6 V red = 3.2 V, under 3.3 V: the rail can push current through the string
+        red = _across("+3V3", [_led("D1", "Red"), _led("D2", "Red")], {"+3V3": 3.3, "GND": 0})
+        self.assertEqual(_no_r_refs(red), ["D1", "D2"])
+        # 2 x 1.8 V = 3.6 V, over 3.3 V
+        plain = _across("+3V3", [_led("D1", "LED"), _led("D2", "LED")], {"+3V3": 3.3, "GND": 0})
+        self.assertEqual(_lr(plain), [])
+
+    def test_mixed_colour_string_sums_each_led_floor(self):
+        # 1.6 V red + 1.8 V green = 3.4 V, at or over 3.3 V
+        ctx = _across("+3V3", [_led("D1", "Red"), _led("D2", "Green")], {"+3V3": 3.3, "GND": 0})
+        self.assertEqual(_lr(ctx), [])
+
+    def test_connector_fed_rail_of_unknown_voltage_is_not_judged_for_three_leds(self):
+        conn = {"reference": "J1", "type": "connector", "value": "Conn_01x02"}
+        leds = [_led(f"D{i}", "LED") for i in (1, 2, 3)]
+        self.assertEqual(_lr(_across("VDC", leds, {"GND": 0}, [conn], [("J1", "1", "Pin_1")])), [])
+        self.assertEqual(_no_r_refs(_across("VDC", leds[:2], {"GND": 0}, [conn],
+                                            [("J1", "1", "Pin_1")])), ["D1", "D2"])
+        # an IC on the rail is a source the sheet shows
+        self.assertEqual(_no_r_refs(_across("VDC", leds, {"GND": 0}, [conn, _IC],
+                                            [("J1", "1", "Pin_1"), ("U1", "1", "VDD")])),
+                         ["D1", "D2", "D3"])
+
+    def test_connector_fed_rail_with_a_fuse_keeps_its_errors(self):
+        conn = {"reference": "J1", "type": "connector", "value": "Conn_01x02"}
+        fuse = {"reference": "F1", "type": "fuse", "value": "500mA"}
+        leds = [_led(f"D{i}", "LED") for i in (1, 2, 3)]
+        # J1 -> VIN -> F1 -> VDC (power symbol, no voltage) -> D1 -> D2 -> D3 -> GND
+        nets = {"VIN": [("J1", "1", "Pin_1"), ("F1", "1", "~")],
+                "VDC": [("F1", "2", "~"), ("D1", "2", "A")],
+                "N0": [("D1", "1", "K"), ("D2", "2", "A")], "N1": [("D2", "1", "K"), ("D3", "2", "A")],
+                "GND": [("D3", "1", "K"), ("J1", "2", "Pin_2")]}
+        ctx = _rail_ctx(leds + [conn, fuse], nets, {"VDC", "GND"}, {"GND": 0})
+        self.assertEqual(_no_r_refs(ctx), ["D1", "D2", "D3"])
+
+    def test_cathode_on_a_negative_rail_is_forward_biased(self):
+        fwd = _rail_ctx([_led("D1")], {"-5V": [("D1", "1", "K")], "GND": [("D1", "2", "A")]},
+                        {"-5V", "GND"}, {"-5V": -5.0, "GND": 0})
+        self.assertEqual(_no_r_refs(fwd), ["D1"])
+        rev = _rail_ctx([_led("D1")], {"-5V": [("D1", "2", "A")], "GND": [("D1", "1", "K")]},
+                        {"-5V", "GND"}, {"-5V": -5.0, "GND": 0})
+        self.assertEqual(_lr(rev), [])
 
 
 def _parallel(n, ohms="100", anti=False):

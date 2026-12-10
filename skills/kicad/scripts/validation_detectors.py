@@ -16,7 +16,8 @@ import re
 
 from kicad_types import AnalysisContext
 from kicad_core.netnames import is_usb_data_net_name, is_usb_signal_net_name, parse_voltage_from_net_name
-from kicad_core.parts import is_load_switch_part, lookup_regulator_vref, names_analog_switch, names_load_switch
+from kicad_core.parts import (is_load_switch_part, led_color, lookup_regulator_vref, names_analog_switch,
+                              names_load_switch)
 
 try:
     import os as _os, sys as _sys
@@ -1552,17 +1553,32 @@ def _parallel_strings(ctx: AnalysisContext, net: str, string: list[str], far: st
     return max(1, count)
 
 
-def _across_supply(ctx: AnalysisContext, ref: str, e1: str, e2: str) -> bool:
-    """True when a two-pin LED's string runs straight from a rail that has a power symbol
-    to ground, anode side on the rail: no part on the sheet can limit its current."""
+def _across_supply(ctx: AnalysisContext, ref: str, string: list[str], e1: str, e2: str) -> bool:
+    """True when a two-pin LED's *string* runs straight from a rail that has a power symbol
+    to ground, forward-biased, and the rail can drive current through it: no part on the
+    sheet can limit that current.  Not so for a rail at or below the string's forward
+    voltage (each LED's lowest, by colour), nor for a rail of unknown voltage that only
+    connectors, jumpers, test points or mounting holes feed on the sheet into three or more
+    LEDs (a supply off the sheet sets that current)."""
     if len(ctx.ref_pins.get(ref, {})) != 2:
         return False
-    for rail, gnd in ((e1, e2), (e2, e1)):
-        if rail in ctx.known_power_rails and not ctx.is_ground(rail) and ctx.is_ground(gnd):
-            names = {str(p.get('pin_name', '')).upper() for p in ctx.nets.get(rail, {}).get('pins', [])
-                     if p['component'] == ref}
-            return not names & {'K', 'C', 'CATHODE'}   # cathode on the rail: reverse-biased
-    return False
+    rail = next((r for r, g in ((e1, e2), (e2, e1))
+                 if r in ctx.known_power_rails and not ctx.is_ground(r) and ctx.is_ground(g)), None)
+    if rail is None:
+        return False
+    pins = ctx.nets.get(rail, {}).get('pins', [])
+    v = ctx.rail_voltage(rail)
+    names = {str(p.get('pin_name', '')).upper() for p in pins if p['component'] == ref}
+    # Reverse-biased: the anode on a negative rail, the cathode on any other.
+    if names & ({'A', 'ANODE'} if v is not None and v < 0 else {'K', 'C', 'CATHODE'}):
+        return False
+    if v is not None:
+        floors = {'ir': 1.1, 'red': 1.6, 'yellow': 1.6}
+        return abs(v) > sum(floors.get(led_color(ctx.comp_lookup.get(r, {})), 1.8) for r in string)
+    sources = {(ctx.comp_lookup.get(p['component']) or {}).get('type') for p in pins}
+    sources -= {'led', 'capacitor', 'power_symbol', 'power_flag', 'flag', None}
+    return not (len(string) >= 3 and sources
+                and sources <= {'connector', 'jumper', 'test_point', 'mounting_hole'})
 
 
 def validate_led_resistors(ctx: AnalysisContext) -> list[dict]:
@@ -1647,16 +1663,11 @@ def validate_led_resistors(ctx: AnalysisContext) -> list[dict]:
             continue
 
         if not series_resistors:
-            has_driver = False
-            for net in (() if _across_supply(ctx, ref, e1, e2) else (n1, n2)):
-                for p in ctx.nets.get(net, {}).get('pins', []):
-                    comp = ctx.comp_lookup.get(p['component'])
-                    if comp and comp['type'] in ('transistor', 'ic'):
-                        has_driver = True
-                        break
-                if has_driver:
-                    break
-            if not has_driver:
+            # Judged only where the sheet shows the whole current path: a string straight
+            # from a rail to ground.  An LED on an IC or module pin, a connector, a pin that
+            # leaves the sheet or is unconnected, or another LED or diode is not judged:
+            # there is no model of what drives those ends, so silence does not mean safe.
+            if _across_supply(ctx, ref, string, e1, e2):
                 findings.append(make_finding(
                     detector='validate_led_resistors', rule_id='LR-001', category='component_integrity',
                     summary=f'LED {ref}: no current-limiting resistor found',
