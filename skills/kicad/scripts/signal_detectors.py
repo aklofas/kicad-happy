@@ -5688,7 +5688,9 @@ def audit_rail_sources(ctx: AnalysisContext,
                             + (" An open solder jumper also reaches a source ("
                                + ", ".join(f"{n} via {j}" for n, j in cleared_open)
                                + "); if the connector or battery on this net does not supply it, "
-                               "the jumper must be closed." if cleared_open else "")),
+                               + ("one of these jumpers" if len({j for _, j in cleared_open}) > 1
+                                  else "the jumper")
+                               + " must be closed." if cleared_open else "")),
             "components": [],
             "nets": [net_name],
             "pins": power_in_pins[:10],
@@ -5944,7 +5946,9 @@ def _is_bootstrap_supply_pin(ctx: AnalysisContext, ref: str, net: str, pin_name:
     def _far_nets(n, kind):
         for p in ctx.nets.get(n, {}).get("pins", []):
             cref = p.get("component") or ""
-            # an unannotated or duplicated reference says nothing about where its part leads
+            # an unannotated reference names several parts, and a part with other than two pins
+            # on nets has no single far end (a duplicated two-pin reference still passes: its pin
+            # numbers merge)
             if ((ctx.comp_lookup.get(cref) or {}).get("type") != kind or "?" in cref
                     or len(ctx.ref_pins.get(cref, {})) != 2):
                 continue

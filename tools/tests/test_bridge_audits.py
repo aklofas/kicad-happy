@@ -94,6 +94,26 @@ class OpenJumperBesideASupplyEntry(unittest.TestCase):
             " An open solder jumper also reaches a source (+3V3 via JP1); if the connector or battery "
             "on this net does not supply it, the jumper must be closed."))
 
+    def test_two_open_jumpers_ask_for_one_of_them(self):
+        # a voltage-select pair: closing both would short +1V8 to +3V3
+        comps = [U, {"reference": "U2", "type": "ic", "value": "AMS1117-3.3"},
+                 {"reference": "U3", "type": "ic", "value": "AMS1117-1.8"},
+                 {"reference": "JP4", "type": "jumper", "value": "SolderJumper_2_Open"},
+                 {"reference": "JP5", "type": "jumper", "value": "SolderJumper_2_Open"},
+                 _conn("J1", "Connector_Generic:Conn_01x02")]
+        nets = {"VCC": [("J1", "1", "passive", "Pin_1"), ("JP4", "1", "passive"), ("JP5", "1", "passive"),
+                        ("U1", "1", "power_in")],
+                "+1V8": [("U3", "2", "power_out"), ("JP4", "2", "passive")],
+                "+3V3": [("U2", "2", "power_out"), ("JP5", "2", "passive")]}
+        f = audit_rail_sources(_ctx(comps, nets), solder_jumpers=[
+            {"reference": "JP4", "default_state": "open", "nets": ["VCC", "+1V8"]},
+            {"reference": "JP5", "default_state": "open", "nets": ["VCC", "+3V3"]}])
+        (found,) = [x for x in f if x["nets"][0] == "VCC"]
+        self.assertEqual(found["rule_id"], "RS-001")
+        self.assertTrue(found["description"].endswith(
+            " An open solder jumper also reaches a source (+1V8 via JP4, +3V3 via JP5); if the connector or "
+            "battery on this net does not supply it, one of these jumpers must be closed."), found["description"])
+
     def test_open_jumper_beside_a_battery_is_rs001(self):
         self.assertSupplyEntry(self._audit(_conn("BT1", "Device:Battery_Cell", kind="battery"), ("passive", "+")))
 
