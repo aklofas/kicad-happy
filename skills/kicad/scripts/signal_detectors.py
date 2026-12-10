@@ -4453,6 +4453,36 @@ def _ic_supply_pin(pin: dict, comp_type: str | None = None) -> bool:
                                                  and comp_type == "ic")
 
 
+def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> bool:
+    # Only resistors, capacitors and IC inputs on the net, a resistor of at least 1 kohm to a
+    # rail and one to ground: a bias or reference tap (a 2V5 midpoint), not a supply rail.
+    to_rail = to_ground = False
+    for p in net_info.get("pins", []):
+        ref = p.get("component") or ""
+        if ref.startswith("#"):
+            continue
+        kind = (ctx.comp_lookup.get(ref) or {}).get("type")
+        if kind == "ic" and str(p.get("pin_type") or "").split("+")[0] == "input":
+            continue
+        if kind not in ("resistor", "capacitor"):
+            return False
+        if kind == "resistor":
+            n1, n2 = ctx.get_two_pin_nets(ref)
+            # A potentiometer's pins 1 and 2, or a duplicated reference whose pins sit on
+            # another sheet's nets, say nothing about where this net's resistor leads.
+            if len(ctx.ref_pins.get(ref, {})) != 2 or net_name not in (n1, n2):
+                continue
+            far = n2 if n1 == net_name else n1
+            if far and ctx.is_ground(far):
+                to_ground = True
+            elif far and ctx.is_power_net(far):
+                ohms = ctx.parsed_values.get(ref)
+                if ohms is None or ohms < 1000:
+                    return False  # a series feed from a rail (4.7 ohm): the net is a supply
+                to_rail = True
+    return to_rail and to_ground
+
+
 def _reference_net(ctx: AnalysisContext, net_name: str, regulator_outputs: set) -> bool:
     """A reference-named node that nothing makes a rail: no regulator, reference or other
     active output drives it and no IC takes its supply from it (a divider tap, a REF input)."""
@@ -4528,7 +4558,8 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
             continue
         ic_power_nets = {net for net, _ in ctx.ref_pins.get(ref, {}).values()
                          if net and ctx.is_power_net(net) and not ctx.is_ground(net)
-                         and not _reference_net(ctx, net, regulator_outputs)}
+                         and not _reference_net(ctx, net, regulator_outputs)
+                         and not _divider_tap_net(ctx, net, ctx.nets.get(net, {}))}
         undecoupled = sorted([r for r in ic_power_nets
                               if r not in decoupled_rails and not _has_cap_to_ground(ctx, r)])
         if undecoupled:
@@ -5422,35 +5453,6 @@ def audit_rail_sources(ctx: AnalysisContext,
         if not grew:
             break
 
-    def _divider_tap(net_name: str, net_info: dict) -> bool:
-        # Only resistors, capacitors and IC inputs on the net, a resistor of at least 1 kohm to a
-        # rail and one to ground: a bias or reference tap (a 2V5 midpoint), not a supply rail.
-        to_rail = to_ground = False
-        for p in net_info.get("pins", []):
-            ref = p.get("component") or ""
-            if ref.startswith("#"):
-                continue
-            kind = (ctx.comp_lookup.get(ref) or {}).get("type")
-            if kind == "ic" and str(p.get("pin_type") or "").split("+")[0] == "input":
-                continue
-            if kind not in ("resistor", "capacitor"):
-                return False
-            if kind == "resistor":
-                n1, n2 = ctx.get_two_pin_nets(ref)
-                # A potentiometer's pins 1 and 2, or a duplicated reference whose pins sit on
-                # another sheet's nets, say nothing about where this net's resistor leads.
-                if len(ctx.ref_pins.get(ref, {})) != 2 or net_name not in (n1, n2):
-                    continue
-                far = n2 if n1 == net_name else n1
-                if far and ctx.is_ground(far):
-                    to_ground = True
-                elif far and ctx.is_power_net(far):
-                    ohms = ctx.parsed_values.get(ref)
-                    if ohms is None or ohms < 1000:
-                        return False  # a series feed from a rail (4.7 ohm): the net is a supply
-                    to_rail = True
-        return to_rail and to_ground
-
     def _power_rail(net_name: str, net_info: dict) -> bool:
         # "Power rail" = named like a rail and not a divider tap, OR has a power_in pin on it
         # that is not a bootstrap pin (a BST net is fed by its capacitor, never a source).
@@ -5463,7 +5465,7 @@ def audit_rail_sources(ctx: AnalysisContext,
                             for p in net_info.get("pins", []))):
             return False
         if is_power_net_name(net_name, None) and net_name not in ctx.pin_guarded_signals:
-            return not _divider_tap(net_name, net_info)
+            return not _divider_tap_net(ctx, net_name, net_info)
         return any(p.get("pin_type") == "power_in"
                    and not _is_bootstrap_pin(ctx, p.get("component") or "", net_name,
                                              p.get("pin_name") or "")
