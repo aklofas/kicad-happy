@@ -5090,7 +5090,13 @@ def audit_led_circuits(ctx: AnalysisContext,
                     if r_val is None:
                         found_unparsed = True
                         continue
-                    if r_val < 10 or r_val > 100000:
+                    # Below 1 ohm a resistor is a current-sense shunt or a jumper.
+                    if r_val < 1 or r_val > 100000:
+                        continue
+                    # Under 10 ohms with an IC on the LED's node, it senses that IC's LED
+                    # current: the IC sets the current.
+                    if r_val < 10 and any(ctx.comp_lookup.get(q["component"], {}).get("type") == "ic"
+                                          for q in ctx.nets[net]["pins"]):
                         continue
                     res = {"ref": rc["reference"], "ohms": r_val}
                     # Check what's on the resistor's other side

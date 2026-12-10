@@ -563,6 +563,32 @@ class TypedResistorRead(unittest.TestCase):
         self.assertEqual(e["drive_method"], "resistor_unparsed")
 
 
+class LowOhmSeriesResistor(unittest.TestCase):
+    def test_three_ohm_series_resistor_limits_an_ir_led(self):
+        ctx = _ctx([_led("D3", "IR"), _r("R3", "3")],
+                   {"+5V": [_p("D3", "2")], "N1": [_p("D3", "1"), _p("R3", "1")],
+                    "GND": [_p("R3", "2")]}, {"+5V", "GND"})
+        e = _audit(ctx, "D3")
+        self.assertEqual((e["drive_method"], e.get("series_resistor")),
+                         ("resistor_limited", {"ref": "R3", "ohms": 3.0}))
+        self.assertIsNone(e.get("issue"))
+
+    def test_low_ohm_resistor_beside_an_ic_pin_senses_that_ics_current(self):
+        # +12V -> LED -> FB node of an LED driver U1, R3 3R from FB to ground.
+        ctx = _ctx([_led("D1"), _r("R3", "3"), {"reference": "U1", "type": "ic", "value": "LED_DRIVER"}],
+                   {"+12V": [_p("D1", "2")],
+                    "FB": [_p("D1", "1"), _p("R3", "1"), _p("U1", "3", "input")],
+                    "GND": [_p("R3", "2"), _p("U1", "2", "power_in")]}, {"+12V", "GND"})
+        e = _audit(ctx, "D1")
+        self.assertEqual((e["drive_method"], e.get("driver_source"), e.get("series_resistor")),
+                         ("ic_direct", "U1", None))
+
+    def test_sub_ohm_resistor_is_not_a_series_resistor(self):
+        e = _audit_low_side("0.5")
+        self.assertEqual((e["drive_method"], e.get("series_resistor"), e.get("issue")),
+                         ("direct_drive", None, "no_current_limiting_resistor"))
+
+
 def _low_side(value, rail="+5V", ohms="47"):
     return _ctx([_led("D1", value), _r("R1", ohms)],
                 {rail: [_p("D1", "2")], "N1": [_p("D1", "1"), _p("R1", "1")],
