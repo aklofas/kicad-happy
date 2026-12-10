@@ -74,6 +74,21 @@ _SPI_CLOCK_WORD = re.compile(r'^(?:SCK|SCLK|CLK)$')
 _SPI_DATA_IN_WORD = re.compile(r'^(?:MOSI|SDI|DIN|SI|COPI)$')
 _I2C_PIN_WORD = re.compile(r'^(?:SDA|SCL)\d*$|^I2C|^TWI|^SMB')
 _DISPLAY_NET_WORD = re.compile(r'LCD|TFT|DISP|OLED|SCREEN|EPD|EINK|ST77|ILI9|GC9A|SSD1')
+# The line side of a differential I2C buffer: DSDAP, DSDAM, DSCLP, DSCLM. Pin names from NXP
+# "PCA9615 2-channel multipoint Fast-mode Plus differential I2C-bus buffer with hot-swap
+# logic", Rev. 2 (16 Sep 2021), Table 3 p. 5, and NXP "PCA9614 2-channel multipoint Fast-mode
+# Plus differential I2C-bus buffer", Rev. 2 (21 Sep 2021), Table 3 p. 5. Its resistors bias
+# and terminate a twisted pair; they are not pull-ups.
+_DIFF_I2C_PIN = re.compile(r'^D(?:SDA|SCL)[PMN]$')
+
+
+def differential_i2c_net(ctx: AnalysisContext, net_name: str) -> bool:
+    """True for a net on the line side of a differential I2C buffer: an IC pin on it is
+    named DSDAP / DSDAM / DSCLP / DSCLM."""
+    return any(
+        ctx.comp_lookup.get(p["component"], {}).get("type") == "ic"
+        and _DIFF_I2C_PIN.match((p.get("pin_name") or "").upper().strip("~{}"))
+        for p in ctx.nets.get(net_name, {}).get("pins", []))
 
 
 def not_i2c_despite_name(ctx: AnalysisContext, net_name: str) -> bool:
@@ -90,7 +105,11 @@ def not_i2c_despite_name(ctx: AnalysisContext, net_name: str) -> bool:
     - A numbered word with no partner line in the design (``SDA12`` on a sound CPU's
       address bus, no SCL net anywhere) and no IC pin named SDA / SCL.
     - A serial audio data line (``SAI2_SDA``).
+    - The line side of a differential I2C buffer (``DIFF_I2C_SDA_P`` on a PCA9615 DSDAP
+      pin), whatever resistors it carries.
     """
+    if differential_i2c_net(ctx, net_name):
+        return True
     leaf = net_leaf(net_name).upper()
     word = None
     for word in _I2C_LINE_WORD.finditer(leaf):

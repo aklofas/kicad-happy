@@ -8,7 +8,7 @@ from kicad_types import (
 from kicad_core.classify import classify_ic_function
 from kicad_core.coords import to_iu
 from detector_helpers import (
-    _CAN_NUMBERED_LINE, can_line, can_pin_pair, can_split_termination, is_fitted, is_protection_part, not_i2c_despite_name, rail_behind_bridged_jumper,
+    _CAN_NUMBERED_LINE, can_line, can_pin_pair, can_split_termination, differential_i2c_net, is_fitted, is_protection_part, not_i2c_despite_name, rail_behind_bridged_jumper,
 )
 from kicad_core.sexp import unescape_string
 from kicad_core.values import component_value
@@ -892,6 +892,8 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
     for net_name, net_info in nets.items():
         if net_name in i2c_seen_nets:
             continue  # Already found by net name
+        if differential_i2c_net(ctx, net_name):
+            continue  # the line side of a differential buffer is not an open-drain line
         # Exclude SPI nets -- sensors with dual-function SDA/SCL pin names
         nn_upper = net_name.upper()
         if "SPI" in nn_upper or "MOSI" in nn_upper or "MISO" in nn_upper:

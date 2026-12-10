@@ -6,6 +6,7 @@ import sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
+import detector_helpers  # noqa: E402
 from finding_schema import make_provenance  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
 from schematic import net_analysis  # noqa: E402
@@ -229,6 +230,63 @@ class I2cNameWithoutALine(unittest.TestCase):
         self.assertEqual(entry["line"], "SDA")
         self.assertEqual([d["ref"] for d in entry["devices"]], ["U1"])
         self.assertIsNone(line())
+
+
+PCA9615 = _comp("U7", "ic", "PCA9615DP", "Interface_Expansion:PCA9615DP",
+                [("1", "VDD(A)", "power_in"), ("2", "SDA", "bidirectional"), ("3", "EN", "input"),
+                 ("4", "SCL", "bidirectional"), ("5", "VSS", "power_in"),
+                 ("6", "DSCLM", "bidirectional"), ("7", "DSCLP", "bidirectional"),
+                 ("8", "DSDAP", "bidirectional"), ("9", "DSDAM", "bidirectional"),
+                 ("10", "VDD(B)", "power_in")])
+
+
+def _buffer_ctx(sda_p, sda_m, scl_p, scl_m):
+    """An MCU on a PCA9615's card side (I2C_SDA / I2C_SCL, 4.7k pull-ups to +3V3) and its line
+    side on the four named nets, each pair biased with 600 ohm to +5V and to GND and
+    terminated with 120 ohm, as in the data sheet's application diagram."""
+    comps = [MCU, PCA9615]
+    rows = {"I2C_SDA": [("U1", "7", "PB7"), ("U7", "2", "SDA")],
+            "I2C_SCL": [("U1", "6", "PB6"), ("U7", "4", "SCL")],
+            sda_p: [("U7", "8", "DSDAP")], sda_m: [("U7", "9", "DSDAM")],
+            scl_p: [("U7", "7", "DSCLP")], scl_m: [("U7", "6", "DSCLM")],
+            "+3V3": [("U7", "1", "VDD(A)")], "+5V": [("U7", "10", "VDD(B)")],
+            "GND": [("U7", "5", "VSS")]}
+    for ref, value, a, b in (("R1", "4.7k", "I2C_SDA", "+3V3"), ("R2", "4.7k", "I2C_SCL", "+3V3"),
+                             ("R3", "600", sda_p, "+5V"), ("R4", "120", sda_p, sda_m),
+                             ("R5", "600", sda_m, "GND"), ("R6", "600", scl_p, "+5V"),
+                             ("R7", "120", scl_p, scl_m), ("R8", "600", scl_m, "GND")):
+        comps.append(_res(ref, value))
+        rows[a].append((ref, "1", "~"))
+        rows[b].append((ref, "2", "~"))
+    full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name=pn, pin_type="bidirectional")
+                                    for r, p, pn in pins],
+                "point_count": 0, "no_connect": False, "labels": []}
+            for n, pins in rows.items()}
+    return build_analysis_context(comps, full, {}, known_power_rails={"+3V3", "+5V", "GND"})
+
+
+class DifferentialI2cBuffer(unittest.TestCase):
+    """The line side of a differential I2C buffer is a biased, terminated twisted pair, not an
+    open-drain I2C line."""
+
+    def test_line_side_pins_mark_a_differential_net(self):
+        for pin, want in (("DSDAP", True), ("DSCLM", True), ("SDA", False), ("DSDA", False)):
+            with self.subTest(pin=pin):
+                ctx = _ctx({"N": [("U7", "8", pin)]}, components=(PCA9615,))
+                self.assertIs(detector_helpers.differential_i2c_net(ctx, "N"), want)
+
+    def test_diff_pair_with_bias_resistors_is_no_bus(self):
+        ctx = _buffer_ctx("DIFF_I2C_SDA_P", "DIFF_I2C_SDA_N", "DIFF_I2C_SCL_P", "DIFF_I2C_SCL_N")
+        entries = _i2c_bus_entries(ctx)
+        self.assertEqual(sorted(entries), ["I2C_SCL", "I2C_SDA"])
+        self.assertEqual((entries["I2C_SDA"]["line"], entries["I2C_SCL"]["line"]), ("SDA", "SCL"))
+        obs = _i2c_obs(ctx)
+        self.assertEqual(sorted(obs), ["I2C_SCL", "I2C_SDA"])
+        self.assertTrue(obs["I2C_SDA"]["has_pullup"])
+
+    def test_unnamed_line_side_nets_reach_no_bus_entry(self):
+        ctx = _buffer_ctx("__unnamed_3", "__unnamed_4", "__unnamed_5", "__unnamed_6")
+        self.assertEqual(sorted(_i2c_bus_entries(ctx)), ["I2C_SCL", "I2C_SDA"])
 
 
 class BusAnalysisLeavesOutTheSameNets(unittest.TestCase):
