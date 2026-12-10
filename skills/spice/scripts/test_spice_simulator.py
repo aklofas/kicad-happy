@@ -1204,5 +1204,34 @@ class TestSimulatorDiscoveryWindows(unittest.TestCase):
                         os.chdir(old)
 
 
+class TestLtspiceWindowsInstallPaths(unittest.TestCase):
+    """LTspice's default Windows install folders are searched after PATH."""
+
+    PF, PF86, LAD = r"C:\Program Files", r"C:\Program Files (x86)", r"C:\Users\u\AppData\Local"
+    ALL_USERS = r"C:\Program Files\ADI\LTspice\LTspice.exe"
+    PER_USER = r"C:\Users\u\AppData\Local\Programs\ADI\LTspice\LTspice.exe"
+    XVII = r"C:\Program Files\LTC\LTspiceXVII\XVIIx64.exe"
+
+    def _find(self, installed):
+        import ntpath
+        env = {"LTSPICE_PATH": "", "PROGRAMFILES": self.PF, "PROGRAMFILES(X86)": self.PF86,
+               "LOCALAPPDATA": self.LAD}
+        with patch.dict(os.environ, env), \
+                patch.object(spice_simulator.sys, "platform", "win32"), \
+                patch.object(spice_simulator.os.path, "join", ntpath.join), \
+                patch.object(spice_simulator.os.path, "isfile", lambda p: p in installed), \
+                patch.object(spice_simulator, "find_executable", return_value=None):
+            return spice_simulator.LtspiceBackend().find()
+
+    def test_all_users_install_found(self):
+        # The LTspice installer's all-users folder (also where winget puts it).
+        self.assertEqual(self._find({self.ALL_USERS}), self.ALL_USERS)
+
+    def test_existing_folders_keep_their_order(self):
+        self.assertEqual(self._find({self.ALL_USERS, self.PER_USER}), self.PER_USER)
+        self.assertEqual(self._find({self.ALL_USERS, self.XVII}), self.XVII)
+        self.assertIsNone(self._find(set()))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
