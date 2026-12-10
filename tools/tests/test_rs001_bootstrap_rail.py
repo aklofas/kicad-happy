@@ -58,6 +58,24 @@ class BootstrapOnlyRail(unittest.TestCase):
         f = _rs001({"+5V_X": [("U1", "1", "VIN", "power_in")]})["+5V_X"]
         self.assertEqual(f["confidence"], "deterministic")
 
+    def test_rail_of_bootstrap_pins_is_heuristic(self):
+        # HB with its capacitor to HS, its own switch node: both rails are named like rails and
+        # their only power_in pins are the bootstrap supply's
+        comps = [{"reference": "U1", "type": "ic", "value": "UCC27211"},
+                 {"reference": "C1", "type": "capacitor", "value": "100n"}]
+        nets = {"12V_HB1": [("U1", "2", "HB", "power_in"), ("C1", "1", "", "passive")],
+                "12V_SW1": [("U1", "4", "HS", "power_in"), ("C1", "2", "", "passive")]}
+        full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name=pn, pin_type=t)
+                                        for r, p, pn, t in pins],
+                    "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": []}
+                for n, pins in nets.items()}
+        ctx = build_analysis_context(comps, full, {}, known_power_rails=set())
+        found = {f["nets"][0]: f for f in audit_rail_sources(ctx) if f["rule_id"] == "RS-001"}
+        for net in nets:
+            with self.subTest(net):
+                self.assertEqual(found[net]["confidence"], "heuristic")
+                self.assertIn("its only power_in pins are bootstrap pins", found[net]["description"])
+
 
 def _bootstrap_pin(pin_name, value="BQ25798", far="switch", switch_pin="SW1", series=None):
     """PP-001 and RS-001 records on BOOT_NODE, where U1 (*value*) has its power_in *pin_name*
