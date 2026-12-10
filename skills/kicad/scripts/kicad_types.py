@@ -23,7 +23,7 @@ from kicad_core.netnames import (
     parse_voltage_from_net_name, rail_matches,
 )
 from kicad_core.diagnostics import record
-from kicad_core.values import AmbiguousValueSeparator, ambiguous_separator, parse_value
+from kicad_core.values import AmbiguousValueSeparator, ambiguous_separator, component_value
 
 if TYPE_CHECKING:
     from netlist_queries import NetlistQueries
@@ -38,7 +38,7 @@ def index_components(components: list[dict], diagnostics: list | None = None
     parsed_values: dict[str, float] = {}
     ambiguous: list[str] = []
     for c in components:
-        val = parse_value(c.get("value", ""), component_type=c.get("type"))
+        val = component_value(c, component_type=c.get("type"))
         if val is not None:
             parsed_values[c["reference"]] = val
         elif (c.get("type") in ("resistor", "capacitor", "inductor")

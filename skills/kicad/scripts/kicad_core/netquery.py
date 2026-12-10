@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from kicad_core.model import Net, PinNetEntry
-from kicad_core.values import parse_value
+from kicad_core.values import component_value
 
 
 def build_pin_to_net_map(nets: dict[str, Net]) -> dict[tuple[str, str], PinNetEntry]:
@@ -129,7 +129,7 @@ def build_bridge_facts(components: list[dict],
             continue
         resistance = None
         if t == "resistor":
-            v = parse_value(c.get("value", ""), component_type="resistor")
+            v = component_value(c, component_type="resistor")
             if v is None:
                 val = (c.get("value") or "").strip().lower().replace(" ", "")
                 resistance = 0.0 if val in _ZERO_OHM_SPELLINGS else None

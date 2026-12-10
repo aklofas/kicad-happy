@@ -176,6 +176,15 @@ def parse_value(value_str: str, component_type: str | None = None) -> float | No
         return None
 
 
+def component_value(comp: dict, component_type: str | None = None) -> float | None:
+    """``parse_value`` of a part's Value field; none when the Value only repeats the part's
+    own reference ("R7" on R7), a placeholder rather than a value."""
+    value = comp.get("value", "")
+    if value and str(value).strip().upper() == str(comp.get("reference", "")).upper():
+        return None
+    return parse_value(value, component_type)
+
+
 def ambiguous_separator(value_str: str) -> bool:
     """True when *value_str* is unparsed only because its separator is ambiguous."""
     try:

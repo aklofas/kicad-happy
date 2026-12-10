@@ -27,7 +27,7 @@ from kicad_core.parts import (
     match_known_switching as _match_known_switching,
 )
 from kicad_core.classify import classify_jumper_default_state, gpio_port_pins
-from kicad_core.values import format_frequency as _format_frequency, parse_value
+from kicad_core.values import component_value, format_frequency as _format_frequency, parse_value
 from kicad_core.netnames import (
     is_earth_name,
     is_power_net_name,
@@ -3584,7 +3584,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                 neighbor = ctx.comp_lookup.get(p["component"])
                 if not neighbor or neighbor["type"] != "capacitor":
                     continue
-                cap_val = neighbor.get("parsed_value") or parse_value(neighbor.get("value", ""))
+                cap_val = neighbor.get("parsed_value") or component_value(neighbor)
                 if cap_val and cap_val > 100e-12:
                     formatted = f"{cap_val*1e9:.0f}nF" if cap_val >= 1e-9 else f"{cap_val*1e12:.0f}pF"
                     warnings.append(f"Capacitive load {neighbor['reference']} ({formatted}) on "

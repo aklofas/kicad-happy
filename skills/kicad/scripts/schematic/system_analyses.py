@@ -26,6 +26,7 @@ from schematic.net_analysis import (
 )
 from kicad_core.values import (
     format_frequency as _format_frequency,
+    component_value,
     parse_value,
 )
 from finding_schema import (
@@ -400,7 +401,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
         if ref in _seen_refs:
             continue
         _seen_refs.add(ref)
-        r_val = parse_value(comp.get("value", ""), component_type="resistor")
+        r_val = component_value(comp, component_type="resistor")
         if not r_val or r_val <= 0:
             continue
         n1, n2 = _get_two_pin_nets(ref)
@@ -473,7 +474,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
                 if o_type == "resistor":
                     o1, o2 = _get_two_pin_nets(oc["reference"])
                     o_other = o2 if o1 == sig_net else o1
-                    o_val = parse_value(oc.get("value", ""), component_type="resistor")
+                    o_val = component_value(oc, component_type="resistor")
                     if o_other and is_ground(o_other) and o_val and o_val > 0:
                         if divider_r2_ref is None:
                             divider_r2_ref = oc["reference"]
@@ -550,7 +551,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
                 r_comp = comp_lookup.get(p["component"])
                 if not r_comp or r_comp["type"] != "resistor":
                     continue
-                r_val = parse_value(r_comp.get("value", ""), component_type="resistor")
+                r_val = component_value(r_comp, component_type="resistor")
                 if not r_val or r_val <= 0:
                     continue
                 # Find what power rail this LED circuit connects to
@@ -1071,7 +1072,7 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
     for comp in components:
         if comp["type"] != "resistor" or not is_fitted(comp):
             continue
-        pv = comp.get("parsed_value") or parse_value(comp.get("value", ""), "resistor")
+        pv = comp.get("parsed_value") or component_value(comp, "resistor")
         if not pv or pv <= 0:
             continue
         ref = comp["reference"]
@@ -2164,7 +2165,7 @@ def analyze_bom_optimization(components: list[dict]) -> dict:
     resistors = by_type.get("resistor", [])
     r_values: dict[float, list[str]] = {}  # parsed_value -> [refs]
     for r in resistors:
-        val = parse_value(r.get("value", ""), component_type="resistor")
+        val = component_value(r, component_type="resistor")
         if val and val > 0:
             r_values.setdefault(val, []).append(r["reference"])
 
@@ -2587,8 +2588,8 @@ def _series_rd(ctx, first: dict, node: str | None, grounds) -> float | None:
         return None
     n1, n2 = ctx.get_two_pin_nets(second["reference"])
     far = n2 if n1 == node else n1
-    r1 = parse_value(first.get("value", ""), component_type="resistor")
-    r2 = parse_value(second.get("value", ""), component_type="resistor")
+    r1 = component_value(first, component_type="resistor")
+    r2 = component_value(second, component_type="resistor")
     if not r1 or not r2 or not far or not (ctx.is_ground(far) or far in grounds):
         return None
     return r1 + r2
@@ -2769,7 +2770,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                         continue
                     if rc.get("dnp") or rc.get("value", "").strip().upper() in ("DNI", "DNP"):
                         continue
-                    r_val = parse_value(rc.get("value", ""), component_type="resistor")
+                    r_val = component_value(rc, component_type="resistor")
                     if r_val is None:
                         cc_unread["CC1" if is_cc1 else "CC2"].append(
                             {"ref": rc["reference"], "value": rc.get("value", "")})
@@ -2942,7 +2943,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 rc = comp_lookup.get(p["component"])
                 if not rc or rc["type"] != "resistor":
                     continue
-                r_val = parse_value(rc.get("value", ""), component_type="resistor")
+                r_val = component_value(rc, component_type="resistor")
                 if r_val and 20 <= r_val <= 33:
                     if is_dp:
                         dp_series_r = True
@@ -2996,7 +2997,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                         has_esd = True
                 if pc["type"] == "capacitor":
                     has_decoupling = True
-                    cap_val = parse_value(pc.get("value", ""), component_type="capacitor")
+                    cap_val = component_value(pc, component_type="capacitor")
                     if pc.get("dnp") or pc.get("on_board") is False:
                         continue
                     returns = [n for pn, (n, _) in ref_pins.get(pc["reference"], {}).items()

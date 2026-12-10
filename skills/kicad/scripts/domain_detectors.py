@@ -18,7 +18,7 @@ from kicad_types import AnalysisContext
 from schematic.erc_pins import pin_kind
 from kicad_core.classify import is_active_low_enable
 from kicad_core.parts import LED_VF_BY_COLOR, is_load_switch_part, led_color, lookup_regulator_vref
-from kicad_core.values import format_frequency, parse_value
+from kicad_core.values import component_value, format_frequency
 from kicad_core.netnames import parse_voltage_from_net_name
 from detector_helpers import (is_addressable_led, is_fitted, is_led_rail, is_type_c_rd, led_forward_voltage,
                               led_string, match_family, match_ic_keywords, get_unique_ics, get_pin_net, part_label,
@@ -1576,7 +1576,7 @@ def detect_rf_matching(ctx: AnalysisContext) -> list[dict]:
         # Very large values (power chokes, bulk caps) are still excluded.
         has_large_values = False
         for mc in matching_components:
-            mc_val = parse_value(mc.get("value", ""))
+            mc_val = component_value(mc)
             if mc_val is not None:
                 if mc["type"] == "inductor" and mc_val > 10e-6:  # > 10uH
                     has_large_values = True
@@ -3633,11 +3633,11 @@ def detect_reset_supervisors(ctx: AnalysisContext) -> list[dict]:
             if not comp:
                 continue
             if comp["type"] == "resistor":
-                r_val = parse_value(comp.get("value", ""), component_type="resistor")
+                r_val = component_value(comp, component_type="resistor")
                 if r_val and r_val >= 1000:  # at least 1k for reset RC
                     resistors.append({"ref": comp["reference"], "ohms": r_val})
             elif comp["type"] == "capacitor":
-                c_val = parse_value(comp.get("value", ""), component_type="capacitor")
+                c_val = component_value(comp, component_type="capacitor")
                 if c_val and c_val >= 1e-9:  # at least 1nF
                     capacitors.append({"ref": comp["reference"], "farads": c_val})
             elif comp["type"] == "ic":
@@ -3708,7 +3708,7 @@ def _find_series_termination(ctx: AnalysisContext, net_name: str,
         comp = ctx.comp_lookup.get(p["component"])
         if not comp or comp["type"] != "resistor" or p["component"] == source_ref:
             continue
-        r_val = parse_value(comp.get("value", ""), component_type="resistor")
+        r_val = component_value(comp, component_type="resistor")
         if r_val and 22 <= r_val <= 100:
             return {"ref": comp["reference"], "ohms": r_val}
     return None
@@ -4466,7 +4466,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
                 rc = ctx.comp_lookup.get(p["component"])
                 if not rc or rc["type"] != "resistor":
                     continue
-                r_val = parse_value(rc.get("value", ""), component_type="resistor")
+                r_val = component_value(rc, component_type="resistor")
                 if r_val and 1000 <= r_val <= 100000:  # 1k-100k typical pull-up
                     # Check other side goes to a power rail
                     rn1, _ = ctx.pin_net.get((rc["reference"], "1"), (None, None))
@@ -4790,7 +4790,7 @@ def detect_led_driver_ics(ctx: AnalysisContext) -> list[dict]:
                             continue
                         rc = ctx.comp_lookup.get(p["component"])
                         if rc and rc["type"] == "resistor":
-                            r_val = parse_value(rc.get("value", ""), component_type="resistor")
+                            r_val = component_value(rc, component_type="resistor")
                             current_set = {"ref": rc["reference"], "net": net}
                             if r_val:
                                 current_set["ohms"] = r_val
@@ -5080,13 +5080,13 @@ def audit_led_circuits(ctx: AnalysisContext,
                 if not rc:
                     continue
                 if rc["type"] == "resistor_network":
-                    r_val = parse_value(rc.get("value", ""))
+                    r_val = component_value(rc)
                     if r_val is None:
                         found_unparsed = True
                         continue
                     return {"ref": rc["reference"], "ohms": r_val}, False
                 if rc["type"] == "resistor":
-                    r_val = parse_value(rc.get("value", ""), component_type="resistor")
+                    r_val = component_value(rc, component_type="resistor")
                     if r_val is None:
                         found_unparsed = True
                         continue
@@ -5388,7 +5388,7 @@ def detect_thermocouple_rtd(ctx: AnalysisContext) -> list[dict]:
                                 continue
                             rc = ctx.comp_lookup.get(p["component"])
                             if rc and rc["type"] == "resistor":
-                                r_val = parse_value(rc.get("value", ""), component_type="resistor")
+                                r_val = component_value(rc, component_type="resistor")
                                 ref_resistor = {"ref": rc["reference"]}
                                 if r_val:
                                     ref_resistor["ohms"] = r_val

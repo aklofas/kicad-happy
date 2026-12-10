@@ -4,7 +4,7 @@ analyses into the analyzer output dict.
 
 from kicad_core.classify import NON_COMPONENT_TYPES
 from kicad_core.render import normalize_severity
-from kicad_core.values import parse_value
+from kicad_core.values import component_value
 from kicad_core.project import (
     extract_pro_text_variables,
     load_lib_tables,
@@ -161,7 +161,7 @@ def assemble_result(ctx, parsed, nets, bom, analyses, *, path, sheets_parsed,
     for comp in all_components:
         comp["category"] = comp.get("type")
         if comp["type"] in ("resistor", "capacitor", "inductor", "ferrite_bead", "crystal"):
-            pv = parse_value(comp.get("value", ""), component_type=comp["type"])
+            pv = component_value(comp, component_type=comp["type"])
             if pv is not None:
                 comp["parsed_value"] = pv
 
