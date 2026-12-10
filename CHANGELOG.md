@@ -45,6 +45,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - TPS2112A is read as a power mux, like TPS2113A. WSP4409A is read as a P-channel MOSFET.
 - USB-C: a sink whose CC1 and CC2 share one pull-down is reported (an e-marked cable's Ra in parallel makes a source withhold VBUS).
 - USB-C: the PD controller behind a TPD6S300 / TPD8S300 port protector is named instead of the protector.
+- CAN: TI TCAN, Microchip MCP2542 / MCP2558, Infineon TLE925x and other transceivers are recognised, so their bus pins are checked.
 - A net named with angle brackets (`<GND>`, `<+3V3>`), as KiCad names a net from a label written that way, is read as that ground or rail by the schematic, PCB, EMC and cross-analysis checks.
 - Every script, `analyze_thermal.py` included, runs under `python3 -I` (isolated mode).
 - LTspice installed for all users on Windows (`Program Files\ADI\LTspice`) is found.

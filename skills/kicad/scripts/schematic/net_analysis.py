@@ -1223,7 +1223,13 @@ def _detect_can_buses(ctx: AnalysisContext) -> list[dict]:
     # SN65HVD2xx/10xx are CAN; SN65HVD7x are RS-485 -- use specific prefixes
     can_transceiver_kw = ("sn65hvd2", "sn65hvd10", "mcp2551", "mcp2562", "mcp251",
                           "tja10", "tja11", "iso1050", "max3051", "ata6561",
-                          "mcp2561", "iso1042")
+                          "mcp2561", "iso1042",
+                          # TI TCAN33x / TCAN34xx / TCAN10xx / TCAN14xx and ISO1044
+                          "tcan33", "tcan34", "tcan10", "tcan14", "iso1044",
+                          # Microchip MCP2542FD / MCP2544FD / MCP2558FD, onsemi NCV734x
+                          "mcp2542", "mcp2544", "mcp2558", "ncv734",
+                          # NXP TJA14xx, Infineon TLE925x, ADI ADM305x, SIT1042 / SIT1050
+                          "tja14", "tle925", "adm305", "sit104", "sit105")
     can_nets_found = {}
     for net_name, net_info in nets.items():
         nu = net_name.upper()

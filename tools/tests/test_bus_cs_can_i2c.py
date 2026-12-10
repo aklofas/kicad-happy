@@ -763,6 +763,66 @@ class UnfittedTransceiver(unittest.TestCase):
                                        ("CAN termination R7 (120) is DNP (fit it on the bus-end nodes)",))])
 
 
+# The transceiver families matched by part-number stem, each named a CAN transceiver by its data sheet:
+#   tcan33            TI SLLSEQ7F (TCAN330 / 332 / 334 / 337)
+#   tcan34            TI SLLSFS8A (TCAN3413 / 3414), SLLSFQ6A (TCAN3403 / 3404-Q1)
+#   tcan10            TI SLLSES7D (TCAN1042), SLLSET0D (TCAN1051-Q1), SLLSFM8C (TCAN1057A-Q1)
+#   tcan14            TI SLLSFF2B (TCAN1462-Q1)
+#   iso1044           TI SLLSFB0A (ISO1044)
+#   mcp2542, mcp2544  Microchip DS20005514B (MCP2542FD / MCP2544FD)
+#   mcp2558           Microchip DS20005533A (MCP2557FD / MCP2558FD)
+#   ncv734            onsemi NCV7342/D, NCV7344/D
+#   tle925            Infineon TLE9250X data sheet Rev. 1.11
+#   tja14             NXP TJA1462 product data sheet Rev. 3.0 (12 February 2025), p. 1 (the TJA146x
+#                     family of CAN transceivers), Table 4 p. 6 (CANH / CANL pins)
+#   adm305            ADI ADM3055E / ADM3057E data sheet Rev. D, p. 1 (isolated CAN transceivers)
+#   sit104            SIT1042A data sheet (sitcores.com) REC V1.0 2022.10, p. 1 (CAN FD transceiver,
+#                     the fully compatible upgrade of the SIT1042), pins p. 2
+#   sit105            SIT1050 data sheet (sitcores.com) REC V1.16 2022.07, p. 1 (high-speed CAN
+#                     transceiver), pinning p. 2
+class CanTransceiverFamilies(unittest.TestCase):
+    def _nets(self):
+        return {"Net-(U1-Pad7)": [("U1", "7", "CANH", "bidirectional"), ("J1", "1", "1", "passive")],
+                "Net-(U1-Pad6)": [("U1", "6", "CANL", "bidirectional"), ("J1", "2", "2", "passive")]}
+
+    def test_listed_transceivers_give_a_bus_on_their_pins(self):
+        for value in ("TCAN1042", "MCP2542FD", "ISO1044BD"):
+            with self.subTest(value):
+                comps = [_comp("U1", "ic", value, "Interface_CAN_LIN:" + value, CAN_XCVR), _conn()]
+                can = _detect_can_buses(_ctx(comps, self._nets()))
+                self.assertEqual([(e["net"], e["transceiver"]) for e in can], [("CAN", "U1")])
+                _, findings = _can_findings(comps, self._nets())
+                self.assertEqual([(f["nets"], f["issues"]) for f in findings],
+                                 [(["Net-(U1-Pad7)", "Net-(U1-Pad6)"], None)])
+
+    def test_rs485_transceiver_is_not_can(self):
+        rs485 = _comp("U1", "ic", "SN65HVD72", "Interface_UART:SN65HVD72",
+                      [("1", "R", "output"), ("4", "D", "input"), ("6", "A", "bidirectional"),
+                       ("7", "B", "bidirectional")])
+        nets = {"Net-(U1-Pad6)": [("U1", "6", "A", "bidirectional"), ("J1", "1", "1", "passive")],
+                "Net-(U1-Pad7)": [("U1", "7", "B", "bidirectional"), ("J1", "2", "2", "passive")]}
+        self.assertEqual(_detect_can_buses(_ctx([rs485, _conn()], nets)), [])
+
+    def test_dual_channel_transceiver_pairs_no_cross_channel(self):
+        # numbered bus pins (CANH1 / CANL1, CANH2 / CANL2) are not read: one bus with no pair at most
+        xcvr = _comp("U1", "ic", "TCAN1046", "Interface_CAN_LIN:TCAN1046",
+                     [("13", "CANH1", "bidirectional"), ("12", "CANL1", "bidirectional"),
+                      ("10", "CANH2", "bidirectional"), ("9", "CANL2", "bidirectional")])
+        nets = {"Net-(U1-Pad13)": [("U1", "13", "CANH1", "bidirectional"), ("R1", "1", "~", "passive"),
+                                   ("J1", "1", "1", "passive")],
+                "Net-(U1-Pad12)": [("U1", "12", "CANL1", "bidirectional"), ("R1", "2", "~", "passive"),
+                                   ("J1", "2", "2", "passive")],
+                "Net-(U1-Pad10)": [("U1", "10", "CANH2", "bidirectional"), ("R2", "1", "~", "passive"),
+                                   ("J2", "1", "1", "passive")],
+                "Net-(U1-Pad9)": [("U1", "9", "CANL2", "bidirectional"), ("R2", "2", "~", "passive"),
+                                  ("J2", "2", "2", "passive")]}
+        comps = [xcvr, _res("R1", "120"), _res("R2", "120"), _conn(), _conn("J2")]
+        can = _detect_can_buses(_ctx(comps, nets))
+        self.assertEqual([(e["net"], e["transceiver"]) for e in can], [("CAN", "U1")])
+        _, findings = _can_findings(comps, nets)
+        self.assertEqual([f["nets"] for f in findings], [[]])
+
+
 class I2cRiseTime(unittest.TestCase):
     def test_rise_past_standard_mode_has_no_mode_and_warns(self):
         # UM10204: tr = 0.8473 * Rp * Cb = 0.8473 * 10k * 150p = 1271 ns > 1000 ns (Standard-mode limit)
