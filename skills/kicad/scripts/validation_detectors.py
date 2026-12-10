@@ -33,7 +33,7 @@ except ImportError:
     def get_regulator_features(mpn, **kw): return None
     def get_mcu_features(mpn, **kw): return None
 
-from domain_detectors import is_single_supply_lvc
+from domain_detectors import _VREF_IC_KEYWORDS, is_single_supply_lvc
 from detector_helpers import (
     CAN_H_PIN_NAMES, CAN_L_PIN_NAMES, can_split_termination, get_components_by_type,
     get_pin_net, get_unique_ics, index_two_pin_components, is_addressable_led, is_fitted, is_led_rail,
@@ -742,6 +742,20 @@ def _en_name(name: str) -> bool:
             or any(_bare_pin_name(t) in _EN_PIN_PATTERNS for t in n.split('/')))
 
 
+_SSR_WORDS = re.compile(r'solid.?state.?relay|photo.?relay|photo.?mos|\bssr\b', re.I)
+
+
+def _ref_or_ssr(comp: dict) -> bool:
+    """A voltage reference (its output sits at the reference voltage, not its supply's level) or
+    a solid-state relay / photorelay (its input is an LED driven by current)."""
+    lib = (comp.get('lib_id') or '').lower()
+    lib_part = lib.split(':')[-1]
+    if any(kw in (comp.get('value') or '').lower() + ' ' + lib_part for kw in _VREF_IC_KEYWORDS):
+        return True
+    text = ' '.join(str(comp.get(k) or '') for k in ('value', 'description', 'keywords'))
+    return lib.startswith('relay_solidstate:') or bool(_SSR_WORDS.search(text + ' ' + lib_part))
+
+
 def _en_endpoint_compatible(ctx: AnalysisContext, p: dict, net_name: str, v_min: float) -> bool:
     """True when pin *p* on *net_name* is a regulator enable input that tolerates a net
     whose lowest domain is *v_min*: by the datasheet EN threshold when one is extracted,
@@ -1051,6 +1065,10 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
                 if (ref not in power_typed_refs and _SUPPLY_NAMED_PIN.fullmatch(compact)
                         and not _SUPPLY_STATUS_TAIL.fullmatch(compact)
                         and not str(p.get('pin_name') or '').rstrip().endswith(('+', '-'))):
+                    continue
+                # A reference's output and an SSR's input are not logic levels; the enable
+                # pins (~{SHDN}) are.
+                if _ref_or_ssr(ctx.comp_lookup.get(ref, {})) and not _en_name(p.get('pin_name')):
                     continue
                 domain, by_pin = ic_domains[ref]
                 # A pin of a unit with its own supply pins is at that unit's level.

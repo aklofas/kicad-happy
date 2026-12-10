@@ -206,6 +206,42 @@ class AnalogSwitchPins(unittest.TestCase):
         self.assertEqual(vm001(ctx), [])
 
 
+class ReferenceAndRelayPins(unittest.TestCase):
+    ERROR = "Net SIG: 5.0V / 3.3V domain crossing without level shifter"
+
+    def test_reference_output_is_not_a_logic_level(self):
+        ctx = board("+5V", [("3", "OUTPUT", "output", "SIG")], value="REF192")
+        self.assertEqual(vm001(ctx), [])
+
+    def test_reference_shutdown_pin_is_still_checked(self):
+        comps = [ic("U1", "REF3033"), ic("U3", "74HC04"), ic("U2", "MCU3V3")]
+        nets = {"+3V3": [("U1", "1", "VIN", "power_in"), ("U2", "1", "VDD", "power_in")],
+                "+5V": [("U3", "1", "VCC", "power_in")],
+                "GND": [("U1", "2", "GND", "power_in"), ("U2", "2", "GND", "power_in"),
+                        ("U3", "2", "GND", "power_in")],
+                "SIG": [("U1", "3", "~{SHDN}", "input"), ("U3", "3", "Y", "output")]}
+        (f,) = vm001(ctx_of(comps, nets, {"+3V3", "+5V", "GND"}))
+        self.assertEqual(f["summary"], self.ERROR)
+
+    def test_ssr_input_is_not_a_logic_level(self):
+        comps = [ic("U1", "G3MB-202P"), ic("U2", "MCU3V3")]
+        comps[0]["lib_id"] = "Relay_SolidState:G3MB-202P"
+        nets = {"+5V": [("U1", "1", "IN+", "input")],
+                "+3V3": [("U2", "1", "VDD", "power_in")],
+                "GND": [("U2", "2", "GND", "power_in")],
+                "SIG": [("U1", "2", "IN-", "input"), ("U2", "3", "PA0", "output")]}
+        self.assertEqual(vm001(ctx_of(comps, nets, {"+5V", "+3V3", "GND"})), [])
+
+    def test_opamp_output_keeps_its_record(self):
+        comps = [ic("U1", "TL074"), ic("U2", "MCP6001"), ic("U3", "MCU3V3")]
+        nets = {"+12V": [("U1", "1", "V+", "power_in")], "-12V": [("U1", "2", "V-", "power_in")],
+                "+3V3": [("U2", "1", "VDD", "power_in"), ("U3", "1", "VDD", "power_in")],
+                "GND": [("U2", "2", "VSS", "power_in"), ("U3", "2", "GND", "power_in")],
+                "SIG": [("U1", "3", "OUT", "output"), ("U2", "3", "+", "input")]}
+        (f,) = vm001(ctx_of(comps, nets, {"+12V", "-12V", "+3V3", "GND"}))
+        self.assertEqual(f["summary"], "Net SIG: 12.0V / 3.3V domain crossing without level shifter")
+
+
 class OpenDrainStatus(unittest.TestCase):
     FAULT = [("3", "nFAULT", "output", "SIG"), ("4", "OUT1", "output", "OUT1")]
 
