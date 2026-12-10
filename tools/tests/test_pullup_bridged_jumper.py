@@ -201,6 +201,22 @@ class PullUpThroughBridgedJumper(unittest.TestCase):
         self.assertEqual(bus["SDA"]["pull_up_ohms"], 2200.0)
         self.assertEqual(_obs(ctx)["SCL"]["pullup_rail"], "+3V3")
 
+    def test_pull_down_is_skipped_for_the_pull_up(self):
+        nets = {"SDA": [("U1", "1", "SDA"), ("R1", "1", "~"), ("R2", "1", "~")],
+                "SCL": [("U1", "2", "SCL")],
+                "GND": [("R1", "2", "~")],
+                "+3V3": [("U1", "3", "VDD"), ("R2", "2", "~")]}
+        obs = _obs(_ctx((SENSOR, _res("R1", "10k"), _res("R2", "4.7k")), nets))["SDA"]
+        self.assertTrue(obs["has_pullup"])
+        self.assertEqual((obs["pullup_resistor"], obs["pullup_rail"]), ("R2", "+3V3"))
+        nets = {"SDA": [("U1", "1", "SDA"), ("R1", "1", "~")],
+                "SCL": [("U1", "2", "SCL")],
+                "GND": [("R1", "2", "~")],
+                "+3V3": [("U1", "3", "VDD")]}
+        obs = _obs(_ctx((SENSOR, _res("R1", "10k")), nets))["SDA"]
+        self.assertFalse(obs["has_pullup"])
+        self.assertEqual((obs["pullup_resistor"], obs["pullup_rail"]), (None, None))
+
 
 class DisplayGuardSeesJumperPullUps(unittest.TestCase):
     def test_display_named_lines_pulled_up_through_a_jumper_are_i2c(self):
