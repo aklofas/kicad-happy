@@ -302,6 +302,25 @@ class EthernetIntegratedMagnetics(unittest.TestCase):
         self.assertEqual(eth["connectors"], [])
         self.assertNotIn("impedance_advisory", eth)
 
+    def test_magnetics_behind_a_common_mode_choke_are_found(self):
+        # The PHY's lines reach the transformer only through the choke; the transformer's
+        # line side goes nowhere, so the choke is the only link.
+        for kind, found in (("inductor", True), ("filter", True), ("transformer", True),
+                            ("ic", False)):
+            with self.subTest(choke=kind):
+                ctx = ctx_of([ic("U1", "LAN8720A"),
+                              {"reference": "FL1", "type": kind, "value": "CMC"},
+                              {"reference": "T1", "type": "transformer", "value": "HX1188NL"},
+                              jack("J9", "RJ45", "Connector:RJ45_Shielded")],
+                             {"TXP": [("U1", "1", "TXP", "output"), ("FL1", "1", "~", "passive")],
+                              "TXP_P": [("FL1", "4", "~", "passive"), ("T1", "1", "~", "passive")],
+                              "LINE_TX": [("T1", "16", "~", "passive")],
+                              "GND": [("U1", "5", "GND", "power_in")]},
+                             ("GND",))
+                (eth,) = dd.detect_ethernet_interfaces(ctx)
+                self.assertEqual([m["reference"] for m in eth["magnetics"]],
+                                 ["T1"] if found else [])
+
     def test_unwired_transformer_does_not_pass(self):
         # A sonar transformer elsewhere on the sheet is not the Ethernet magnetics.
         ctx = ctx_of([ic("U1", "LAN8720A"),

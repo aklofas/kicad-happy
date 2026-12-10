@@ -488,7 +488,8 @@ _ETH_PHY_WORDS = re.compile(r"(?<![a-z])(?:phy|ethernet|10base|100base|1000base)
 
 def _wired_to(ctx: AnalysisContext, ref: str, targets: set[str], hops: int = 3) -> bool | None:
     """Whether a signal net of *ref* reaches a part in *targets*, directly or through up to
-    *hops* resistors, capacitors, inductors or ferrite beads. None when *ref* has no pin on
+    *hops* resistors, capacitors, inductors, ferrite beads, filters or transformers (a
+    common-mode choke is typed either way), but not ICs. None when *ref* has no pin on
     any net (a symbol without pin data), so nothing can be said."""
     nets = {n for n, _ in ctx.ref_pins.get(ref, {}).values() if n}
     if not nets:
@@ -506,7 +507,7 @@ def _wired_to(ctx: AnalysisContext, ref: str, targets: set[str], hops: int = 3) 
                     continue
                 seen_refs.add(other)
                 if (ctx.comp_lookup.get(other) or {}).get("type") not in (
-                        "resistor", "capacitor", "inductor", "ferrite_bead"):
+                        "resistor", "capacitor", "inductor", "ferrite_bead", "filter", "transformer"):
                     continue
                 for far, _ in ctx.ref_pins.get(other, {}).values():
                     if (far and far not in seen_nets and not ctx.is_ground(far)
