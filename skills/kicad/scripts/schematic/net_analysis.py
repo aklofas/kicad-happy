@@ -755,6 +755,29 @@ def _enrich_device_ref(ref: str, comp_lookup: dict) -> dict:
     }
 
 
+def _i2c_line_of_i2c_named_net(ctx: AnalysisContext, net_name: str) -> str | None:
+    """The line of a net whose name says I2C but not SDA or SCL: the line most of its IC
+    pins name (``SDA``, ``I2C0_SCL``), else a clock or data word of the name (``I2C_CLK``,
+    ``I2C_DAT``, ``TWD0``, the ``SLC`` / ``SLCK`` / ``SDL`` misspellings of SCL). None for
+    any other I2C signal (``I2C_ADDR0``, ``I2C_INT``, ``I2C_PULLUP``)."""
+    counts = {"SDA": 0, "SCL": 0}
+    for p in ctx.nets.get(net_name, {}).get("pins", []):
+        if ctx.comp_lookup.get(p["component"], {}).get("type") != "ic":
+            continue
+        words = re.split(r"[^A-Z0-9]+", (p.get("pin_name") or "").upper())
+        for line in counts:
+            if any(re.fullmatch(line + r"\d*", w) for w in words):
+                counts[line] += 1
+    if counts["SDA"] != counts["SCL"]:
+        return "SDA" if counts["SDA"] > counts["SCL"] else "SCL"
+    words = re.split(r"[^A-Z0-9]+", net_leaf(net_name).upper())
+    if any(re.fullmatch(r"CLK|CLOCK|SCK|TWCK\d*|SLCK|SLC|SDL", w) for w in words):
+        return "SCL"
+    if any(re.fullmatch(r"DAT|DATA|TWD\d*", w) for w in words):
+        return "SDA"
+    return None
+
+
 def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
     """Detect I2C buses by net name and pin name matching."""
     nets = ctx.nets
@@ -768,6 +791,7 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
 
     # Look for SDA/SCL net pairs by net name
     i2c_nets = {}
+    i2c_seen_nets = set()
     for net_name in nets:
         nu = net_name.upper()
         if "SDA" in nu or "SCL" in nu or "I2C" in nu:
@@ -778,18 +802,22 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
                 continue
             if "I2S" in nu:
                 continue
+            if "SDA" in nu or "SCL" in nu:
+                line = "SDA" if "SDA" in nu else "SCL"
+            else:
+                line = _i2c_line_of_i2c_named_net(ctx, net_name)
+                if line is None:
+                    continue  # I2C_ADDR0, I2C_INT: the pin-name pass below still reads its pins
             bus_id = nu.replace("SDA", "").replace("SCL", "").replace("I2C", "").replace("_", "").strip()
-            i2c_nets.setdefault(bus_id, {})[nu] = net_name
+            i2c_nets.setdefault(bus_id, {})[nu] = (net_name, line)
 
     # Generate I2C bus entries from net-name matches
-    i2c_seen_nets = set()
     for bus_id, net_map in i2c_nets.items():
-        for nu_key, net_name in net_map.items():
+        for net_name, line in net_map.values():
             if net_name in i2c_seen_nets:
                 continue
             i2c_seen_nets.add(net_name)
             net_info = nets.get(net_name, {})
-            line = "SDA" if "SDA" in nu_key else "SCL"
             device_refs = [p["component"] for p in net_info.get("pins", [])
                            if comp_lookup.get(p["component"], {}).get("type") == "ic"]
             devices = [_enrich_device_ref(r, comp_lookup) for r in device_refs]

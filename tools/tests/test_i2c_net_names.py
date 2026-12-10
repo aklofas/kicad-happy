@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 from finding_schema import make_provenance  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
+from schematic import net_analysis  # noqa: E402
 from schematic.net_analysis import _detect_i2c_buses  # noqa: E402
 from signal_detectors import detect_design_observations  # noqa: E402
 
@@ -168,6 +169,66 @@ class BareNamesUnchanged(unittest.TestCase):
         self.assertEqual(obs, {"SDA": _expected_obs("SDA", "SDA", ["U1", "U2"], "R1"),
                                "SCL": _expected_obs("SCL", "SCL", ["U1", "U2"]),
                                "I2C1_SDA": _expected_obs("I2C1_SDA", "SDA", ["U1"])})
+
+
+EXPANDER = _comp("U4", "ic", "PCA9555", "Interface_Expansion:PCA9555",
+                 [("1", "A0", "input"), ("2", "~{INT}", "open_collector")])
+ESP32 = _comp("U5", "ic", "ESP32-C3", "RF_Module:ESP32-C3",
+              [("1", "I2C0_SCL", "bidirectional"), ("2", "I2C0_SDA", "bidirectional")])
+MPU6050 = _comp("U6", "ic", "MPU-6050", "Sensor_Motion:MPU-6050",
+                [("23", "SCL", "input"), ("24", "SDA", "bidirectional")])
+QWIIC = _comp("J1", "connector", "Qwiic", "Connector:Conn_01x04",
+              [("3", "SDA", "passive"), ("4", "SCL", "passive")])
+
+
+class I2cNameWithoutALine(unittest.TestCase):
+    """A net named I2C with no SDA / SCL word is a bus line only when its IC pins or a
+    clock / data word in its name say which line."""
+
+    def _read(self, net, pins, components=(MCU, SENSOR)):
+        """The net's bus entry (None when it has none), then its line by name."""
+        ctx = _ctx({net: pins}, components=components)
+        entry = _i2c_bus_entries(ctx).get(net)
+        return entry, lambda: net_analysis._i2c_line_of_i2c_named_net(ctx, net)
+
+    def test_address_interrupt_and_pull_up_control_nets_are_no_line(self):
+        for net, pins in (("I2C_ADDR0", [("U1", "1", "PB1"), ("U4", "1", "A0")]),
+                          ("I2C_INT", [("U1", "2", "PB2"), ("U4", "2", "~{INT}")]),
+                          ("AUX1_I2C_PULLUP", [("U1", "3", "PB3")])):
+            with self.subTest(net=net):
+                entry, line = self._read(net, pins, components=(MCU, EXPANDER))
+                self.assertIsNone(entry)
+                self.assertIsNone(line())
+
+    def test_clock_and_data_words_name_the_line(self):
+        for net, want in (("I2C_DAT", "SDA"), ("I2C_CLK", "SCL"), ("I2C_SLCK", "SCL"),
+                          ("I2C_SDL", "SCL")):
+            with self.subTest(net=net):
+                entry, line = self._read(net, [("U1", "6", "PB6")])
+                self.assertEqual(entry["line"], want)
+                self.assertEqual(line(), want)
+
+    def test_ic_pins_name_the_line(self):
+        for net, pins, comps, want in (
+                ("I2C0", [("U1", "6", "PB6"), ("U5", "1", "I2C0_SCL")], (MCU, ESP32), "SCL"),
+                ("I2C_P", [("U6", "24", "SDA")], (MPU6050,), "SDA"),
+                ("I2C_SCK_VCCA", [("U6", "24", "SDA")], (MPU6050,), "SDA")):
+            with self.subTest(net=net):
+                entry, line = self._read(net, pins, components=comps)
+                self.assertEqual(entry["line"], want)
+                self.assertEqual(line(), want)
+
+    def test_a_tie_between_sda_and_scl_pins_names_no_line(self):
+        _, line = self._read("I2C1", [("U5", "2", "I2C0_SDA"), ("U6", "23", "SCL")],
+                             components=(ESP32, MPU6050))
+        self.assertIsNone(line())
+
+    def test_net_without_a_line_still_reaches_the_pin_pass(self):
+        entry, line = self._read("QWIIC_I2C", [("U1", "7", "PB7"), ("J1", "3", "SDA")],
+                                 components=(MCU, QWIIC))
+        self.assertEqual(entry["line"], "SDA")
+        self.assertEqual([d["ref"] for d in entry["devices"]], ["U1"])
+        self.assertIsNone(line())
 
 
 class BusAnalysisLeavesOutTheSameNets(unittest.TestCase):
