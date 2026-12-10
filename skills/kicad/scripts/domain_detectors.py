@@ -3878,6 +3878,9 @@ def detect_clock_distribution(ctx: AnalysisContext,
             continue
 
         term = _find_series_termination(ctx, output_net, osc_ref)
+        # Unannotated oscillators share a reference (X?): name the part with this record's Value
+        osc_comp = next((c for c in ctx.components if c.get("reference") == osc_ref
+                         and c.get("value", "") == xc.get("value", "")), xc)
         results.append({
             "ref": osc_ref,
             "value": xc.get("value", ""),
@@ -3892,7 +3895,7 @@ def detect_clock_distribution(ctx: AnalysisContext,
             "severity": "info",
             "confidence": "deterministic",
             "evidence_source": "topology",
-            "summary": f"Oscillator output {osc_ref} ({part_label(ctx.comp_lookup.get(osc_ref) or xc)})" + (f" {format_frequency(xc['frequency'])}" if xc.get("frequency") else ""),
+            "summary": f"Oscillator output {osc_ref} ({part_label(osc_comp)})" + (f" {format_frequency(xc['frequency'])}" if xc.get("frequency") else ""),
             "description": f"Detected active oscillator {osc_ref} driving clock output.",
             "components": [osc_ref] + consumers,
             "nets": [output_net] if output_net else [],

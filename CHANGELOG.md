@@ -97,7 +97,6 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - More Type-C controllers that terminate CC themselves are recognised (TUSB320/321/322, HD3SS3220, TPS25730/50/51, PTN5110, HUSB237, STUSB4700, CH224K/A/Q, nPM1300/1304, MAX77751, and a TPD6S300/TPD8S300 with its dead-battery resistor pin tied to CC), so their ports no longer report a missing 5.1 kΩ pull-down; the PD controllers among them are listed as power-path parts.
 - A USB Type-C pull-down that returns to the net of the connector's own GND pins counts as a sink Rd when that net is not named as a ground (`Earth`, an unnamed net). The Rd range is 5.1 kΩ ±10 % everywhere, so a 4.7 kΩ pull-down no longer reads as missing.
 - A Type-C Rd made of two resistors in series (4.99 kΩ + 120 Ω) is read as one pull-down.
-- A part with an empty Value is named by its symbol in power-path summaries and pull-up findings instead of `()`.
 - A TVS or ESD IC whose only protected line is a supply rail (TVS2200, a single-line PESD on VBUS) is listed as a protection device again.
 - The ESD ground-via check counts vias on the protection device's own ground net when that net is not named GND.
 - A resistor in series with an IC input is no longer reported as the top of a voltage divider when the signal enters at the far side of it; a regulator whose FB pin has such a series resistor reads its output from the real divider.
@@ -273,7 +272,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Teensy, Raspberry Pi Pico and Arduino boards are judged at their I/O voltage, not at their input supply.
 - A FET whose drain sits on a ground net is no longer reported as having its drain on a power rail.
 - A part on a sheet whose name holds an oscillator word (an Altium-imported "Local Oscillator" sheet) is typed by its own description: a temperature sensor or a flip-flop there is no longer reported as an oscillator.
-- Findings name a part with an empty Value by its symbol (`U2 (W25Q64)`) instead of printing `U2 ()`.
+- Schematic and cross-analysis findings name a part with an empty Value by its symbol (`U2 (W25Q64)`) instead of printing `U2 ()`.
 
 ### Documentation
 
