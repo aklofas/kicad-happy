@@ -1021,6 +1021,59 @@ def _settle_endpoint_voltages(endpoints: list[dict]) -> None:
             p['voltage'] = min(p['levels'], key=lambda v: sum(_levels_cross(v, o) for o in others))
 
 
+# The guaranteed input-high level VIH by logic family, at the input's own supply. One data
+# sheet per family (VIH row of the table named):
+#   74HC, 0.7 x VCC (1.5 / 3.15 / 4.2 V at 2 / 4.5 / 6 V): TI SN74HC04 Hex Inverters, SCLS078H,
+#     6.3 Recommended Operating Conditions.
+#   74AHC, 0.7 x VCC (1.5 / 2.1 / 3.85 V at 2 / 3 / 5.5 V): TI SN74AHC04 Hex Inverters, SCLS231P,
+#     Recommended Operating Conditions.
+#   74AC, 0.7 x VCC (2.1 / 3.15 / 3.85 V at 3 / 4.5 / 5.5 V): TI SN74AC04 Hex Inverters, SCAS519G,
+#     Recommended Operating Conditions.
+#   74VHC, VCC x 0.7 from 3.0 to 5.5 V: onsemi MC74VHC04 Hex Inverter, MC74VHC04/D Rev. 9,
+#     DC Electrical Characteristics.
+#   74LV (the LV-A parts, not the LV1T translators), VCC x 0.7: TI SN74LV04A Hex Inverters, SCLS388K,
+#     Recommended Operating Conditions.
+#   74LVC, 0.7 x VCC at 4.5 to 5.5 V: TI SN74LVC1G125 Single Bus Buffer Gate, SCES223U,
+#     5.3 Recommended Operating Conditions.
+#   74HCT / 74AHCT / 74ACT / 74VHCT (TTL-level inputs), 2 V: TI SN74HCT04 Hex Inverters, SCLS042F,
+#     Recommended Operating Conditions (TI SN74AHCT04, SCLS232R, the same).
+#   CD4000B / HEF4000B / MC14000B, 3.5 / 7 / 11 V at 5 / 10 / 15 V: TI CD4013B CMOS Dual D-Type
+#     Flip-Flop, SCHS023E, Electrical Characteristics VIHmin (TI CD4051B, SCHS047O, 5.5 Electrical
+#     Characteristics, the same on the control inputs; onsemi MC14013B/D Rev. 11, the same).
+# MC14504 and CD40109 are level shifters. A Toshiba TC4xxx is a 4000-series part only with a
+# B / UB suffix (TC4013BP); the TC4427 is a gate driver.
+_VIH_CMOS = re.compile(r'74(?:HC|AHC|AC|VHC)(?!T)(?:U|\d|[12]G)|74LV(?!1T)\d|74LVC(?:\d|[123]G)', re.I)
+_VIH_TTL = re.compile(r'74(?:HCT|AHCT|ACT|VHCT)', re.I)
+_VIH_4000 = re.compile(r'(?<![A-Z0-9])(?:(?:CD|HEF|MC1|NTE)4(?!504|0109)[0-5]\d{2,3}|TC4[0-5]\d{2,3}U?B)', re.I)
+_VIH_4000_BARE = re.compile(r'4(?!504$|0109$)[0-5]\d{2,3}[A-Z]?$', re.I)
+# The logic inputs of an analog switch or multiplexer (address, inhibit, enable, select); its
+# channel pins pass the level they are given.
+_SWITCH_CONTROL_PINS = frozenset({'A', 'B', 'C', 'D', 'INH', 'E', 'EN', 'S0', 'S1', 'S2', 'S3',
+                                  'S', 'IN', 'IN1', 'IN2', 'IN3', 'IN4', 'CTRL'})
+
+
+def _family_vih(comp: dict, v: float) -> float | None:
+    """The VIH of *comp*'s logic family at its supply *v*, or None when the family is not in
+    the table. A bare 4000-series number (4017) counts only under a 4xxx library or none."""
+    text = ' '.join([comp.get('value') or '', comp.get('mpn') or '', symbol_name(comp.get('lib_id') or '')])
+    if _VIH_TTL.search(text):
+        return 2.0
+    if _VIH_CMOS.search(text):
+        return round(0.7 * v, 2)
+    lib = comp.get('lib_id') or ''
+    nick = lib.split(':')[0].lower() if ':' in lib else ''
+    if _VIH_4000.search(text) or ((not nick or nick.startswith('4xxx'))
+                                  and _VIH_4000_BARE.match((comp.get('value') or '').strip())):
+        if v <= 5.0:
+            return round(0.7 * v, 2)
+        points = ((5.0, 3.5), (10.0, 7.0), (15.0, 11.0))
+        for (v0, t0), (v1, t1) in zip(points, points[1:]):
+            if v <= v1:
+                return round(t0 + (t1 - t0) * (v - v0) / (v1 - v0), 2)
+        return 11.0
+    return None
+
+
 def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | None = None,
                             protection_devices: list[dict] | None = None) -> list[dict]:
     """VM-001: Detect signal nets crossing power domain boundaries without level shifting."""
@@ -1180,34 +1233,57 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
         # higher domain overdrives.
         readers = [p['voltage'] for p in ic_pins_on_net if p not in od]
         if not readers or min(readers) >= v_max:
-            continue
-        v_min = min(readers)
-
-        low_thresh = _closest_threshold(v_min)
-        if low_thresh is None:
-            continue
-
-        abs_max = low_thresh[4]
-        if v_max > abs_max:
-            severity = 'error'
+            # Nothing is overdriven, but an input in a higher domain is under-driven when the
+            # drive is below its family's VIH. On an analog switch only the control inputs
+            # read a logic level.
+            under = []
+            for p in ic_pins_on_net:
+                if p in od or p['voltage'] <= v_max or p['pin_type'] not in ('input', 'bidirectional'):
+                    continue
+                if is_analog_switch(p['ref']) and _bare_pin_name(p.get('pin')) not in _SWITCH_CONTROL_PINS:
+                    continue
+                vih = _family_vih(ctx.comp_lookup.get(p['ref'], {}), p['voltage'])
+                if vih is not None and v_max < vih:
+                    under.append((p, vih))
+            if not under:
+                continue
+            # The under-driven inputs' domain is the high side, the drive the low one.
+            v_min, v_max = v_max, max(p['voltage'] for p, _ in under)
+            vih = max(t for _, t in under)
+            severity = 'warning'
             desc = (
                 f'Net {net_name} connects ICs in {v_max}V and {v_min}V domains. '
-                f'The {v_max}V output may exceed the {v_min}V input absolute maximum '
-                f'rating of {abs_max}V, risking damage.'
+                f'The {v_min}V output may not meet the {v_max}V input VIH threshold '
+                f'({vih}V) of {", ".join(sorted({p["ref"] for p, _ in under}))}.'
             )
         else:
-            high_thresh = _closest_threshold(v_max)
-            voh = high_thresh[1] if high_thresh else v_max * 0.7
-            vih = low_thresh[3]
-            if voh < vih:
-                severity = 'warning'
+            v_min = min(readers)
+
+            low_thresh = _closest_threshold(v_min)
+            if low_thresh is None:
+                continue
+
+            abs_max = low_thresh[4]
+            if v_max > abs_max:
+                severity = 'error'
                 desc = (
                     f'Net {net_name} connects ICs in {v_max}V and {v_min}V domains. '
-                    f'The {v_max}V output VOH ({voh}V) may not meet the {v_min}V '
-                    f'input VIH threshold ({vih}V).'
+                    f'The {v_max}V output may exceed the {v_min}V input absolute maximum '
+                    f'rating of {abs_max}V, risking damage.'
                 )
             else:
-                continue
+                high_thresh = _closest_threshold(v_max)
+                voh = high_thresh[1] if high_thresh else v_max * 0.7
+                vih = low_thresh[3]
+                if voh < vih:
+                    severity = 'warning'
+                    desc = (
+                        f'Net {net_name} connects ICs in {v_max}V and {v_min}V domains. '
+                        f'The {v_max}V output VOH ({voh}V) may not meet the {v_min}V '
+                        f'input VIH threshold ({vih}V).'
+                    )
+                else:
+                    continue
 
         refs = sorted(set(p['ref'] for p in ic_pins_on_net))
         config_extra = ({'rail_voltage_source': 'config'}
