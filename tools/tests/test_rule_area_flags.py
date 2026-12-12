@@ -37,6 +37,16 @@ LIB_R = '''(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0)) (e
    (pin passive line (at 0 3.81 270) (length 1.27) (name "") (number "1"))
    (pin passive line (at 0 -3.81 90) (length 1.27) (name "") (number "2"))))'''
 
+# A real part kept in KiCad's power library without the (power) flag (a buck module)
+LIB_PWR_PART = '''(symbol "power:DD4012SA" (pin_names (offset 0)) (exclude_from_sim no) (in_bom yes) (on_board yes)
+  (property "Reference" "U" (at 0 6 0)) (property "Value" "DD4012SA" (at 0 -6 0))
+  (property "Footprint" "" (at 0 0 0) (hide yes)) (property "Datasheet" "" (at 0 0 0) (hide yes))
+  (symbol "DD4012SA_0_1" (rectangle (start -5.08 2.54) (end 5.08 -2.54) (stroke (width 0.254) (type default))
+   (fill (type none))))
+  (symbol "DD4012SA_1_1" (pin power_in line (at -7.62 0 0) (length 2.54) (name "VIN") (number "1"))
+   (pin power_out line (at 7.62 0 180) (length 2.54) (name "VOUT") (number "2"))
+   (pin power_in line (at 0 -5.08 90) (length 2.54) (name "GND") (number "3"))))'''
+
 
 def _lib_one_pin(name, pin_type, hide=False):
     """A 2.54 mm square body with one pin pointing up from it, tip 3.81 mm above the anchor."""
@@ -202,6 +212,19 @@ class RuleAreaFlagsTest(_Sheet):
         bom = self.bom(path)
         self.assertNotIn("R11", bom)
         self.assertIn("R12", bom)
+
+    def test_power_library_part_in_an_in_bom_no_area_stays_a_part(self):
+        # leaving the BOM changes a flag, not what the part is: KiCad keeps U1 a part, no net takes its Value
+        path = self.write([_area(self.uid, _rect(50, 50, 100, 100), in_bom="no"),
+                           _part(self.uid, "U1", 75, 75, path=self.rp, lib_id="power:DD4012SA", desc="buck",
+                                 pins=("1", "2", "3"))],
+                          libs=(LIB_R, LIB_PWR_PART))
+        comps, result = self.comps(path)
+        self.assertEqual(comps["U1"]["type"], "ic")
+        self.assertFalse(comps["U1"]["in_bom"])
+        self.assertEqual(result["power_symbols"], [])
+        self.assertNotIn("1k", result["nets"])
+        self.assertNotIn("U1", self.bom(path))
 
     def test_board_and_sim_areas_set_their_flags(self):
         path = self.write([_area(self.uid, _rect(250, 50, 300, 100), on_board="no"),

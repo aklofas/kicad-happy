@@ -990,6 +990,8 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
             dnp_token = "yes" if overrides["dnp"] else "no"
         on_board = overrides.get("on_board", get_value(sym, "on_board") != "no")
         exclude_from_sim = overrides.get("exclude_from_sim", get_value(sym, "exclude_from_sim") == "yes")
+        # The part is classified with this in_bom: an area changes its flags, never what it is
+        symbol_in_bom = in_bom
         if areas:
             # An area adds its flags over the symbol's and its variant's, never clears one
             # (SCH_ITEM::ResolveDNP and ResolveExcludedFrom*)
@@ -1079,7 +1081,7 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         lib_pins = sym_def.get("pins")
         if lib_pins is not None:
             lib_pins = [p for p in lib_pins for _ in _expand_stacked(p["number"])]
-        comp["type"] = classify_component(ref, lib_id, value, is_power_sym, footprint, in_bom=in_bom,
+        comp["type"] = classify_component(ref, lib_id, value, is_power_sym, footprint, in_bom=symbol_in_bom,
                                           description=description, pins=lib_pins)
         # Store ki_keywords for downstream analysis (e.g., P-channel detection)
         comp["keywords"] = sym_def.get("keywords", "")
