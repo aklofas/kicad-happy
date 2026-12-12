@@ -1375,5 +1375,5 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
     if untested:
         record(diagnostics, "pcb.assembly.analyze_keepout_violations",
                ValueError(f"{len(untested)} footprint(s) without a courtyard on the keepout's side"),
-               "not tested against footprint keepouts")
+               "not tested against keepouts that disallow footprints")
     return findings

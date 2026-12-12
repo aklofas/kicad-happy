@@ -1,6 +1,7 @@
 """Keepout rule areas a footprint carries are read and tested like board ones: the footprint that
 carries a keepout is not tested against it (drc_engine.cpp), and a footprint with pads, on a side
-the area covers, but no courtyard there goes untested, counted in one diagnostics line."""
+the area covers, but no courtyard on any side it covers goes untested, counted in one diagnostics
+line."""
 import os
 import sys
 import tempfile
@@ -13,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 from pcb.pipeline import analyze_pcb  # noqa: E402
 
 UNTESTED_SOURCE = "pcb.assembly.analyze_keepout_violations"
-UNTESTED_EFFECT = "not tested against footprint keepouts"
+UNTESTED_EFFECT = "not tested against keepouts that disallow footprints"
 
 _LAYERS = ('(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) '
            '(44 "Edge.Cuts" user) (46 "B.CrtYd" user) (47 "F.CrtYd" user))')
@@ -157,18 +158,24 @@ class FootprintKeepouts(unittest.TestCase):
                          ["1 footprint(s) without a courtyard on the keepout's side"])
 
     def test_part_on_the_other_side_of_a_front_keepout_is_not_counted(self):
-        # R1 sits on the back with a back courtyard: the front area's test never reaches it
+        # R1 sits on the back with a back courtyard: the front area's test never reaches it;
+        # the courtyard-less front R2 is the one counted
         result = _analyze(_board([_fp("U1", "(at 100 100 90)", children=_area(KO_BOARD)),
-                                  _fp("R1", "(at 100 93)", side="B")]))
+                                  _fp("R1", "(at 100 93)", side="B"),
+                                  _fp("R2", "(at 120 120)", courtyard=False)]))
         self.assertEqual(_ko001(result), [])
-        self.assertEqual(_untested(result), [])
+        self.assertEqual([d["message"] for d in _untested(result)],
+                         ["1 footprint(s) without a courtyard on the keepout's side"])
 
     def test_front_part_under_a_back_keepout_is_not_counted(self):
+        # the courtyard-less back R2 is the one counted
         result = _analyze(_board([_fp("U1", "(at 100 100 90)",
                                       children=_area(KO_BOARD, layers='"B.Cu"')),
-                                  _fp("R1", "(at 100 93)", courtyard=False)]))
+                                  _fp("R1", "(at 100 93)", courtyard=False),
+                                  _fp("R2", "(at 120 120)", courtyard=False, side="B")]))
         self.assertEqual(_ko001(result), [])
-        self.assertEqual(_untested(result), [])
+        self.assertEqual([d["message"] for d in _untested(result)],
+                         ["1 footprint(s) without a courtyard on the keepout's side"])
 
     def test_back_part_without_a_courtyard_under_a_two_sided_keepout_is_counted(self):
         result = _analyze(_board([_fp("U1", "(at 100 100 90)",
