@@ -283,6 +283,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - PCB: KiCad 11 ellipses and elliptical arcs are read on Edge.Cuts, courtyards and copper.
 - KiCad 10 projects: bus aliases defined in the project file (`.kicad_pro`) now join their members' nets, as KiCad does; a sheet's own alias with the same name still wins.
 - Readers that split a net name into words (chip selects, I2C lines, return and reference nets, SuperSpeed lanes) read it as KiCad shows it, so `GPIO8/CS` counts as a chip select.
+- KiCad 5 schematics: a `/` inside a label is part of the net's name (shown as `{slash}` in net names, as KiCad 6 and later name it), so `TDIS/GND` is no longer read as a rail and `GND/11.6A` reads as ground.
 
 ### Documentation
 

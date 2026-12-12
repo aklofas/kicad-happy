@@ -1,6 +1,6 @@
 # tools/tests/test_net_leaf.py
-"""net_leaf: behind a path of sheet ids everything is the label (a KiCad 5 label can hold a
-'/'); any other path is split at its last '/'. Net classes read the net's own name."""
+"""net_leaf: a path is split at its last '/'; a '/' inside a label is escaped (``{slash}``),
+as KiCad names the net, so it stays in the label. Net classes read the net's own name."""
 import sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,8 +14,9 @@ UUID = "0b3f2a1c-4d5e-4f60-8a7b-9c0d1e2f3a4b"
 
 class NetLeaf(unittest.TestCase):
     def test_label_holding_a_slash_behind_sheet_ids_is_whole(self):
-        self.assertEqual(net_leaf("/54E8D6A6/I2S_MCLKC/D3"), "I2S_MCLKC/D3")
-        self.assertEqual(net_leaf("/5553F933/5553F9A1/20/A6"), "20/A6")
+        self.assertEqual(net_leaf("/54E8D6A6/I2S_MCLKC{slash}D3"), "I2S_MCLKC{slash}D3")
+        self.assertEqual(net_leaf("/5553F933/5553F9A1/20{slash}A6"), "20{slash}A6")
+        self.assertEqual(net_leaf("/DEADBEEF/Sub/SDA"), "SDA")
 
     def test_plain_paths_split_at_the_last_slash(self):
         self.assertEqual(net_leaf("/Power/3V3"), "3V3")
