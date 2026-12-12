@@ -292,6 +292,7 @@ class PcbChecks:
     keepout_violations: Any
     via_in_pad: Any
     edge_via: Any
+    diagnostics: list = field(default_factory=list)
 
 
 @dataclass
@@ -461,7 +462,8 @@ def run_facts(board: BoardData, *, include_trace_segments: bool, return_path_rad
             stackup=_stackup,
             reference_changes=reference_changes)
 
-    keepout_zones = _extract_keepout_zones(zones, footprints)
+    keepout_zones = _extract_keepout_zones(
+        zones + reader.extract_footprint_rule_areas(root), footprints)
 
     return PcbFacts(
         connectivity=connectivity,
@@ -567,9 +569,12 @@ def run_checks(board: BoardData, facts: PcbFacts, *, include_trace_segments: boo
     silkscreen_overlaps = analyze_silkscreen_pad_overlaps(
         footprints, silkscreen.get("board_texts", []))
 
+    # a check's diagnostics stay off the board, which this phase does not mutate
+    diagnostics: list = []
     keepout_list = facts.keepout_zones
     keepout_violations = ([] if 'items_not_allowed' in ignored_checks
-                          else analyze_keepout_violations(footprints, vias, keepout_list))
+                          else analyze_keepout_violations(footprints, vias, keepout_list,
+                                                          diagnostics))
 
     via_in_pad = None
     edge_via = None
@@ -598,6 +603,7 @@ def run_checks(board: BoardData, facts: PcbFacts, *, include_trace_segments: boo
         keepout_violations=keepout_violations,
         via_in_pad=via_in_pad,
         edge_via=edge_via,
+        diagnostics=diagnostics,
     )
 
 

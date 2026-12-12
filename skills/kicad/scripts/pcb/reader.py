@@ -1499,6 +1499,57 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
     return zones, zone_fills
 
 
+def _zone_to_board(zone: list, place: tuple) -> list:
+    """A copy of a footprint's zone node with its points ((xy x y) and an outline arc's start,
+    mid and end) moved from the footprint's frame to board coordinates."""
+    if not isinstance(zone, list) or not zone:
+        return zone
+    if zone[0] == "xy" and len(zone) >= 3:
+        try:
+            x, y = fp_local_to_board(place, float(zone[1]), float(zone[2]))
+        except (TypeError, ValueError):
+            return list(zone)
+        return ["xy", x, y] + zone[3:]
+    if zone[0] == "arc":
+        out = ["arc"]
+        for p in zone[1:]:
+            if isinstance(p, list) and len(p) >= 3 and p[0] in ("start", "mid", "end"):
+                p = [p[0]] + _zone_to_board(["xy"] + p[1:], place)[1:]
+            out.append(p)
+        return out
+    return [_zone_to_board(child, place) for child in zone]
+
+
+def extract_footprint_rule_areas(root: list) -> list[dict]:
+    """Keepout rule areas the footprints carry, read as extract_zones reads board ones, each with
+    ``_owner`` = the footprint's index in file order (extract_footprints' order).
+
+    A footprint's zone points are in board coordinates before format 20260616 and in the
+    footprint's frame from it, by the largest version KiCad has parsed so far
+    (pcb_io_kicad_sexpr_parser.cpp parseFOOTPRINT_unchecked, FIRST_FP_AFFINE_TRANSFORM)."""
+    # the board's net declarations decide how an area's net token reads
+    nets = [c for c in root if isinstance(c, list) and c and c[0] == "net"]
+    version = _file_version(root)
+    areas = []
+    for idx, fp in enumerate(_footprint_nodes(root)):
+        try:
+            version = max(version, int(get_value(fp, "version")))
+        except (TypeError, ValueError):
+            pass
+        nodes = [z for z in find_all(fp, "zone") if find_first(z, "keepout")]
+        if not nodes:
+            continue
+        if version >= 20260616:
+            place = fp_placement(fp)
+            nodes = [_zone_to_board(z, place) for z in nodes]
+        zones, _ = extract_zones(["kicad_pcb"] + nets + nodes)
+        for z in zones:
+            if z.get("is_keepout"):
+                z["_owner"] = idx
+                areas.append(z)
+    return areas
+
+
 def _extract_keepout_zones(zones: list[dict],
                            footprints: list[dict]) -> list[dict]:
     """Surface keepout/rule areas as a dedicated section.
@@ -1525,6 +1576,8 @@ def _extract_keepout_zones(zones: list[dict],
         }
         if z.get('_outline_polys'):
             entry['_outline_polys'] = z['_outline_polys']
+        if z.get('_owner') is not None:
+            entry['_owner'] = z['_owner']
         # Find footprints near this keepout zone
         if bbox and len(bbox) == 4:
             margin = 5.0  # mm

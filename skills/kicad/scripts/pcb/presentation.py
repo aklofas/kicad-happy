@@ -209,7 +209,7 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
     pcb.pipeline.BoardData and *analyses* a pcb.pipeline.PcbAnalyses.
     """
     facts, checks = analyses.facts, analyses.checks
-    diagnostics: list = list(board.diagnostics)
+    diagnostics: list = list(board.diagnostics) + checks.diagnostics
     layers = board.layers
     setup = board.setup
     net_names = board.net_names
@@ -301,7 +301,7 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
             **({"via_analysis": via_analysis} if via_analysis else {}),
         },
         "zones": [{k: v for k, v in z.items() if k != "_outline_polys"} for z in zones],
-        "keepout_zones": [{k: v for k, v in kz.items() if k != "_outline_polys"}
+        "keepout_zones": [{k: v for k, v in kz.items() if not k.startswith("_")}
                           for kz in facts.keepout_zones],
         "connectivity": connectivity,
         "net_lengths": net_lengths,

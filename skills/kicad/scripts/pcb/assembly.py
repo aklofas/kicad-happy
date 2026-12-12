@@ -5,6 +5,7 @@ import math
 import re
 
 from kicad_core.classify import is_touch_pad
+from kicad_core.diagnostics import record
 from kicad_core.hotloop import polygon_loop_area
 from kicad_core.netnames import IC_SIGNAL_PIN_TYPES, is_ground_name, is_power_net_name, unbracket
 from pcb.geometry import (_outline_shape_points, _refined_overlap_mm2, _signed_depth,
@@ -1246,6 +1247,12 @@ def _courtyard_meets_area(fp: dict, crtyd_layers: list[str], bbox: list, polys: 
     return False
 
 
+def _has_courtyard_on(fp: dict, crtyd_layers: list[str]) -> bool:
+    """True when the footprint has a readable courtyard on one of ``crtyd_layers``."""
+    sides = _courtyard_sides(fp)
+    return any((sides.get(layer) or {}).get("polys") for layer in crtyd_layers)
+
+
 # KiCad shrinks a rule area by its DRC epsilon before the keepout test, so touching is legal
 _AREA_EPSILON_MM = 0.0005
 
@@ -1256,7 +1263,8 @@ def _via_meets_area(vx: float, vy: float, radius: float, polys: list) -> bool:
 
 
 def analyze_keepout_violations(footprints: list[dict], vias: dict,
-                                keepout_zones: list[dict]) -> list[dict]:
+                                keepout_zones: list[dict],
+                                diagnostics: list | None = None) -> list[dict]:
     """KO-001: Check for components or through vias inside keepout zones.
 
     As KiCad does, the test uses the area outline (cut-outs left out): a through via is inside
@@ -1264,12 +1272,16 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
     area covers does.
     A rule area's "vias" restriction prohibits through vias only (KiCad's DRC_DISALLOW_VIAS);
     a through via spans every copper layer, so it meets any area on a copper layer.
+    A footprint's own rule area never applies to that footprint (drc_engine.cpp, the
+    DISALLOW_CONSTRAINT owner test). A footprint without a courtyard on the area's side is not
+    tested (pcbexpr_functions.cpp collidesWithArea); one diagnostic counts those with pads.
     """
     findings: list[dict] = []
     if not keepout_zones:
         return findings
 
     via_list = vias.get("vias", [])
+    untested: set = set()
 
     for kz in keepout_zones:
         bbox = kz.get("bounding_box")
@@ -1285,8 +1297,15 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
         # Check footprints
         crtyd_layers = _area_courtyard_layers(kz_layers)
         if _prohibits(restrictions, "footprints") and crtyd_layers:
-            for fp in footprints:
+            for fp_idx, fp in enumerate(footprints):
                 ref = fp.get("reference", "")
+                if fp_idx == kz.get("_owner"):
+                    continue
+                if not _has_courtyard_on(fp, crtyd_layers):
+                    # a logo or other padless footprint has nothing to keep out
+                    if fp.get("pads"):
+                        untested.add(fp_idx)
+                    continue
                 if _courtyard_meets_area(fp, crtyd_layers, bbox, polys):
                     findings.append({
                         "component": ref,
@@ -1338,4 +1357,8 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
                         "report_context": {"section": "Placement", "impact": "Design rule violation", "standard_ref": ""},
                     })
 
-    return findings[:50]
+    if untested:
+        record(diagnostics, "pcb.assembly.analyze_keepout_violations",
+               ValueError(f"{len(untested)} footprint(s) without a courtyard on the keepout's side"),
+               "not tested against footprint keepouts")
+    return findings
