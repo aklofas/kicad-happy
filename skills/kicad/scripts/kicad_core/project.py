@@ -231,6 +231,28 @@ def unknown_variant_error(variant: str, pro: dict | None) -> str | None:
     return f"unknown variant {variant!r} (the project defines: {', '.join(names)})"
 
 
+def project_bus_aliases(pro: dict | None) -> list[dict]:
+    """The bus aliases a KiCad 10 project defines (``schematic.bus_aliases``), as
+    ``[{"name", "members"}]`` in name order. As KiCad reads them (project_file.cpp, the
+    ``schematic.bus_aliases`` parameter, into a std::map by emplace): names and members
+    stripped, empty ones dropped, an entry whose members are not a list skipped, and of two
+    names that strip alike the first in key order kept. Members are escaped as net names, as
+    KiCad escapes them where it expands the alias (sch_connection.cpp ConfigureFromLabel)."""
+    sch = pro.get("schematic") if isinstance(pro, dict) else None
+    table = sch.get("bus_aliases") if isinstance(sch, dict) else None
+    if not isinstance(table, dict):
+        return []
+    aliases: dict[str, list[str]] = {}
+    for key in sorted(table):
+        members = table[key]
+        name = key.strip()
+        if not isinstance(members, list) or not name or name in aliases:
+            continue
+        aliases[name] = [_sexp.net_name_escape(m.strip()) for m in members
+                         if isinstance(m, str) and m.strip()]
+    return [{"name": name, "members": aliases[name]} for name in sorted(aliases)]
+
+
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 
 

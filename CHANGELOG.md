@@ -281,6 +281,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - PCB: on KiCad 10 boards, nets named like numbers (`+5`, `0`, `-12`) are read as those nets; an unquoted net number still means that net number (`0` = unconnected).
 - PCB: a back-drilled pad or via no longer connects to zones on the layers the back-drill removes (`--full` connectivity).
 - PCB: KiCad 11 ellipses and elliptical arcs are read on Edge.Cuts, courtyards and copper.
+- KiCad 10 projects: bus aliases defined in the project file (`.kicad_pro`) now join their members' nets, as KiCad does; a sheet's own alias with the same name still wins.
 
 ### Documentation
 
