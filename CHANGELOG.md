@@ -280,6 +280,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - PCB: Edge.Cuts ends are joined into the board outline as KiCad joins them, in whole nanometres: a gap of exactly 0.01 mm closes a loop even where floating point puts it just over, and a loop that needs two such gaps to close stays open, as in KiCad.
 - PCB: on KiCad 10 boards, nets named like numbers (`+5`, `0`, `-12`) are read as those nets; an unquoted net number still means that net number (`0` = unconnected).
 - PCB: a back-drilled pad or via no longer connects to zones on the layers the back-drill removes (`--full` connectivity).
+- PCB: KiCad 11 ellipses and elliptical arcs are read on Edge.Cuts, courtyards and copper.
 
 ### Documentation
 

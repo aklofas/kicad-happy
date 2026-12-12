@@ -684,12 +684,30 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
         def _fp_to_abs(lx: float, ly: float) -> tuple[float, float]:
             return fp_local_to_board(place, lx, ly)
 
-        for gtype in ("fp_line", "fp_rect", "fp_circle", "fp_poly", "fp_arc"):
+        for gtype in ("fp_line", "fp_rect", "fp_circle", "fp_poly", "fp_arc", "fp_ellipse",
+                      "fp_ellipse_arc"):
             for item in find_all(fp, gtype):
                 item_layer = get_value(item, "layer")
                 if not item_layer or "CrtYd" not in item_layer:
                     continue
                 side_segs = crtyd_segs.setdefault(item_layer, [])
+                if gtype in ("fp_ellipse", "fp_ellipse_arc"):
+                    try:
+                        geo = ellipse_points(item)
+                    except (TypeError, ValueError):
+                        geo = None
+                    if not geo:
+                        crtyd_unchainable = True
+                        continue
+                    line = [_fp_to_abs(px, py) for px, py in geo[0]]
+                    if geo[1]:
+                        crtyd_polys.append(line)
+                        side_polys.setdefault(item_layer, []).append(line)
+                    else:
+                        side_segs.extend(zip(line, line[1:]))
+                    crtyd_pts.extend(line)
+                    side_pts.setdefault(item_layer, []).extend(line)
+                    continue
                 # fp_poly: extract all vertex coordinates
                 if gtype == "fp_poly":
                     pts = find_first(item, "pts")
@@ -1026,6 +1044,49 @@ def _xy(node: list) -> tuple[float, float]:
     return (float(node[1]), float(node[2]))
 
 
+def ellipse_points(item: list) -> tuple[list[tuple[float, float]], bool] | None:
+    """(points, closed) of a KiCad 11 ellipse or elliptical arc: (center) (major_radius)
+    (minor_radius) (rotation_angle), plus (start_angle) (end_angle) on an arc, in degrees on the
+    ellipse's own parameter. KiCad evaluates centre + (a cos t cos R - b sin t sin R,
+    a cos t sin R + b sin t cos R) in board coordinates (shape_ellipse.cpp), so the rotation is
+    used as written. Chords stay within 5 um of the curve (at most 128)."""
+    c = find_first(item, "center")
+    a, b = float(get_value(item, "major_radius")), float(get_value(item, "minor_radius"))
+    if not c or not (a > 0 and b > 0):
+        return None
+    cx, cy = float(c[1]), float(c[2])
+    rot = math.radians(float(get_value(item, "rotation_angle") or 0))
+    cr, sr = math.cos(rot), math.sin(rot)
+    closed = get_value(item, "start_angle") is None
+    t0, t1 = 0.0, 2.0 * math.pi
+    if not closed:
+        t0 = math.radians(float(get_value(item, "start_angle")))
+        t1 = math.radians(float(get_value(item, "end_angle")))
+        if abs(t1 - t0) >= 2.0 * math.pi:
+            t1 = t0 + 2.0 * math.pi
+        elif t1 < t0:
+            t1 += 2.0 * math.pi
+    r_max = max(a, b) ** 2 / min(a, b)  # the largest radius of curvature
+    step = 2.0 * math.acos(max(-1.0, 1.0 - 0.005 / r_max)) if r_max > 0.005 else math.pi
+    n = min(128, max(8, math.ceil((t1 - t0) / step)))
+    pts = []
+    for k in range(n if closed else n + 1):
+        t = t0 + (t1 - t0) * k / n
+        lx, ly = a * math.cos(t), b * math.sin(t)
+        pts.append((cx + lx * cr - ly * sr, cy + lx * sr + ly * cr))
+    return pts, closed
+
+
+def _ellipse_edges(geo, to_board) -> list[dict]:
+    """Outline edges of an ellipse: one closed polygon, or an elliptical arc's chords as lines."""
+    if not geo:
+        return []
+    pts = [list(to_board(px, py)) for px, py in geo[0]]
+    if geo[1]:
+        return [{"type": "polygon", "points": pts}]
+    return [{"type": "line", "start": p, "end": q} for p, q in zip(pts, pts[1:])]
+
+
 def shape_geometry(item: list, gtype: str):
     """(points, closed) of a gr_*/fp_* shape in its file coordinates; None when unusable.
 
@@ -1069,6 +1130,8 @@ def shape_geometry(item: list, gtype: str):
         if kind == "curve":
             pts = find_first(item, "pts")
             return (_bezier_points(pts_coords(pts)), False) if pts else None
+        if kind in ("ellipse", "ellipse_arc"):
+            return ellipse_points(item)
     except (TypeError, ValueError, IndexError):
         return None
     return None
@@ -1123,7 +1186,8 @@ def _custom_pad_primitives(primitives: list | None, x: float, y: float,
     c, s = math.cos(rad), math.sin(rad)
     for prim in primitives[1:]:
         if not (isinstance(prim, list) and prim and prim[0] in (
-                "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve")):
+                "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve",
+                "gr_ellipse", "gr_ellipse_arc")):
             continue
         geo = shape_geometry(prim, prim[0])
         if not geo or not geo[0]:
@@ -1144,7 +1208,8 @@ def extract_copper_graphics(root: list) -> list[dict]:
     shapes a net and its connectivity takes in every copper shape."""
     names_only = _net_names_only(root)
     out = []
-    for gtype in ("gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve"):
+    for gtype in ("gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve",
+                  "gr_ellipse", "gr_ellipse_arc"):
         for item in find_all(root, gtype):
             layer = get_value(item, "layer") or _track_copper_layer(item)
             if not layer or not layer.endswith(".Cu"):
@@ -1722,6 +1787,8 @@ def _fp_edge(item: list, place: tuple) -> list[dict]:
         # a rotated footprint turns the rectangle, so it is kept as its four corners
         return [{"type": "polygon",
                  "points": [board(x, y) for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]}]
+    if kind in ("fp_ellipse", "fp_ellipse_arc"):
+        return _ellipse_edges(ellipse_points(item), board)
     pts = find_first(item, "pts")
     if kind == "fp_poly":
         points = [board(x, y) for x, y in pts_coords(pts)] if pts else []
@@ -1733,7 +1800,8 @@ def _fp_edge(item: list, place: tuple) -> list[dict]:
     return []
 
 
-_FP_EDGE_SHAPES = ("fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve")
+_FP_EDGE_SHAPES = ("fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
+                   "fp_ellipse", "fp_ellipse_arc")
 
 
 def _pad_outside(pad: list, place: tuple, loops: list) -> bool:
@@ -1807,10 +1875,17 @@ def extract_board_outline(root: list) -> dict:
     the shapes footprints draw there (_footprint_edge_cuts)."""
     edges = []
 
-    for item_type in ["gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve"]:
+    for item_type in ["gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve",
+                      "gr_ellipse", "gr_ellipse_arc"]:
         for item in find_all(root, item_type):
             layer = get_value(item, "layer")
             if layer != "Edge.Cuts":
+                continue
+            if item_type in ("gr_ellipse", "gr_ellipse_arc"):
+                try:
+                    edges.extend(_ellipse_edges(ellipse_points(item), lambda px, py: [px, py]))
+                except (TypeError, ValueError):
+                    pass
                 continue
 
             if item_type == "gr_line":
