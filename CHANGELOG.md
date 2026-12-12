@@ -277,6 +277,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - PCB: keepout rule areas drawn inside footprints are checked like board keepouts; the footprint that carries a keepout is not reported against it; footprints with pads on a side the keepout covers but no courtyard on any side it covers are counted in the diagnostics as untested. KO-001 lists every violation (it stopped at 50).
 - PCB: the board outline includes Edge.Cuts drawn inside footprints (cut-outs as holes, outline footprints as the outline, as KiCad builds it) and rounded rectangle corners; board size, area and edge-clearance checks use it. A part is not checked against its own footprint's cut-out, and a footprint that draws the outline is not checked against it.
 - PCB: a closed board outline sets the board width and height from its own loops, as KiCad sizes the board: a footprint cut-out that runs past the edge, or a stray zero-length Edge.Cuts line, no longer widens them.
+- PCB: Edge.Cuts ends are joined into the board outline as KiCad joins them, in whole nanometres: a gap of exactly 0.01 mm closes a loop even where floating point puts it just over, and a loop that needs two such gaps to close stays open, as in KiCad.
 
 ### Documentation
 

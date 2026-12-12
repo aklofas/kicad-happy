@@ -64,6 +64,30 @@ class TestOutlineLoops(unittest.TestCase):
         gap[1]["start"] = [10.02, 0]
         self.assertIsNone(outline_loops(gap))
 
+    def test_gap_of_exactly_the_epsilon_closes(self):
+        # a footprint drawn with a 0.01 mm gap and placed at y 78.152827: in float mm the gap
+        # comes out just over 0.01, in KiCad's integer nanometres it is exactly 10,000 and joins
+        y0 = 78.152827
+        loop = [{"type": "line", "start": [0, y0 + 1.81], "end": [0, y0 + 5]},
+                {"type": "line", "start": [0, y0 + 5], "end": [5, y0 + 5]},
+                {"type": "line", "start": [5, y0 + 5], "end": [5, y0 + 1.8]},
+                {"type": "line", "start": [5, y0 + 1.8], "end": [0, y0 + 1.8]}]
+        self.assertGreater((y0 + 1.81) - (y0 + 1.8), 0.01)
+        self.assertEqual(len(outline_loops(loop)), 1)
+
+    def test_only_the_closing_gap_may_be_exactly_the_epsilon(self):
+        # KiCad joins the next shape only when it is closer than the epsilon (KDTree
+        # radiusSearch) and closes a chain at the epsilon (close_enough), growing the chain from
+        # both ends of its first shape: one gap of exactly 0.01 mm closes wherever it is, two do not
+        one = [{"type": "line", "start": [0, 0], "end": [10, 0]},
+               {"type": "line", "start": [10, 0.01], "end": [10, 10]},
+               {"type": "line", "start": [10, 10], "end": [0, 10]},
+               {"type": "line", "start": [0, 10], "end": [0, 0]}]
+        self.assertEqual(len(outline_loops(one)), 1)
+        two = [dict(e) for e in one]
+        two[3] = {"type": "line", "start": [0, 9.99], "end": [0, 0]}
+        self.assertIsNone(outline_loops(two))
+
     def test_cutout_is_off_board(self):
         loops = outline_loops([{"type": "rect", "start": [0, 0], "end": [30, 30]},
                                {"type": "rect", "start": [10, 10], "end": [20, 20]}])
