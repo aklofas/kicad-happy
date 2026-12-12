@@ -50,7 +50,7 @@ from kicad_core.diagnostics import record
 from kicad_core.fields import (merge_unit_fields, symbol_field_map, MPN_FIELD_ALIASES, MPN_FIELD_ALIASES_PRIMARY,
                                MPN_FIELD_ALIASES_GENERIC, DIGIKEY_FIELD_ALIASES,
                                normalize_field_name)
-from kicad_core.instances import tilde_is_empty, variant_overrides
+from kicad_core.instances import alternate_symbol_fields, tilde_is_empty, variant_overrides
 from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
 from kicad_core.sexp import find_all, find_first, get_at, get_value, parse, unescape_quoted
 from kicad_sexp import (atomic_write_text, find_matching_paren, direct_child, direct_value, find_sub_sheet_entries,
@@ -691,6 +691,18 @@ def analyze(
                     if entry[key]:
                         fields[name] = entry[key]
 
+    # The lib_symbols nodes of each sheet whose variants name an alternate library symbol (KiCad 11)
+    lib_nodes: dict[Path, dict] = {}
+
+    def alternate_fields(resolved: Path, block: str, alt_id: str, tilde_empty: bool) -> dict:
+        if resolved not in lib_nodes:
+            root = parse(read(resolved))
+            lib_nodes[resolved] = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
+                                   if len(node) > 1 and isinstance(node[1], str)}
+        node = parse(block)
+        return alternate_symbol_fields(lib_nodes[resolved], get_value(node, "lib_id") or "", alt_id, tilde_empty,
+                                       lib_name=get_value(node, "lib_name") or "")
+
     all_symbols = []
     for sheet in sheets:
         resolved = sheet["file"].resolve()
@@ -717,12 +729,16 @@ def analyze(
                     sym["unit"] = hit["unit"]
                 var = variant_overrides(hit.get("variants"), variant, file_version)
                 if var:
+                    var_fields = var.get("fields", {})
+                    if var.get("symbol_override"):
+                        # The variant's alternate library symbol supplies the fields it does not set
+                        var_fields = {**alternate_fields(resolved, block, var["symbol_override"], tilde_empty),
+                                      **var_fields}
                     # A variant overrides the fields the symbol has; the reference stays
-                    props.update((k, v) for k, v in var.get("fields", {}).items()
-                                 if k in props and k != "Reference")
+                    props.update((k, v) for k, v in var_fields.items() if k in props and k != "Reference")
                     if "in_bom" in var:
                         sym["in_bom"] = var["in_bom"]
-                    if "dnp" in var or "fields" in var:
+                    if "dnp" in var or var_fields:
                         dnp_flag = var.get("dnp", direct_value(block, "dnp") == "yes")
                         sym["dnp"] = dnp_flag or is_dnp("", props)
             if not sheet["in_bom"]:

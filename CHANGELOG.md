@@ -288,6 +288,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Schematic rule areas that mark parts DNP, excluded from the BOM or excluded from the board now apply to the symbols inside them, in the analyzer and the BOM manager, as in KiCad 10 (a part whose only overlap with an area is its field text is not counted yet).
 - KiCad 11 symbols with pin-to-pad maps report each pin on the footprint pad KiCad connects it to.
 - KiCad 11 stacked pin numbers that escape a comma or dash with a backslash are split as KiCad 11 splits them.
+- With `--variant`, a KiCad 11 variant that swaps a part for an alternate library symbol reports the alternate's value, footprint and fields, in the analyzer and the BOM manager.
 
 ### Documentation
 

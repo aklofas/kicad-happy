@@ -13,8 +13,8 @@ from kicad_core.sexp import (find_all, find_first, find_deep, get_value, get_pro
                              parse_file, raw_text, unescape_string)
 from kicad_core.classify import classify_component, classify_connector, classify_ic_function
 from kicad_core.fields import DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, pick_field, pick_mpn
-from kicad_core.instances import (index_instances, inline_instances, instance_variants,
-                                  resolve_indexed, tilde_is_empty, variant_overrides)
+from kicad_core.instances import (alternate_symbol_fields, index_instances, inline_instances,
+                                  instance_variants, resolve_indexed, tilde_is_empty, variant_overrides)
 from kicad_core.pin_maps import lib_pin_maps, pad_map, pin_map_override
 from kicad_core.project import expand_sheet_file
 from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
@@ -903,10 +903,11 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
                 si_by_uuid.setdefault(sym_uuid.lower(), []).append((sheet_path, entry))
         sym_records = cache.setdefault("symbols", {})
 
-    # Rule areas that set a flag reach the symbols they touch (KiCad 10)
+    # Rule areas that set a flag reach the symbols they touch (KiCad 10); a design variant may
+    # name an alternate library symbol (KiCad 11)
     areas = flagged_areas(root)
     lib_nodes = {}
-    if areas:
+    if areas or variant is not None:
         lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
                      if len(node) > 1 and isinstance(node[1], str)}
 
@@ -1027,6 +1028,11 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         sym_def = (lib_symbols.get(lib_name) if lib_name else None) or lib_symbols.get(lib_id, {})
         # A power symbol keeps its own Value: KiCad names its net without the variant
         var_fields = {} if sym_def.get("is_power") else overrides.get("fields", {})
+        if overrides.get("symbol_override") and not sym_def.get("is_power"):
+            # The variant's alternate library symbol supplies each field the variant does not
+            # set (SCH_SYMBOL::GetFieldText); pins and connectivity stay this symbol's
+            var_fields = {**alternate_symbol_fields(lib_nodes, lib_id, overrides["symbol_override"],
+                                                    tilde_empty, lib_name=lib_name), **var_fields}
         if var_fields:
             value = var_fields.get("Value", value)
             footprint = var_fields.get("Footprint", footprint)
