@@ -2,7 +2,7 @@
 Statistics does (a hole inside a board is not subtracted). The file below (two boards, 60 x 40
 and 60 x 20, with a 3.2 mm mounting hole) gives Width 60, Height 65 and Area 3600.00 in
 `kicad-cli pcb export stats` (10.0.8). Outlines KiCad reports as malformed (touching or crossing
-loops, a zero-length line), a single outline and a footprint drawing on Edge.Cuts keep the
+loops, a zero-length line), a single outline and an outline that does not close keep the
 bounding box."""
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "skills" / "emc" / "scripts"))
 from kicad_core.sexp import parse  # noqa: E402
 from pcb.geometry import outline_board_area  # noqa: E402
 from pcb.pipeline import analyze_pcb  # noqa: E402
-from pcb.reader import extract_board_outline, has_footprint_edge_cuts  # noqa: E402
+from pcb.reader import _footprint_edge_cuts, extract_board_outline  # noqa: E402
 from emc_rules import check_via_stitching  # noqa: E402
 
 
@@ -79,11 +79,12 @@ class OutlineBoardArea(unittest.TestCase):
 
 class FootprintEdgeCuts(unittest.TestCase):
     def test_footprint_and_module_drawing_on_edge_cuts(self):
-        self.assertFalse(has_footprint_edge_cuts(parse(board_text(PART.format(extra="")))))
-        self.assertTrue(has_footprint_edge_cuts(parse(board_text(PART.format(extra=EDGE_IN_PART)))))
+        self.assertEqual(_footprint_edge_cuts(parse(board_text(PART.format(extra="")))), [])
+        [(edges, is_hole)] = _footprint_edge_cuts(parse(board_text(PART.format(extra=EDGE_IN_PART))))
+        self.assertEqual((edges[0]["start"], edges[0]["end"], is_hole), ([110, 62], [112, 62], False))
         module = ('  (module R_0603 (layer F.Cu) (at 110 60)\n'
                   '    (fp_line (start 0 2) (end 2 2) (layer Edge.Cuts) (width 0.05)))\n')
-        self.assertTrue(has_footprint_edge_cuts(parse(board_text(PART.format(extra="") + module))))
+        self.assertEqual(len(_footprint_edge_cuts(parse(board_text(PART.format(extra="") + module)))), 1)
 
 
 class AnalyzerBoardArea(unittest.TestCase):

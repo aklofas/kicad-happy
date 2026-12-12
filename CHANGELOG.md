@@ -275,6 +275,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Schematic and cross-analysis findings name a part with an empty Value by its symbol (`U2 (W25Q64)`) instead of printing `U2 ()`.
 - PCB: footprints saved by KiCad 11 with a transform block are placed at their translation, rotation and scale (they were read at the board origin). A scaled footprint gets a diagnostics line: its pad and drill sizes stay the library sizes.
 - PCB: keepout rule areas drawn inside footprints are checked like board keepouts; the footprint that carries a keepout is not reported against it; footprints with pads on a side the keepout covers but no courtyard there are counted in the diagnostics as untested. KO-001 lists every violation (it stopped at 50).
+- PCB: the board outline includes Edge.Cuts drawn inside footprints (cut-outs as holes, outline footprints as the outline, as KiCad builds it) and rounded rectangle corners; board size, area and edge-clearance checks use it. A part is not checked against its own footprint's cut-out, and a footprint that draws the outline is not checked against it.
 
 ### Documentation
 

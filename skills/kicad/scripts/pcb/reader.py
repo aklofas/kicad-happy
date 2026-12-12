@@ -17,7 +17,8 @@ from kicad_core.fields import get_mpn_property
 from kicad_core.model import PcbReaderState
 from pcb.geometry import (
     ZoneFills, _chain_segments, _extract_polygon_coords, _polygon_bbox, _shoelace_area,
-    _shoelace_area_from_coords, _bezier_points, arc_points, pts_coords,
+    _shoelace_area_from_coords, _bezier_points, arc_points, outline_loops, point_in_outline,
+    pts_coords, segment_to_pad_distance,
 )
 
 
@@ -1595,17 +1596,162 @@ def _extract_keepout_zones(zones: list[dict],
     return keepouts
 
 
-def has_footprint_edge_cuts(root: list) -> bool:
-    """True when a footprint draws on Edge.Cuts (the board outline reads gr_* items only)."""
-    for fp in _footprint_nodes(root):
-        for item_type in ("fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve"):
-            if any(get_value(item, "layer") == "Edge.Cuts" for item in find_all(fp, item_type)):
-                return True
-    return False
+def rounded_rect_edges(x1: float, y1: float, x2: float, y2: float, r: float) -> list[dict]:
+    """A rectangle with rounded corners as four lines and four corner arcs (start, mid, end).
+    The radius is clamped to half the shorter side, as KiCad clamps it (eda_shape.cpp
+    EDA_SHAPE::SetCornerRadius); a side that the corners use up leaves no line."""
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    k = r * (1 - 1 / math.sqrt(2))  # a corner arc's mid point sits k in from both sides
+
+    def xy(p):
+        return [round(p[0], 6), round(p[1], 6)]
+
+    def line(a, b):
+        return {"type": "line", "start": xy(a), "end": xy(b)}
+
+    def arc(a, m, b):
+        return {"type": "arc", "start": xy(a), "mid": xy(m), "end": xy(b)}
+
+    edges = [line((x1 + r, y1), (x2 - r, y1)), arc((x2 - r, y1), (x2 - k, y1 + k), (x2, y1 + r)),
+             line((x2, y1 + r), (x2, y2 - r)), arc((x2, y2 - r), (x2 - k, y2 - k), (x2 - r, y2)),
+             line((x2 - r, y2), (x1 + r, y2)), arc((x1 + r, y2), (x1 + k, y2 - k), (x1, y2 - r)),
+             line((x1, y2 - r), (x1, y1 + r)), arc((x1, y1 + r), (x1 + k, y1 + k), (x1 + r, y1))]
+    return [e for e in edges
+            if math.hypot(e["end"][0] - e["start"][0], e["end"][1] - e["start"][1]) > 1e-9]
+
+
+def _shape_radius(item: list) -> float:
+    """The corner radius a rectangle shape gives (KiCad 10's `(radius r)`), 0 when none."""
+    try:
+        r = float(get_value(item, "radius") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return r if math.isfinite(r) and r > 0 else 0.0
+
+
+def _fp_edge(item: list, place: tuple) -> list[dict]:
+    """Outline edges, in board coordinates, of one fp_* shape a footprint draws on Edge.Cuts."""
+    def board(lx, ly):
+        x, y = fp_local_to_board(place, lx, ly)
+        return [round(x, 6), round(y, 6)]
+
+    def node_xy(key):
+        node = find_first(item, key)
+        return float(node[1]), float(node[2])
+
+    kind = item[0]
+    if kind == "fp_line":
+        return [{"type": "line", "start": board(*node_xy("start")), "end": board(*node_xy("end"))}]
+    if kind == "fp_arc":
+        if find_first(item, "mid"):
+            pts = (node_xy("start"), node_xy("mid"), node_xy("end"))
+        else:
+            # KiCad 5: start = centre, end = first point, angle = sweep
+            pts = _legacy_arc_points(node_xy("start"), node_xy("end"),
+                                     float(get_value(item, "angle")))
+        s, m, e = (board(*p) for p in pts)
+        return [{"type": "arc", "start": s, "mid": m, "end": e}]
+    if kind == "fp_circle":
+        return [{"type": "circle", "center": board(*node_xy("center")),
+                 "end": board(*node_xy("end"))}]
+    if kind == "fp_rect":
+        (x1, y1), (x2, y2) = node_xy("start"), node_xy("end")
+        r = _shape_radius(item)
+        if r > 0:
+            edges = rounded_rect_edges(x1, y1, x2, y2, r)
+            for e in edges:
+                for key in ("start", "mid", "end"):
+                    if key in e:
+                        e[key] = board(*e[key])
+            return edges
+        # a rotated footprint turns the rectangle, so it is kept as its four corners
+        return [{"type": "polygon",
+                 "points": [board(x, y) for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))]}]
+    pts = find_first(item, "pts")
+    if kind == "fp_poly":
+        points = [board(x, y) for x, y in pts_coords(pts)] if pts else []
+        return [{"type": "polygon", "points": points}] if points else []
+    if kind == "fp_curve":
+        points = [board(float(xy[1]), float(xy[2])) for xy in (pts or [])[1:]
+                  if isinstance(xy, list) and len(xy) >= 3 and xy[0] == "xy"]
+        return [{"type": "curve", "points": points}] if points else []
+    return []
+
+
+_FP_EDGE_SHAPES = ("fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve")
+
+
+def _pad_outside(pad: list, place: tuple, loops: list) -> bool:
+    """True when a pad's copper does not overlap the area the loops close. KiCad intersects the
+    pad's polygon with the footprint's outline (convert_shape_list_to_polygon.cpp
+    isCopperOutside), so a pad that only touches the outline is outside and a pad that
+    straddles it (a castellated or edge pad) is not."""
+    at = get_at(pad)
+    size = find_first(pad, "size")
+    if not at or not size or len(size) < 3:
+        return False
+    x, y = fp_local_to_board(place, at[0], at[1])
+    if point_in_outline(x, y, loops):
+        return False
+    try:
+        rratio = float(get_value(pad, "roundrect_rratio") or 0.25)
+        # 0.5 um in from each side: a loop running along the pad's edge is not an overlap
+        probe = {"abs_x": x, "abs_y": y, "angle": at[2], "shape": pad[3],
+                 "width": max(float(size[1]) - 0.001, 0.0),
+                 "height": max(float(size[2]) - 0.001, 0.0), "roundrect_rratio": rratio}
+    except (TypeError, ValueError, IndexError):
+        return False
+    reach = math.hypot(probe["width"], probe["height"]) / 2
+    for lp in loops:
+        for (x1, y1), (x2, y2) in zip(lp, lp[1:] + lp[:1]):
+            if (min(x1, x2) > x + reach or max(x1, x2) < x - reach
+                    or min(y1, y2) > y + reach or max(y1, y2) < y - reach):
+                continue
+            if segment_to_pad_distance({"x1": x1, "y1": y1, "x2": x2, "y2": y2}, probe) == 0:
+                return False
+    return True
+
+
+def _footprint_edge_cuts(root: list) -> list[tuple[list[dict], bool]]:
+    """The Edge.Cuts shapes each footprint draws, as outline edges in board coordinates, with
+    whether KiCad makes them holes in the board (convert_shape_list_to_polygon.cpp
+    BuildBoardPolygonOutlines): the shapes close, and they form more than one outline (holes
+    nested in an outline do not count) or a pad of the footprint lies outside them. Otherwise
+    they join the board's own Edge.Cuts. Each edge carries ``_owner``, the footprint's index in
+    file order (extract_footprints' order)."""
+    groups: list[tuple[list[dict], bool]] = []
+    for owner, fp in enumerate(_footprint_nodes(root)):
+        items = [c for c in fp if isinstance(c, list) and c and c[0] in _FP_EDGE_SHAPES
+                 and get_value(c, "layer") == "Edge.Cuts"]
+        if not items:
+            continue
+        place = fp_placement(fp)
+        edges: list[dict] = []
+        for item in items:
+            try:
+                edges.extend(_fp_edge(item, place))
+            except (TypeError, ValueError, IndexError):
+                continue
+        loops = outline_loops(edges) if edges else None
+        is_hole = False
+        if loops:
+            # KiCad counts outlines, not the holes nested in them (SHAPE_POLY_SET::OutlineCount)
+            outlines = sum(1 for i, lp in enumerate(loops)
+                           if sum(point_in_outline(lp[0][0], lp[0][1], [o])
+                                  for j, o in enumerate(loops) if j != i) % 2 == 0)
+            is_hole = outlines > 1 or any(_pad_outside(pad, place, loops)
+                                          for pad in find_all(fp, "pad") if len(pad) > 3)
+        for e in edges:
+            e["_owner"] = owner
+        groups.append((edges, is_hole))
+    return groups
 
 
 def extract_board_outline(root: list) -> dict:
-    """Extract board outline from Edge.Cuts layer."""
+    """Extract the board outline from the Edge.Cuts layer: the board's own gr_* shapes, then
+    the shapes footprints draw there (_footprint_edge_cuts)."""
     edges = []
 
     for item_type in ["gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve"]:
@@ -1645,7 +1791,11 @@ def extract_board_outline(root: list) -> dict:
             elif item_type == "gr_rect":
                 start = find_first(item, "start")
                 end = find_first(item, "end")
-                if start and end:
+                if start and end and _shape_radius(item) > 0:
+                    edges.extend(rounded_rect_edges(float(start[1]), float(start[2]),
+                                                    float(end[1]), float(end[2]),
+                                                    _shape_radius(item)))
+                elif start and end:
                     edges.append({
                         "type": "rect",
                         "start": [float(start[1]), float(start[2])],
@@ -1675,6 +1825,21 @@ def extract_board_outline(root: list) -> dict:
                             points.append([float(xy[1]), float(xy[2])])
                     if points:
                         edges.append({"type": "curve", "points": points})
+
+    fp_groups = _footprint_edge_cuts(root)
+    for fp_edges, is_hole in fp_groups:
+        if not is_hole:
+            edges.extend(fp_edges)
+    # A footprint's cut-out goes into the board outline that holds its first point; one outside
+    # every outline is left out (BuildBoardPolygonOutlines, PointInside). An outline that does
+    # not close holds nothing to test, so its cut-outs stay with its edges.
+    holes = [fp_edges for fp_edges, is_hole in fp_groups if is_hole]
+    if holes and edges:
+        board_loops = outline_loops(edges)
+        for fp_edges in holes:
+            first = outline_loops(fp_edges)[0][0]
+            if board_loops is None or point_in_outline(first[0], first[1], board_loops):
+                edges.extend(fp_edges)
 
     # Compute bounding box from all edge points
     all_x = []

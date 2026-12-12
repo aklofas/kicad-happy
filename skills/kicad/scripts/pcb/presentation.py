@@ -285,7 +285,8 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
         "setup": setup,
         "nets": {str(k): v for k, v in net_names.items() if v},  # net_id -> net_name
         "net_name_to_id": {v: k for k, v in net_names.items() if v},  # net_name -> net_id
-        "board_outline": outline,
+        "board_outline": {**outline, "edges": [{k: v for k, v in e.items() if not k.startswith("_")}
+                                               for e in outline.get("edges") or []]},
         "component_groups": component_groups,
         "footprints": footprint_summary,
         "tracks": {

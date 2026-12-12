@@ -171,16 +171,13 @@ class BoardData:
     board_area_mm2: float | None = None
 
 
-def _board_area(root: list, outline: dict) -> float | None:
+def _board_area(outline: dict) -> float | None:
     """The outline's bounding-box area, or the summed area of the outer outlines when Edge.Cuts
-    holds several boards (a footprint drawing on Edge.Cuts keeps the bounding box: that part of
-    the outline is not read)."""
+    holds several boards."""
     bbox = outline.get("bounding_box")
     if not bbox:
         return None
-    area = None
-    if not reader.has_footprint_edge_cuts(root):
-        area = outline_board_area(outline.get("edges") or [])
+    area = outline_board_area(outline.get("edges") or [])
     return area if area is not None else bbox["width"] * bbox["height"]
 
 
@@ -239,7 +236,7 @@ def read_board(path: str, *, state: PcbReaderState | None = None) -> BoardData:
                      footprints=footprints, tracks=tracks, vias=vias, zones=zones,
                      zone_fills=zone_fills, outline=outline, state=state,
                      diagnostics=diagnostics, graphics=graphics,
-                     board_area_mm2=_board_area(root, outline))
+                     board_area_mm2=_board_area(outline))
 
 
 @dataclass

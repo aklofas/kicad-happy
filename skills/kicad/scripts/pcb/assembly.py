@@ -443,10 +443,22 @@ def analyze_placement(footprints: list[dict], outline: dict, *,
     if bbox:
         bx_min, by_min = bbox["min_x"], bbox["min_y"]
         bx_max, by_max = bbox["max_x"], bbox["max_y"]
-        for fp in footprints:
+        owners = {e["_owner"] for e in edges if "_owner" in e}
+        for fp_idx, fp in enumerate(footprints):
             if not fp.get("reference"):
                 continue
-            if loops:
+            if loops and fp_idx in owners:
+                own_loops = outline_loops([e for e in edges if e.get("_owner") == fp_idx])
+                rest = [e for e in edges if e.get("_owner") != fp_idx]
+                rest_loops = outline_loops(rest)
+                # A footprint whose Edge.Cuts are part of the board's outline (an outline, corner
+                # or tab footprint) is not checked against it; its own cut-out inside the board
+                # (a reverse-mount LED's hole) is not an edge it sits too close to.
+                if not (own_loops and rest_loops and all(
+                        point_in_outline(lp[0][0], lp[0][1], rest_loops) for lp in own_loops)):
+                    continue
+                min_edge, is_off_board = _outline_clearance(fp, rest_loops, rest, _edge_boxes(rest))
+            elif loops:
                 min_edge, is_off_board = _outline_clearance(fp, loops, edges, edge_boxes)
             else:
                 min_edge, is_off_board = _bbox_clearance(fp, bx_min, by_min, bx_max, by_max)
