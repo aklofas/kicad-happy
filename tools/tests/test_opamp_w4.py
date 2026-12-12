@@ -270,6 +270,40 @@ class UnnamedPins(unittest.TestCase):
         self.assertEqual(sd.detect_rc_filters(ctx, [], [], oa), [])
         self.assertTrue(sd.detect_rc_filters(ctx, [], [], []))
 
+    @staticmethod
+    def _dual_nets():
+        # TL072 halves: unit 1 on pins 1 / 2 / 3, unit 2 on pins 5 / 6 / 7, every pin unnamed
+        def half(out, inn, inp, tag):
+            return {f"GND{tag}": [("U1", inp, "", "input")],
+                    f"OUT{tag}": [("U1", out, "", "output"), _p(f"RF{tag}", "1")],
+                    f"INN{tag}": [("U1", inn, "", "input"), _p(f"RF{tag}", "2"), _p(f"RI{tag}", "2")],
+                    f"SIG{tag}": [_p(f"RI{tag}", "1")]}
+        nets = {**half("1", "2", "3", "A"), **half("7", "6", "5", "B")}
+        comps = [_oa("U1", unit=1), _oa("U1", unit=2)]
+        for t in "AB":
+            comps += [_r(f"RF{t}", "100k"), _r(f"RI{t}", "10k")]
+        return comps, nets
+
+    def test_dual_without_unit_pin_lists_is_not_read_from_unnamed_pins(self):
+        comps, nets = self._dual_nets()
+        oa = _opamps(comps, nets)
+        self.assertEqual([o["configuration"] for o in oa if o["configuration"] != "unknown"], [])
+
+    def test_dual_with_unit_pin_lists_is_read_per_unit(self):
+        comps, nets = self._dual_nets()
+        lib = {"Amplifier_Operational:TL071": {"unit_pins": {
+            1: [{"number": "1"}, {"number": "2"}, {"number": "3"}],
+            2: [{"number": "5"}, {"number": "6"}, {"number": "7"}]}}}
+        oa = _opamps(comps, nets, lib)
+        self.assertEqual(sorted((o["unit"], o["configuration"], o["gain"]) for o in oa),
+                         [(1, "inverting", -10.0), (2, "inverting", -10.0)])
+
+    def test_single_op_amp_without_unit_pin_lists_is_read(self):
+        comps, nets = _inverting("", "")
+        nets["GND"] = [("U1", "3", "", "input")]
+        oa = _opamps(comps, {k: nets[k] for k in ("GND", "OUT", "INN", "SIG")})
+        self.assertEqual([(o["configuration"], o["gain"]) for o in oa], [("inverting", -10.0)])
+
 
 if __name__ == "__main__":
     unittest.main()

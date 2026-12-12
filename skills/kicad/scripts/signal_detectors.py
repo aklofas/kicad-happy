@@ -3281,6 +3281,9 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                             "tsc10", "mcp60", "mcp61", "mcp65")
 
     seen_opamp_units = set()  # (ref, unit) to avoid multi-unit duplicates
+    placed_units: dict[str, set] = {}
+    for c in ctx.components:
+        placed_units.setdefault(c["reference"], set()).add(c.get("unit", 1))
     for ic in [c for c in ctx.components if c["type"] == "ic"]:
         lib = ic.get("lib_id", "").lower()
         val = ic.get("value", "").lower()
@@ -3316,6 +3319,10 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
             if 0 in sym_def["unit_pins"]:
                 unit_pin_nums |= {p["number"] for p in sym_def["unit_pins"][0]}
 
+        # Without the library's per-unit pin lists a multi-unit part's pins cannot be told
+        # apart by unit, so an unnamed pin (read by type and order) is left alone there.
+        units_unknown = unit_pin_nums is None and len(placed_units.get(ref, ())) > 1
+
         # Find op-amp pins: +IN, -IN, OUT
         pos_in = None
         neg_in = None
@@ -3331,6 +3338,8 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     if p["component"] == ref and p["pin_number"] == pnum:
                         pin_name = p.get("pin_name", "").upper()
                         break
+            if not pin_name and units_unknown:
+                continue
             pn = pin_name.replace(" ", "")
             if pn in ("+", "+IN", "IN+", "INP", "V+IN", "NONINVERTING",
                       "NON-INV", "NON-INVERTING", "NI") or \
