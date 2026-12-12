@@ -56,28 +56,74 @@ def _split_alnum(text: str) -> tuple[str, int]:
     return (text[:i], int(text[i:])) if i < len(text) else (text, -1)
 
 
-def _expand_stacked(num: str) -> list[str]:
+# From this file version KiCad writes a backslash before "[ ] , - \" inside a stacked pin
+# number (sch_file_versions.h); KiCad 10.0 splits the notation without honouring them.
+_STACKED_ESCAPES = 20260622
+_STACKED_SPECIAL = "[],-\\"
+
+
+def _split_unescaped(text: str, sep: str, escapes: bool, maxsplit: int = -1) -> list[str]:
+    """*text* split on *sep* as str.split does; with *escapes* a backslash before one of
+    _STACKED_SPECIAL keeps the next character in its part (the parts stay escaped)."""
+    if not escapes:
+        return text.split(sep, maxsplit)
+    parts, start, i = [], 0, 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] in _STACKED_SPECIAL:
+            i += 2
+            continue
+        if text[i] == sep and len(parts) != maxsplit:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _unescape(text: str, escapes: bool) -> str:
+    """*text* without the backslashes that escape a _STACKED_SPECIAL character."""
+    if not escapes or "\\" not in text:
+        return text
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] in _STACKED_SPECIAL:
+            i += 1
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _expand_stacked(num: str, escapes: bool = False) -> list[str]:
     """Pin numbers of a KiCad stacked pin number such as "[1-5]" or "[6,7,9-11]".
 
     As KiCad's ExpandStackedPinNotation: a range needs one alphabetic prefix on both
-    ends and start <= end; malformed notation is the literal text as one number.
+    ends and start <= end; malformed notation is the literal text as one number.  With
+    *escapes* (KiCad 11, common/string_utils.cpp) a backslash before "[ ] , - \\" makes that
+    character part of the number; before any other character it is literal.
     """
     if not (num.startswith("[") and num.endswith("]")):
         return [num]
     out = []
-    for part in num[1:-1].split(","):
+    for part in _split_unescaped(num[1:-1], ",", escapes):
         part = part.strip()
         if not part:
             continue
-        if "-" in part:
-            start, end = (t.strip() for t in part.split("-", 1))
+        ends = _split_unescaped(part, "-", escapes, 1)
+        if len(ends) == 2:
+            start, end = (_unescape(t, escapes).strip() for t in ends)
             (sp, sv), (ep, ev) = _split_alnum(start), _split_alnum(end)
             if sp != ep or sv < 0 or ev < 0 or sv > ev:
                 return [num]
             out.extend(f"{sp}{v}" for v in range(sv, ev + 1))
         else:
-            out.append(part)
+            out.append(_unescape(part, escapes))
     return out or [num]
+
+
+def pin_numbers(pin: dict) -> list[str]:
+    """The contact numbers of library pin *pin* (a stacked pin has several), split as the
+    KiCad that wrote the file splits them."""
+    return pin.get("_numbers") or _expand_stacked(pin["number"])
 
 
 def extract_lib_symbols(root: list) -> dict:
@@ -91,6 +137,10 @@ def extract_lib_symbols(root: list) -> dict:
     if not lib_symbols_node:
         return {}
     tilde_empty = tilde_is_empty(get_value(root, "version"))
+    try:
+        escapes = int(get_value(root, "version")) >= _STACKED_ESCAPES
+    except (TypeError, ValueError):
+        escapes = False
 
     def _parse_single_pin(pin):
         """Parse a single pin S-expression node into a dict."""
@@ -109,6 +159,8 @@ def extract_lib_symbols(root: list) -> dict:
             "offset": list(at) if at else None,
             "hidden": hidden,
         }
+        if escapes and "\\" in pin_num:
+            parsed["_numbers"] = _expand_stacked(pin_num, True)
         alts = {str(c[1]): (str(c[2]) if len(c) > 2 else "")
                 for c in pin if isinstance(c, list) and len(c) >= 2 and c[0] == "alternate"}
         if alts:
@@ -356,7 +408,7 @@ def compute_pin_positions(component: dict, lib_symbols: dict) -> list[Pin]:
 
         # KiCad 11 pin maps: the pin lands on its pad (several for a stacked pad text)
         pads = component.get("_pin_pads")
-        numbers = _expand_stacked(pads[pin_num]) if pads and pin_num in pads else _expand_stacked(pin_num)
+        numbers = _expand_stacked(pads[pin_num], True) if pads and pin_num in pads else pin_numbers(pin)
         for number in numbers:
             entry = {
                 "number": number,
@@ -1080,7 +1132,7 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         # A stacked pin ("[1-5]") counts once per contact, as in KiCad's netlist.
         lib_pins = sym_def.get("pins")
         if lib_pins is not None:
-            lib_pins = [p for p in lib_pins for _ in _expand_stacked(p["number"])]
+            lib_pins = [p for p in lib_pins for _ in pin_numbers(p)]
         comp["type"] = classify_component(ref, lib_id, value, is_power_sym, footprint, in_bom=symbol_in_bom,
                                           description=description, pins=lib_pins)
         # Store ki_keywords for downstream analysis (e.g., P-channel detection)
@@ -1150,7 +1202,7 @@ def _apply_pin_pads(comp: dict, sym_def: dict, override: dict | None) -> None:
         comp["_pin_pads"] = pads
         if comp.get("_jumper_groups"):
             groups, dup = comp["_jumper_groups"]
-            comp["_jumper_groups"] = ([{n for m in g for n in (_expand_stacked(pads[m]) if m in pads else [m])}
+            comp["_jumper_groups"] = ([{n for m in g for n in (_expand_stacked(pads[m], True) if m in pads else [m])}
                                        for g in groups], dup)
 
 

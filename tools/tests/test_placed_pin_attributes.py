@@ -156,6 +156,41 @@ class ExpandStackedTest(unittest.TestCase):
         for text in ("[A1-B3]", "[5-1]", "1]", "[1-5", "[A-B]", "[]", "[,]"):
             self.assertEqual(_expand_stacked(text), [text], text)
 
+    def test_kicad11_escapes(self):
+        # KiCad 11 ExpandStackedPinNotation: a backslash before [ ] , - \ escapes it
+        self.assertEqual(_expand_stacked("[1\\,2,3]", True), ["1,2", "3"])
+        self.assertEqual(_expand_stacked("[A\\-1,B]", True), ["A-1", "B"])
+        self.assertEqual(_expand_stacked("[X\\\\,Y]", True), ["X\\", "Y"])
+        # before any other character the backslash is literal
+        self.assertEqual(_expand_stacked("[A\\B,C]", True), ["A\\B", "C"])
+        self.assertEqual(_expand_stacked("[A\\B,C]"), ["A\\B", "C"])
+        # a range whose end holds an escaped comma is malformed: the literal text
+        self.assertEqual(_expand_stacked("[1-3\\,5]", True), ["[1-3\\,5]"])
+        self.assertEqual(_expand_stacked("[1-5]", True), ["1", "2", "3", "4", "5"])
+        self.assertEqual(_expand_stacked("[6,7,9-11]", True), ["6", "7", "9", "10", "11"])
+
+    def test_escapes_follow_the_file_version(self):
+        # The file text "[1\\,2,3]" reads as [1\,2,3]: KiCad 11 (20261025) splits it as 1,2 and 3,
+        # KiCad 10 (20260306) as 1\, 2 and 3 (both kicad-cli netlists)
+        lib = ('(lib_symbols (symbol "t:S" (in_bom yes) (on_board yes)'
+               f' (property "Reference" "U" (at 0 0 0) {F}) (property "Value" "S" (at 0 0 0) {F})'
+               ' (symbol "S_1_1" (pin passive line (at -5.08 0 0) (length 2.54)'
+               f' (name "P1" {F}) (number "[1\\\\,2,3]" {F})))))')
+        sym = ('(symbol (lib_id "t:S") (at 100 100 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)'
+               ' (uuid "00000000-0000-0000-0000-000000000001")'
+               f' (property "Reference" "U1" (at 0 0 0) {F}) (property "Value" "S" (at 0 0 0) {F})'
+               f' (instances (project "t" (path "/{U}" (reference "U1") (unit 1)))))')
+
+        def numbers(version):
+            text = (f'(kicad_sch (version {version}) (generator "eeschema") (uuid "{U}") (paper "A4")'
+                    f' {lib} {sym} (sheet_instances (path "/" (page "1"))))')
+            with tempfile.TemporaryDirectory() as tmp:
+                (comp,) = parse_single_sheet(_write(tmp, text)).components
+            return [p["number"] for p in comp["pins"]]
+
+        self.assertEqual(numbers(20261025), ["1,2", "3"])
+        self.assertEqual(numbers(20260306), ["1\\", "2", "3"])
+
 
 # --- jumpers and stacked pins in one sheet ---------------------------------------------------
 

@@ -241,6 +241,23 @@ class PinToPadMaps(_Sheet):
         result = self.analyze(self.write((LIB_JMP,), items))
         self.assertEqual(self.pins_by_ref(result)["JP1"], {("A", "JP1_1"), ("B", "JP1_1"), ("C", "JP1_3")})
 
+    def test_escaped_stacked_pad_text_splits_as_kicad_11(self):
+        # Pad text "[3\,4,5]" is the pads 3,4 and 5, "[B\,C]" the one pad B,C, which the jumper group joins
+        q = _lib("Test:Q_ESC", {1: [_pin("B", Q_PINS["B"], pin_type="input"), _pin("C", Q_PINS["C"]),
+                                    _pin("E", Q_PINS["E"])]},
+                 f'(associated_footprints (footprint "{FP3}" (map "m")))'
+                 ' (pin_maps (pin_map "m" (entry "B" "1") (entry "C" "2") (entry "E" "[3\\\\,4,5]")))')
+        jmp = _lib("Test:JMP_ESC", {1: [_pin(n, at) for n, at in JMP_PINS.items()]},
+                   f'(jumper_pin_groups ("1" "2")) (associated_footprints (footprint "{FPJ}" (map "j")))'
+                   ' (pin_maps (pin_map "j" (entry "1" "A") (entry "2" "[B\\\\,C]") (entry "3" "E")))')
+        items = (_place(self.uid, "Test:Q_ESC", "Q1", 40, 40, FP3, Q_PINS)
+                 + _place(self.uid, "Test:JMP_ESC", "JP1", 80, 40, FPJ, JMP_PINS, labelled=("1", "3")))
+        result = self.analyze(self.write((q, jmp), items))
+        got = self.pins_by_ref(result)
+        self.assertEqual(got["Q1"], {("1", "Q1_B"), ("2", "Q1_C"), ("3,4", "Q1_E"), ("5", "Q1_E")})
+        self.assertEqual(got["JP1"], {("A", "JP1_1"), ("B,C", "JP1_1"), ("E", "JP1_3")})
+        self.assertFalse([w for w in result.get("pin_coverage_warnings", []) if w["component"] == "Q1"])
+
     def test_variant_without_an_override_keeps_the_symbols(self):
         items = _place(self.uid, "Device:Q_NPN", "Q1", 40, 40, FP1, Q_PINS,
                        extra='(pin_map_override (mode named_map) (map "map2"))', variant="(dnp yes)")
