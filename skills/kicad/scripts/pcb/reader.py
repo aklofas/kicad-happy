@@ -356,6 +356,48 @@ def _footprint_nodes(root: list) -> list[list]:
             and child[0] in ("footprint", "module")]
 
 
+def fp_placement(fp: list) -> tuple[float, float, float, float, float]:
+    """(x, y, angle, scale_x, scale_y) of a footprint: its (at x y angle), else KiCad 11's
+    (transform (translate x y) (rotate a) (scale sx sy)), which replaces (at) from board format
+    20260616. A scale that is not a positive finite number reads as 1, as KiCad reads it
+    (pcb_io_kicad_sexpr_parser.cpp parseFOOTPRINT_unchecked)."""
+    at = get_at(fp)
+    if at:
+        return at[0], at[1], at[2], 1.0, 1.0
+    tr = find_first(fp, "transform")
+    if not tr:
+        return 0, 0, 0, 1.0, 1.0
+    x = y = angle = 0.0
+    sx = sy = 1.0
+    try:
+        t = find_first(tr, "translate")
+        if t and len(t) >= 3:
+            x, y = float(t[1]), float(t[2])
+        r = find_first(tr, "rotate")
+        if r and len(r) >= 2:
+            angle = float(r[1])
+        s = find_first(tr, "scale")
+        if s and len(s) >= 3:
+            sx, sy = float(s[1]), float(s[2])
+    except (TypeError, ValueError):
+        pass
+    sx = sx if math.isfinite(sx) and sx > 0 else 1.0
+    sy = sy if math.isfinite(sy) and sy > 0 else 1.0
+    return x, y, angle, sx, sy
+
+
+def fp_local_to_board(place: tuple, lx: float, ly: float) -> tuple[float, float]:
+    """A footprint-local point in board coordinates, *place* from fp_placement: scale, then the
+    footprint rotation (clockwise in board coordinates), then the move (TRANSFORM_TRS::Apply)."""
+    x, y, angle, sx, sy = place
+    lx, ly = lx * sx, ly * sy
+    if angle != 0:
+        rad = math.radians(-angle)
+        lx, ly = (lx * math.cos(rad) - ly * math.sin(rad),
+                  lx * math.sin(rad) + ly * math.cos(rad))
+    return (x + lx, y + ly)
+
+
 def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict]:
     """Extract all placed footprints with pad details.
 
@@ -374,8 +416,8 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
         except (TypeError, ValueError):
             pass
         fp_lib = fp[1] if len(fp) > 1 else ""
-        at = get_at(fp)
-        x, y, angle = at if at else (0, 0, 0)
+        place = fp_placement(fp)
+        x, y, angle, scale_x, scale_y = place
 
         layer = get_value(fp, "layer") or "F.Cu"
 
@@ -466,19 +508,11 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
             }
 
             if pad_at:
-                # Pad position is relative to footprint; compute absolute
-                px, py = pad_at[0], pad_at[1]
+                # Pad position is relative to footprint; its angle is already board-absolute.
                 pad_angle = pad_at[2]
-                # KiCad PCB footprint rotations are clockwise in board coords.
-                # Use the negative angle to map local pad offsets into absolute
-                # board space; using +angle mirrors rotated footprints.
-                if angle != 0:
-                    rad = math.radians(-angle)
-                    rpx = px * math.cos(rad) - py * math.sin(rad)
-                    rpy = px * math.sin(rad) + py * math.cos(rad)
-                    px, py = rpx, rpy
-                pad_info["abs_x"] = round(x + px, 4)
-                pad_info["abs_y"] = round(y + py, 4)
+                px, py = fp_local_to_board(place, pad_at[0], pad_at[1])
+                pad_info["abs_x"] = round(px, 4)
+                pad_info["abs_y"] = round(py, 4)
                 if pad_angle != 0:
                     pad_info["angle"] = pad_angle
 
@@ -601,12 +635,7 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
         crtyd_unchainable = False  # an unparseable arc/circle leaves the polygon set incomplete
 
         def _fp_to_abs(lx: float, ly: float) -> tuple[float, float]:
-            if angle != 0:
-                rad = math.radians(-angle)
-                rx = lx * math.cos(rad) - ly * math.sin(rad)
-                ry = lx * math.sin(rad) + ly * math.cos(rad)
-                lx, ly = rx, ry
-            return (x + lx, y + ly)
+            return fp_local_to_board(place, lx, ly)
 
         for gtype in ("fp_line", "fp_rect", "fp_circle", "fp_poly", "fp_arc"):
             for item in find_all(fp, gtype):
@@ -820,6 +849,10 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
                     "rounded": ([[[round(vx_, 3), round(vy_, 3)] for vx_, vy_ in poly]
                                  for poly in _polys] if _polys else None)}
 
+        if (scale_x, scale_y) != (1.0, 1.0):
+            record(diagnostics, "pcb.reader.extract_footprints",
+                   ValueError(f"{ref or fp_lib}: footprint scaled {scale_x:g} x {scale_y:g}"),
+                   "positions scaled; pad sizes and courtyard widths are the unscaled library sizes")
         footprints.append(fp_entry)
 
     return footprints
