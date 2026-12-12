@@ -48,15 +48,16 @@ LIB_PWR_PART = '''(symbol "power:DD4012SA" (pin_names (offset 0)) (exclude_from_
    (pin power_in line (at 0 -5.08 90) (length 2.54) (name "GND") (number "3"))))'''
 
 
-def _lib_one_pin(name, pin_type, hide=False):
-    """A 2.54 mm square body with one pin pointing up from it, tip 3.81 mm above the anchor."""
+def _lib_one_pin(name, pin_type, hide=False, pin_at="0 3.81 270"):
+    """A 2.54 mm square body with one pin, its tip 3.81 mm from the anchor: above it by default,
+    left of it with ``pin_at="-3.81 0 0"``."""
     h = " (hide yes)" if hide else ""
     return (f'(symbol "Test:{name}" (pin_names (offset 0)) (exclude_from_sim no) (in_bom yes) (on_board yes)'
             f' (property "Reference" "U" (at 0 0 0)) (property "Value" "{name}" (at 0 0 0))'
             f' (property "Footprint" "" (at 0 0 0) (hide yes)) (property "Datasheet" "" (at 0 0 0) (hide yes))'
             f' (symbol "{name}_0_1" (rectangle (start -1.27 -1.27) (end 1.27 1.27)'
             f' (stroke (width 0.254) (type default)) (fill (type none))))'
-            f' (symbol "{name}_1_1" (pin {pin_type} line (at 0 3.81 270) (length 2.54){h}'
+            f' (symbol "{name}_1_1" (pin {pin_type} line (at {pin_at}) (length 2.54){h}'
             f' (name "A") (number "1"))))')
 
 
@@ -301,14 +302,25 @@ class RuleAreaFlagsTest(_Sheet):
         self.assertIn("R12", bom)
 
     def test_rotated_and_mirrored_symbol_touches_by_its_placed_box(self):
-        # turned a quarter, the resistor lies along x: pin tip 3.81 mm left of the anchor
+        # One-pin symbols, so the mirror decides which side of the body the pin is on. At 90 deg
+        # mirror x the pin left of the anchor points up onto the area's bottom edge; at 270 deg
+        # mirror y the pin above the anchor points left onto its right edge. Unmirrored, both
+        # pins point away from the area.
+        libs = (LIB_R, _lib_one_pin("PL", "passive", pin_at="-3.81 0 0"), _lib_one_pin("PU", "passive"))
         items = [self.dnp_area()]
-        for ref, angle, mirror, gap, y in (("R1", 90, "x", 0.30, 60), ("R2", 90, "x", 0.50, 70),
-                                            ("R3", 270, "y", 0.30, 80), ("R4", 270, "y", 0.50, 90)):
-            items.append(_part(self.uid, ref, 100 + gap + 3.81, y, path=self.rp, angle=angle, mirror=mirror))
-        comps, _ = self.comps(self.write(items))
-        self.assertEqual({r: comps[r]["dnp"] for r in ("R1", "R2", "R3", "R4")},
-                         {"R1": True, "R2": False, "R3": True, "R4": False})
+        for ref, gap, x in (("U1", 0.30, 60), ("U2", 0.50, 70)):
+            items.append(_part(self.uid, ref, x, 100 + gap + 3.81, path=self.rp, lib_id="Test:PL",
+                               angle=90, mirror="x", pins=("1",)))
+        for ref, gap, y in (("U3", 0.30, 60), ("U4", 0.50, 70)):
+            items.append(_part(self.uid, ref, 100 + gap + 3.81, y, path=self.rp, lib_id="Test:PU",
+                               angle=270, mirror="y", pins=("1",)))
+        path = self.write(items, libs)
+        comps, _ = self.comps(path)
+        self.assertEqual({r: comps[r]["dnp"] for r in ("U1", "U2", "U3", "U4")},
+                         {"U1": True, "U2": False, "U3": True, "U4": False})
+        bom = self.bom(path)
+        self.assertEqual({r: bom[r]["dnp"] for r in ("U1", "U2", "U3", "U4")},
+                         {"U1": True, "U2": False, "U3": True, "U4": False})
 
 
 class PlacedBoxTest(unittest.TestCase):
