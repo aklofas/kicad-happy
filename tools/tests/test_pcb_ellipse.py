@@ -101,6 +101,16 @@ class TestEllipse(unittest.TestCase):
         self.assertAlmostEqual(o["bounding_box"]["width"], 8.0, delta=0.005)
         self.assertAlmostEqual(o["bounding_box"]["height"], 4.0, delta=0.005)
 
+    def test_malformed_ellipses_are_skipped(self):
+        fp = ('(footprint "L:F" (layer "F.Cu") (at 10 10)\n'
+              '  (property "Reference" "U1") (property "Value" "v")\n'
+              '  (fp_ellipse (center 1) (major_radius 4) (minor_radius 2) (rotation_angle 0) '
+              '(layer "F.CrtYd")))\n')
+        board = (_HEAD + '(gr_ellipse (center 1) (major_radius 4) (minor_radius 2) '
+                 '(rotation_angle 0) (layer "Edge.Cuts")) ' + fp + ")")
+        result = analyze_pcb(_write(board))
+        self.assertEqual(result["board_outline"]["edge_count"], 0)
+
     def test_board_without_ellipses_is_unchanged(self):
         o = reader.extract_board_outline(parse(
             _HEAD + '(gr_rect (start 0 0) (end 10 5) (stroke (width 0.1) (type default)) '

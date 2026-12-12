@@ -1052,7 +1052,7 @@ def ellipse_points(item: list) -> tuple[list[tuple[float, float]], bool] | None:
     used as written. Chords stay within 5 um of the curve (at most 128)."""
     c = find_first(item, "center")
     a, b = float(get_value(item, "major_radius")), float(get_value(item, "minor_radius"))
-    if not c or not (a > 0 and b > 0):
+    if not c or len(c) < 3 or not (a > 0 and b > 0):
         return None
     cx, cy = float(c[1]), float(c[2])
     rot = math.radians(float(get_value(item, "rotation_angle") or 0))
