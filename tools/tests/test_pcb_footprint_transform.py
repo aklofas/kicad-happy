@@ -11,7 +11,7 @@ from pcb.pipeline import read_board  # noqa: E402
 
 _dirs = []
 
-SCALE_EFFECT = "positions scaled; pad sizes and courtyard widths are the unscaled library sizes"
+SCALE_EFFECT = "positions and courtyards scaled; pad and drill sizes are the unscaled library sizes"
 
 
 def _board(placement, version=20260901, pad_angle=""):

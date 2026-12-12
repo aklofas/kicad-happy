@@ -852,7 +852,7 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
         if (scale_x, scale_y) != (1.0, 1.0):
             record(diagnostics, "pcb.reader.extract_footprints",
                    ValueError(f"{ref or fp_lib}: footprint scaled {scale_x:g} x {scale_y:g}"),
-                   "positions scaled; pad sizes and courtyard widths are the unscaled library sizes")
+                   "positions and courtyards scaled; pad and drill sizes are the unscaled library sizes")
         footprints.append(fp_entry)
 
     return footprints

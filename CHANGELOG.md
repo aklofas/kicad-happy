@@ -273,7 +273,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A FET whose drain sits on a ground net is no longer reported as having its drain on a power rail.
 - A part in a library named with an oscillator word, other than KiCad's own Oscillator library (an Altium import names the library after the sheet, "Local Oscillator_0_MCP9801_0"), is typed by its own description, and a part matched as an oscillator only by its library or symbol name is not reported as one when its description names another part: a temperature sensor or a flip-flop on such a sheet is no longer an oscillator. A part whose own Value names an oscillator (a SiT8008, a TCXO) is still reported as one.
 - Schematic and cross-analysis findings name a part with an empty Value by its symbol (`U2 (W25Q64)`) instead of printing `U2 ()`.
-- PCB: footprints saved by KiCad 11 with a transform block are placed at their translation, rotation and scale (they were read at the board origin). A scaled footprint gets a diagnostics line: its pad sizes and courtyard widths stay the library sizes.
+- PCB: footprints saved by KiCad 11 with a transform block are placed at their translation, rotation and scale (they were read at the board origin). A scaled footprint gets a diagnostics line: its pad and drill sizes stay the library sizes.
 
 ### Documentation
 
