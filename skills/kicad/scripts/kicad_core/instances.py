@@ -174,6 +174,13 @@ def _pin_slots(node: list) -> tuple[list, int]:
     return sorted(slots), units
 
 
+def _body_styles(node: list) -> int:
+    """Library symbol *node*'s body style count as LIB_SYMBOL::GetBodyStyleCount reads a file
+    that declares it: 2 for ``(body_styles demorgan)``, else the number of names, else 1."""
+    names = [str(token) for token in (find_first(node, "body_styles") or [])[1:]]
+    return 2 if "demorgan" in names else max(1, len(names))
+
+
 def alternate_symbol_fields(lib_nodes: dict, lib_id: str, alt_id: str, tilde_empty: bool, *,
                             lib_name: str = "") -> dict:
     """The fields a design variant's alternate library symbol *alt_id* (a KiCad 11
@@ -184,8 +191,9 @@ def alternate_symbol_fields(lib_nodes: dict, lib_id: str, alt_id: str, tilde_emp
     node is its *lib_name* when it has one, else *lib_id*.  Empty when the alternate is the
     symbol itself or is not in *lib_nodes* (KiCad would then try the symbol libraries), and when
     KiCad refuses it: its pins must match the symbol's (number, unit, body style, position,
-    electrical type; no extra pins) and it needs at least as many units
-    (SCH_SYMBOL::GetVariantLibSymbol, variant_symbol_utils.cpp).  Value, Footprint, Datasheet
+    electrical type; no extra pins), it needs at least as many units and, when the symbol has
+    more than one body style, at least as many body styles (SCH_SYMBOL::GetVariantLibSymbol,
+    variant_symbol_utils.cpp validateCompatibility).  Value, Footprint, Datasheet
     and Description match in any case and the last one counts; another name keeps its first
     field (SCH_IO_KICAD_SEXPR_PARSER::parseProperty).
     """
@@ -195,6 +203,9 @@ def alternate_symbol_fields(lib_nodes: dict, lib_id: str, alt_id: str, tilde_emp
         return {}
     (base_pins, base_units), (alt_pins, alt_units) = _pin_slots(base), _pin_slots(alt)
     if alt_pins != base_pins or alt_units < base_units:
+        return {}
+    base_bodies = _body_styles(base)
+    if base_bodies > 1 and _body_styles(alt) < base_bodies:
         return {}
     canonical = {name.casefold(): name for name in _MANDATORY_FIELDS}
     fields = {}

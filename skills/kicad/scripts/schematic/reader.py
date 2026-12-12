@@ -1026,7 +1026,8 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         if tilde_empty:
             _props = {k: _field(v, True) for k, v in _props.items()}
         sym_def = (lib_symbols.get(lib_name) if lib_name else None) or lib_symbols.get(lib_id, {})
-        # A power symbol keeps its own Value: KiCad names its net without the variant
+        # A power symbol keeps its own Value: KiCad 10 names its net without the variant (KiCad 11
+        # names it by the variant's or the alternate's Value, conn_facts.cpp)
         var_fields = {} if sym_def.get("is_power") else overrides.get("fields", {})
         if overrides.get("symbol_override") and not sym_def.get("is_power"):
             # The variant's alternate library symbol supplies each field the variant does not

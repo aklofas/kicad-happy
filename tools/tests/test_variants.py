@@ -10,10 +10,13 @@ connectivity does not apply variants.
 
 A KiCad 11 variant's symbol_override names an alternate library symbol: its non-empty fields
 fill the placed fields the variant does not set, when its pins match the symbol's (number,
-unit, body style, position, electrical type; no extra pins) and it has at least as many units
+unit, body style, position, electrical type; no extra pins), it has at least as many units and,
+when the symbol has more than one body style, at least as many body styles
 (SCH_SYMBOL::GetVariantLibSymbol, variant_symbol_utils.cpp); pins and pin names stay the
-symbol's.  The expected values match kicad-cli-nightly 10.99 `sch export netlist --variant A`
-and `sch export bom --variant A` on the same sheet."""
+symbol's.  The expected fields match kicad-cli-nightly 10.99 `sch export netlist --variant A`
+and `sch export bom --variant A` on the same sheet.  A power symbol keeps its own Value under a
+variant, the KiCad 10 rule; KiCad 11 names the power net by the variant's or the alternate's
+Value instead."""
 import io, json, os, shutil, sys, tempfile, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -139,6 +142,18 @@ def _q_lib(lib_id, names=("B", "C", "E"), *, e_type="passive", e_at="2.54 -5.08 
             f' (pin {e_type} line (at {e_at}) (length 2.54) (name "{names[2]}") (number "E")){extra_pin}){more})')
 
 
+def _common_pins(lib_id, *, demorgan=False, **kwargs):
+    """_q_lib's pins common to every body style ("<name>_1_0"); with *demorgan* the symbol
+    declares (body_styles demorgan) and draws its two body styles without pins."""
+    short = lib_id.split(":")[1]
+    s = _q_lib(lib_id, **kwargs).replace(f'(symbol "{short}_1_1"', f'(symbol "{short}_1_0"', 1)
+    if demorgan:
+        s = s.replace("(in_bom yes)", "(body_styles demorgan) (in_bom yes)", 1)
+        s = (s[:-1] + f' (symbol "{short}_1_1" (rectangle (start -1 -1) (end 1 1)))'
+             f' (symbol "{short}_1_2" (circle (center 0 0) (radius 1))))')
+    return s
+
+
 ALT_NAMES = ("BASE", "COLL", "EMIT")
 LIB_K11 = (LIB[:-1] + "\n " + "\n ".join([
     _q_lib("Device:Q_NPN"),
@@ -151,6 +166,9 @@ LIB_K11 = (LIB[:-1] + "\n " + "\n ".join([
     _q_lib("Test:Q_TWO", units=2),
     # accepted: E points the other way from the same position (KiCad compares positions only)
     _q_lib("Test:Q_NPN_TURNED", ALT_NAMES, e_at="2.54 -5.08 270", footprint=ALT_FP),
+    # pins common to both body styles: Test:Q_DM declares a De Morgan pair, Test:Q_DM_ALT one
+    _common_pins("Test:Q_DM", demorgan=True, footprint=ALT_FP),
+    _common_pins("Test:Q_DM_ALT", footprint=ALT_FP),
     # a placed symbol's own copy, named by its lib_name: E power_in
     _q_lib("x:Q_NPN_1", e_type="power_in").replace('(symbol "x:Q_NPN_1"', '(symbol "Q_NPN_1"', 1),
     '(symbol "power:+12V" (power) (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))'
@@ -164,7 +182,8 @@ def write_override_project(tmp):
     """KiCad 11 variant A: Q10 swaps to Test:Q_NPN_ALT; Q11, Q13, Q14 to alternates whose pins
     differ (pin type, position, an extra pin); Q12 to Test:Q_NPN_ALT with its own Value field;
     Q15 (Test:Q_TWO, two units) to the one-unit Device:Q_NPN; Q16 to Test:Q_NPN_TURNED; Q17 to
-    its own Device:Q_NPN; Q18 (lib_name Q_NPN_1, E power_in) to Test:Q_NPN_BAD; #PWR2 (+5V) to
+    its own Device:Q_NPN; Q18 (lib_name Q_NPN_1, E power_in) to Test:Q_NPN_BAD; Q19 (De Morgan
+    Test:Q_DM) to the one-body-style Test:Q_DM_ALT and Q20 the other way; #PWR2 (+5V) to
     power:+12V."""
     uid = _Ids()
     rp = "/" + ROOT_UUID
@@ -185,6 +204,8 @@ def write_override_project(tmp):
         _sym(uid, "Q17", "Q_NPN", rp, (180, 20), variant=swap("Device:Q_NPN"), **q),
         _sym(uid, "Q18", "Q_NPN", rp, (200, 20), variant=swap("Test:Q_NPN_BAD"), **q).replace(
             '(lib_id "Device:Q_NPN")', '(lib_name "Q_NPN_1") (lib_id "Device:Q_NPN")', 1),
+        _sym(uid, "Q19", "Q_DM", rp, (220, 20), variant=swap("Test:Q_DM_ALT"), **dict(q, lib_id="Test:Q_DM")),
+        _sym(uid, "Q20", "Q_DM_ALT", rp, (240, 20), variant=swap("Test:Q_DM"), **dict(q, lib_id="Test:Q_DM_ALT")),
         _sym(uid, "#PWR2", "+5V", rp, (160, 20), lib_id="power:+5V", fp="", pins=("1",),
              variant=swap("power:+12V")),
     ]
@@ -314,6 +335,15 @@ class AnalyzerVariantTest(_Project):
                 self.assertEqual((comps[ref]["value"], comps[ref]["footprint"], comps[ref]["description"]),
                                  (value, Q_FP, ""))
 
+    def test_alternate_without_the_bases_body_styles_is_refused(self):
+        comps, _ = self.override_comps("A")
+        self.assertEqual((comps["Q19"]["value"], comps["Q19"]["footprint"], comps["Q19"]["description"]),
+                         ("Q_DM", Q_FP, ""))
+
+    def test_alternate_with_more_body_styles_is_accepted(self):
+        comps, _ = self.override_comps("A")
+        self.assertEqual((comps["Q20"]["value"], comps["Q20"]["footprint"]), ("Q_DM", ALT_FP))
+
     def test_pins_are_matched_against_the_lib_name_copy(self):
         comps, _ = self.override_comps("A")
         self.assertEqual((comps["Q18"]["value"], comps["Q18"]["footprint"]), ("Q_NPN_BAD", ALT_FP))
@@ -342,6 +372,8 @@ class AnalyzerVariantTest(_Project):
                                  ("Q_NPN", Q_FP, ""))
 
     def test_power_symbol_keeps_its_value(self):
+        # The KiCad 10 rule: a power net keeps the symbol's own Value under a variant (KiCad 11
+        # names it by the alternate's)
         _comps, result = self.override_comps("A")
         self.assertIn("+5V", result["nets"])
         self.assertNotIn("+12V", result["nets"])
@@ -377,10 +409,11 @@ class BomManagerVariantTest(_Project):
     def test_symbol_override(self):
         path = self.override_path()
         bom = self.bom("A", path)
-        got = {ref: (bom[ref]["value"], bom[ref]["footprint"]) for ref in ("Q10", "Q11", "Q12", "Q16", "Q17", "Q18")}
+        got = {ref: (bom[ref]["value"], bom[ref]["footprint"])
+               for ref in ("Q10", "Q11", "Q12", "Q16", "Q17", "Q18", "Q19", "Q20")}
         self.assertEqual(got, {"Q10": ("Q_NPN_ALT", ALT_FP), "Q11": ("Q_NPN", Q_FP), "Q12": ("MINE", ALT_FP),
                                "Q16": ("Q_NPN_TURNED", ALT_FP), "Q17": ("Q_NPN", Q_FP),
-                               "Q18": ("Q_NPN_BAD", ALT_FP)})
+                               "Q18": ("Q_NPN_BAD", ALT_FP), "Q19": ("Q_DM", Q_FP), "Q20": ("Q_DM", ALT_FP)})
         self.assertEqual((self.bom(None, path)["Q10"]["value"], self.bom(None, path)["Q10"]["footprint"]),
                          ("Q_NPN", Q_FP))
 
