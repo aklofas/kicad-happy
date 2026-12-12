@@ -284,7 +284,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 10 projects: bus aliases defined in the project file (`.kicad_pro`) now join their members' nets, as KiCad does; a sheet's own alias with the same name still wins.
 - Readers that split a net name into words (chip selects, I2C lines, return and reference nets, SuperSpeed lanes) read it as KiCad shows it, so `GPIO8/CS` counts as a chip select.
 - KiCad 5 schematics: a `/` inside a label is part of the net's name (shown as `{slash}` in net names, as KiCad 6 and later name it), so `TDIS/GND` is no longer read as a rail and `GND/11.6A` reads as ground.
-- Op-amps whose pins have no name (KiCad 10 writes them empty) are detected by pin type, so their feedback capacitors are no longer reported as RC filters.
+- Op-amps whose pins have no name (KiCad 10 writes them empty; KiCad 5 libraries mark them `~`) are detected by pin type, so their feedback capacitors are no longer reported as RC filters.
 - Schematic rule areas that mark parts DNP, excluded from the BOM or excluded from the board now apply to the symbols inside them, in the analyzer and the BOM manager, as in KiCad 10 (a part whose only overlap with an area is its field text is not counted yet).
 
 ### Documentation
