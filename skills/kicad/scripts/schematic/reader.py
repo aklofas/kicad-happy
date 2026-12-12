@@ -16,6 +16,7 @@ from kicad_core.fields import DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, pick_field
 from kicad_core.instances import (index_instances, inline_instances, instance_variants,
                                   resolve_indexed, tilde_is_empty, variant_overrides)
 from kicad_core.project import expand_sheet_file
+from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
 from kicad_core.model import Component, Pin, SheetData
 from kicad_core.textvars import resolve_text_vars, unescape_text_vars
 
@@ -843,6 +844,13 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
                 si_by_uuid.setdefault(sym_uuid.lower(), []).append((sheet_path, entry))
         sym_records = cache.setdefault("symbols", {})
 
+    # Rule areas that set a flag reach the symbols they touch (KiCad 10)
+    areas = flagged_areas(root)
+    lib_nodes = {}
+    if areas:
+        lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
+                     if len(node) > 1 and isinstance(node[1], str)}
+
     # Placed symbols are direct children of root with (symbol (lib_id ...))
     for sym in root:
         if not isinstance(sym, list) or len(sym) == 0 or sym[0] != "symbol":
@@ -972,13 +980,24 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         if "dnp" in overrides:
             dnp_token = "yes" if overrides["dnp"] else "no"
         on_board = overrides.get("on_board", get_value(sym, "on_board") != "no")
+        exclude_from_sim = overrides.get("exclude_from_sim", get_value(sym, "exclude_from_sim") == "yes")
+        if areas:
+            # An area adds its flags over the symbol's and its variant's, never clears one
+            # (SCH_ITEM::ResolveDNP and ResolveExcludedFrom*)
+            lib_node = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(lib_id)
+            box = body_box(lib_node, 1 if unit_num is None else unit_num, body_style) if lib_node else None
+            area_flags = symbol_flags(areas, box and placed_box(box, x, y, angle, mirror_x, mirror_y))
+            if area_flags.get("dnp"):
+                dnp_token = "yes"
+            in_bom = in_bom and area_flags.get("in_bom", True)
+            on_board = on_board and area_flags.get("on_board", True)
+            exclude_from_sim = exclude_from_sim or area_flags.get("exclude_from_sim", False)
         unit_count = sum(1 for u in (sym_def.get("unit_pins") or {}) if u > 0)
         if text_ctx is not None:
             fields = [(name, var_fields.get(name, text))
                       for name, text in _symbol_fields(sym, value, footprint, tilde_empty)]
             flags = {"in_bom": in_bom, "on_board": on_board, "dnp": dnp_token == "yes",
-                     "exclude_from_sim": overrides.get(
-                         "exclude_from_sim", get_value(sym, "exclude_from_sim") == "yes")}
+                     "exclude_from_sim": exclude_from_sim}
             text = SymbolText(fields, ref, unit_num, unit_count, lib_id, sym_def, flags, text_ctx)
             registry = text_ctx.get("registry")
             if registry is not None:

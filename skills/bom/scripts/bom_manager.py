@@ -51,7 +51,8 @@ from kicad_core.fields import (merge_unit_fields, symbol_field_map, MPN_FIELD_AL
                                MPN_FIELD_ALIASES_GENERIC, DIGIKEY_FIELD_ALIASES,
                                normalize_field_name)
 from kicad_core.instances import tilde_is_empty, variant_overrides
-from kicad_core.sexp import get_value, parse, unescape_quoted
+from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
+from kicad_core.sexp import find_all, find_first, get_at, get_value, parse, unescape_quoted
 from kicad_sexp import (atomic_write_text, find_matching_paren, direct_child, direct_value, find_sub_sheet_entries,
                         iter_placed_symbol_blocks, resolved_instance, sheet_variant, symbol_instances_of)
 
@@ -503,9 +504,17 @@ def _library_unit_counts(text: str) -> dict[str, int]:
 
 
 def _placed_symbols(text: str) -> list[tuple[dict, str]]:
-    """(symbol, block) for each placed symbol of one .kicad_sch text, in file order."""
+    """(symbol, block) for each placed symbol of one .kicad_sch text, in file order.  A symbol
+    touched by a flagged rule area carries the area's flags in ``rule_area`` (kicad_core.rule_areas)."""
     tilde_empty = tilde_is_empty(_file_version(text))
     unit_counts = _library_unit_counts(text)
+    areas, lib_nodes = [], {}
+    if "(rule_area" in text:
+        root = parse(text)
+        areas = flagged_areas(root)
+        if areas:
+            lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
+                         if len(node) > 1 and isinstance(node[1], str)}
     out = []
     for start, end, block in extract_placed_symbols(text):
         props = extract_properties(block)
@@ -524,8 +533,23 @@ def _placed_symbols(text: str) -> list[tuple[dict, str]]:
                                           or direct_value(block, "lib_id") or "", 0),
             "uuid": direct_value(block, "uuid") or "",
             "raw_properties": props,
+            "rule_area": _rule_area_flags(block, areas, lib_nodes) if areas else {},
         }, block))
     return out
+
+
+def _rule_area_flags(block: str, areas: list, lib_nodes: dict) -> dict:
+    """The flags the sheet's rule areas set on one placed symbol (kicad_core.rule_areas)."""
+    node = parse(block)
+    lib = lib_nodes.get(get_value(node, "lib_name") or "") or lib_nodes.get(get_value(node, "lib_id") or "")
+    at = get_at(node)
+    if lib is None or not at:
+        return {}
+    mirror = find_first(node, "mirror") or []
+    unit = get_value(node, "unit")
+    body = get_value(node, "body_style") or get_value(node, "convert")
+    box = body_box(lib, int(unit) if unit and unit.isdigit() else 1, int(body) if body and body.isdigit() else 1)
+    return symbol_flags(areas, box and placed_box(box, at[0], at[1], at[2], "x" in mirror, "y" in mirror))
 
 
 def _kicad6_symbol_instances(root_text: str) -> dict[str, dict]:
@@ -704,6 +728,12 @@ def analyze(
             if not sheet["in_bom"]:
                 sym["in_bom"] = False
             if sheet["dnp"]:
+                sym["dnp"] = True
+            # A rule area adds its flags over the symbol's and its variant's (SCH_ITEM::ResolveDNP)
+            area = sym.pop("rule_area")
+            if area.get("in_bom") is False:
+                sym["in_bom"] = False
+            if area.get("dnp"):
                 sym["dnp"] = True
             all_symbols.append(sym)
 
