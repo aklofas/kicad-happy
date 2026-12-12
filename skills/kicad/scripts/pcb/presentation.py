@@ -433,7 +433,8 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
 
         result["tracks"]["segments"] = tracks.get("segments", [])
         result["tracks"]["arcs"] = tracks.get("arcs", [])
-        result["vias"]["vias"] = vias.get("vias", [])
+        result["vias"]["vias"] = [{k: v for k, v in via.items() if not k.startswith("_")}
+                                  for via in vias.get("vias", [])]
 
         # Build copper connectivity graph (requires full track/via data)
         try:

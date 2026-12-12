@@ -290,6 +290,21 @@ def _net_id(val: str | None) -> int:
         return 0
 
 
+def _drill_knockouts(node: list) -> list[list[str]]:
+    """Copper layer spans a back-drill (backdrill, tertiary_drill) bores out of a pad or via.
+    KiCad joins no zone to the pad or via on those layers (connectivity_algo.cpp)."""
+    out = []
+    for tag in ("backdrill", "tertiary_drill"):
+        drill = find_first(node, tag)
+        span = find_first(drill, "layers") if drill else None
+        try:
+            if span and len(span) >= 3 and float(get_value(drill, "size") or 0) > 0:
+                out.append([span[1], span[2]])
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def _net_names_only(root: list) -> bool:
     """True for a board that declares no nets (KiCad 10, format 20251028 on): its net
     references are names, and a name can read as a number ("0", "+5", "-12")."""
@@ -603,6 +618,9 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
 
             if pad_layers and len(pad_layers) > 1:
                 pad_info["layers"] = [l for l in pad_layers[1:] if isinstance(l, str)]
+            knockout = _drill_knockouts(pad)
+            if knockout:
+                pad_info["_knockout"] = knockout
 
             if pad_shape == "roundrect":
                 rratio = get_value(pad, "roundrect_rratio")
@@ -1268,6 +1286,9 @@ def extract_vias(root: list) -> dict:
             via_info["_net_name"] = net_name
         if layers_node and len(layers_node) > 1:
             via_info["layers"] = [l for l in layers_node[1:] if isinstance(l, str)]
+        knockout = _drill_knockouts(via)
+        if knockout:
+            via_info["_knockout"] = knockout
         # KiCad 5 omitted the drill of a via using its net class's drill.
         if not via_info["drill"]:
             if class_drills is None:
