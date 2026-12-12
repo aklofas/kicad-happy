@@ -3331,8 +3331,6 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     if p["component"] == ref and p["pin_number"] == pnum:
                         pin_name = p.get("pin_name", "").upper()
                         break
-            if not pin_name:
-                continue
             pn = pin_name.replace(" ", "")
             if pn in ("+", "+IN", "IN+", "INP", "V+IN", "NONINVERTING",
                       "NON-INV", "NON-INVERTING", "NI") or \

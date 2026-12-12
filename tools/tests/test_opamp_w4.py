@@ -225,5 +225,51 @@ class UnitIdentity(unittest.TestCase):
         self.assertEqual(gain, [(-4.7, -10.0)])
 
 
+def _c(ref, value):
+    return {"reference": ref, "type": "capacitor", "value": value, "lib_id": "Device:C"}
+
+
+def _inverting(in_name, out_name, out_type="output"):
+    """TL071 U1: pin 2 inverting input second in pin order, Rf 100k out -> in, Ri 10k into it."""
+    return ([_oa("U1"), _r("R1", "100k"), _r("R2", "10k")],
+            {"OUT": [("U1", "6", out_name, out_type), _p("R1", "1")],
+             "INN": [("U1", "2", in_name, "input"), _p("R1", "2"), _p("R2", "2")],
+             "SIG": [_p("R2", "1")], "GND": [("U1", "3", in_name, "input")]})
+
+
+class UnnamedPins(unittest.TestCase):
+    def test_unnamed_pins_read_like_tilde_pins(self):
+        # KiCad 10 writes an unnamed pin as "" where KiCad 9 wrote "~"; same circuit, same reading.
+        # Unnamed inputs are told apart by order: the grounded pin 3 first, the feedback pin 2 second.
+        def build(name):
+            comps, nets = _inverting(name, name)
+            ordered = {"GND": nets["GND"], "OUT": nets["OUT"], "INN": nets["INN"], "SIG": nets["SIG"]}
+            return _opamps(comps, ordered)
+        unnamed, tilde = build(""), build("~")
+        self.assertEqual(len(unnamed), 1)
+        self.assertEqual((unnamed[0]["configuration"], unnamed[0]["gain"]), ("inverting", -10.0))
+        self.assertEqual(unnamed, tilde)
+
+    def test_named_inputs_with_an_unnamed_output(self):
+        comps, nets = _inverting("-", "")
+        nets["GND"] = [("U1", "3", "+", "input")]
+        oa = _opamps(comps, nets)
+        self.assertEqual(len(oa), 1)
+        self.assertEqual((oa[0]["configuration"], oa[0]["gain"]), ("inverting", -10.0))
+
+    def test_integrator_cap_is_not_an_rc_filter(self):
+        comps = [_oa("U1"), _c("C1", "100n"), _r("R2", "10k")]
+        nets = {"GND": [("U1", "3", "", "input")],
+                "OUT": [("U1", "6", "", "output"), _p("C1", "1")],
+                "INN": [("U1", "2", "", "input"), _p("C1", "2"), _p("R2", "2")],
+                "SIG": [_p("R2", "1")]}
+        ctx = _ctx(comps, nets)
+        oa = sd.detect_opamp_circuits(ctx)
+        self.assertEqual(len(oa), 1)
+        self.assertEqual(oa[0]["feedback_capacitor"]["ref"], "C1")
+        self.assertEqual(sd.detect_rc_filters(ctx, [], [], oa), [])
+        self.assertTrue(sd.detect_rc_filters(ctx, [], [], []))
+
+
 if __name__ == "__main__":
     unittest.main()
