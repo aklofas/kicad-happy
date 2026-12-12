@@ -1274,7 +1274,8 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
     a through via spans every copper layer, so it meets any area on a copper layer.
     A footprint's own rule area never applies to that footprint (drc_engine.cpp, the
     DISALLOW_CONSTRAINT owner test). A footprint without a courtyard on the area's side is not
-    tested (pcbexpr_functions.cpp collidesWithArea); one diagnostic counts those with pads.
+    tested (pcbexpr_functions.cpp collidesWithArea); one diagnostic counts those with pads that
+    sit on a side the area covers.
     """
     findings: list[dict] = []
     if not keepout_zones:
@@ -1302,8 +1303,10 @@ def analyze_keepout_violations(footprints: list[dict], vias: dict,
                 if fp_idx == kz.get("_owner"):
                     continue
                 if not _has_courtyard_on(fp, crtyd_layers):
-                    # a logo or other padless footprint has nothing to keep out
-                    if fp.get("pads"):
+                    # a logo or other padless footprint has nothing to keep out, and a part on
+                    # the side the area does not cover is outside its test, not missed by it
+                    own = "B.CrtYd" if fp.get("layer") == "B.Cu" else "F.CrtYd"
+                    if fp.get("pads") and own in crtyd_layers:
                         untested.add(fp_idx)
                     continue
                 if _courtyard_meets_area(fp, crtyd_layers, bbox, polys):

@@ -1,6 +1,6 @@
 """Keepout rule areas a footprint carries are read and tested like board ones: the footprint that
-carries a keepout is not tested against it (drc_engine.cpp), and a footprint with pads but no
-courtyard on the area's side goes untested, counted in one diagnostics line."""
+carries a keepout is not tested against it (drc_engine.cpp), and a footprint with pads, on a side
+the area covers, but no courtyard there goes untested, counted in one diagnostics line."""
 import os
 import sys
 import tempfile
@@ -16,7 +16,7 @@ UNTESTED_SOURCE = "pcb.assembly.analyze_keepout_violations"
 UNTESTED_EFFECT = "not tested against footprint keepouts"
 
 _LAYERS = ('(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) '
-           '(44 "Edge.Cuts" user) (47 "F.CrtYd" user))')
+           '(44 "Edge.Cuts" user) (46 "B.CrtYd" user) (47 "F.CrtYd" user))')
 
 
 def _pts(ring):
@@ -28,8 +28,8 @@ def _box(x1, y1, x2, y2):
 
 
 def _area(ring, footprints="not_allowed", vias="allowed", net="(net 0) (net_name \"\")",
-          pts=None):
-    return (f'    (zone {net} (layers "F.Cu") (name "fpko") (hatch edge 0.5)\n'
+          pts=None, layers='"F.Cu"'):
+    return (f'    (zone {net} (layers {layers}) (name "fpko") (hatch edge 0.5)\n'
             f'      (keepout (tracks allowed) (vias {vias}) (pads allowed) (copperpour allowed) '
             f'(footprints {footprints}))\n'
             f'      (polygon {pts or _pts(ring)}))\n')
@@ -41,11 +41,12 @@ def _copper_zone(ring):
             f'      (polygon {_pts(ring)}))\n')
 
 
-def _fp(ref, place, courtyard=True, pads=True, children=""):
+def _fp(ref, place, courtyard=True, pads=True, children="", side="F"):
     crt = ('    (fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type solid)) (fill none) '
-           '(layer "F.CrtYd"))\n') if courtyard else ""
-    pad = '    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask"))\n' if pads else ""
-    return (f'  (footprint "test:{ref}" (layer "F.Cu") {place}\n'
+           f'(layer "{side}.CrtYd"))\n') if courtyard else ""
+    pad = (f'    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "{side}.Cu" "{side}.Mask"))\n'
+           if pads else "")
+    return (f'  (footprint "test:{ref}" (layer "{side}.Cu") {place}\n'
             f'    (property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS"))\n'
             f'{crt}{pad}{children}  )\n')
 
@@ -151,6 +152,29 @@ class FootprintKeepouts(unittest.TestCase):
                                   _fp("G1", "(at 100 93)", courtyard=False, pads=False,
                                       children=logo),
                                   _fp("R1", "(at 120 120)", courtyard=False)]))
+        self.assertEqual(_ko001(result), [])
+        self.assertEqual([d["message"] for d in _untested(result)],
+                         ["1 footprint(s) without a courtyard on the keepout's side"])
+
+    def test_part_on_the_other_side_of_a_front_keepout_is_not_counted(self):
+        # R1 sits on the back with a back courtyard: the front area's test never reaches it
+        result = _analyze(_board([_fp("U1", "(at 100 100 90)", children=_area(KO_BOARD)),
+                                  _fp("R1", "(at 100 93)", side="B")]))
+        self.assertEqual(_ko001(result), [])
+        self.assertEqual(_untested(result), [])
+
+    def test_front_part_under_a_back_keepout_is_not_counted(self):
+        result = _analyze(_board([_fp("U1", "(at 100 100 90)",
+                                      children=_area(KO_BOARD, layers='"B.Cu"')),
+                                  _fp("R1", "(at 100 93)", courtyard=False)]))
+        self.assertEqual(_ko001(result), [])
+        self.assertEqual(_untested(result), [])
+
+    def test_back_part_without_a_courtyard_under_a_two_sided_keepout_is_counted(self):
+        result = _analyze(_board([_fp("U1", "(at 100 100 90)",
+                                      children=_area(KO_BOARD, layers='"F.Cu" "B.Cu"')),
+                                  _fp("R1", "(at 100 93)", courtyard=False, side="B"),
+                                  _fp("R2", "(at 120 120)", side="B")]))
         self.assertEqual(_ko001(result), [])
         self.assertEqual([d["message"] for d in _untested(result)],
                          ["1 footprint(s) without a courtyard on the keepout's side"])
