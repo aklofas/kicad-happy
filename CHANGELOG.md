@@ -286,6 +286,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 5 schematics: a `/` inside a label is part of the net's name (shown as `{slash}` in net names, as KiCad 6 and later name it), so `TDIS/GND` is no longer read as a rail and `GND/11.6A` reads as ground.
 - Op-amps whose pins have no name (KiCad 10 writes them empty; KiCad 5 libraries mark them `~`) are detected by pin type, so their feedback capacitors are no longer reported as RC filters.
 - Schematic rule areas that mark parts DNP, excluded from the BOM or excluded from the board now apply to the symbols inside them, in the analyzer and the BOM manager, as in KiCad 10 (a part whose only overlap with an area is its field text is not counted yet).
+- KiCad 11 symbols with pin-to-pad maps report each pin on the footprint pad KiCad connects it to.
 
 ### Documentation
 

@@ -15,6 +15,7 @@ from kicad_core.classify import classify_component, classify_connector, classify
 from kicad_core.fields import DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, pick_field, pick_mpn
 from kicad_core.instances import (index_instances, inline_instances, instance_variants,
                                   resolve_indexed, tilde_is_empty, variant_overrides)
+from kicad_core.pin_maps import lib_pin_maps, pad_map, pin_map_override
 from kicad_core.project import expand_sheet_file
 from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
 from kicad_core.model import Component, Pin, SheetData
@@ -222,6 +223,9 @@ def extract_lib_symbols(root: list) -> dict:
             "ki_fp_filters": ki_fp_filters,
             "alternates": alternates if alternates else None,
         }
+        maps, assoc = lib_pin_maps(sym)
+        if maps or assoc:
+            symbols[name]["_pin_maps"] = (maps, assoc)
         if jumper_groups or dup_pin_jumpers:
             symbols[name]["_jumper_groups"] = jumper_groups
             symbols[name]["_dup_pin_jumpers"] = dup_pin_jumpers
@@ -350,7 +354,10 @@ def compute_pin_positions(component: dict, lib_symbols: dict) -> list[Pin]:
             base_name = pin_name
             pin_name, pin_type = alt, pin["_alternates"][alt] or pin_type
 
-        for number in _expand_stacked(pin_num):
+        # KiCad 11 pin maps: the pin lands on its pad (several for a stacked pad text)
+        pads = component.get("_pin_pads")
+        numbers = _expand_stacked(pads[pin_num]) if pads and pin_num in pads else _expand_stacked(pin_num)
+        for number in numbers:
             entry = {
                 "number": number,
                 "name": pin_name,
@@ -851,6 +858,8 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
                      if len(node) > 1 and isinstance(node[1], str)}
 
+    delegates = []
+
     # Placed symbols are direct children of root with (symbol (lib_id ...))
     for sym in root:
         if not isinstance(sym, list) or len(sym) == 0 or sym[0] != "symbol":
@@ -1101,6 +1110,14 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         if sym_def.get("_jumper_groups") or sym_def.get("_dup_pin_jumpers"):
             comp["_jumper_groups"] = (sym_def.get("_jumper_groups", []),
                                       sym_def.get("_dup_pin_jumpers", False))
+        # KiCad 11 pin maps: the active variant's override, else the symbol's
+        ovr = overrides.get("pin_map_override") or pin_map_override(find_first(sym, "pin_map_override"))
+        if ovr and ovr["mode"] == "delegate":
+            delegates.append((comp, sym_def))
+        elif ovr or sym_def.get("_pin_maps"):
+            if ovr:
+                comp["_pin_ovr"] = ovr
+            _apply_pin_pads(comp, sym_def, ovr)
         # Compute absolute pin positions
         comp["pins"] = compute_pin_positions(comp, lib_symbols)
         # Store unit-valid pin numbers for pin_nets filtering
@@ -1108,7 +1125,31 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
 
         components.append(comp)
 
+    # A delegating unit takes the override of its reference's unit 1, and a delegating unit 1
+    # the library default (SCH_SYMBOL::resolveDelegatedPinMapOverride; KiCad looks through the
+    # whole hierarchy, this sheet only here)
+    for comp, sym_def in delegates:
+        ref = comp["reference"].lower()
+        unit1 = next((c for c in components if c is not comp and (c["unit"] or 1) == 1
+                      and c["reference"].lower() == ref), None)
+        _apply_pin_pads(comp, sym_def, unit1.get("_pin_ovr") if unit1 else None)
+        comp["pins"] = compute_pin_positions(comp, lib_symbols)
+        comp["_unit_pins"] = {p["number"] for p in comp["pins"]}
+
     return components
+
+
+def _apply_pin_pads(comp: dict, sym_def: dict, override: dict | None) -> None:
+    """Store the component's pin -> pad map (KiCad 11; only the pins whose pad differs) and put
+    its jumper groups on those pads, since its pins are now numbered by pad."""
+    maps, assoc = sym_def.get("_pin_maps") or ({}, [])
+    pads = pad_map(maps, assoc, override, comp["footprint"])
+    if pads:
+        comp["_pin_pads"] = pads
+        if comp.get("_jumper_groups"):
+            groups, dup = comp["_jumper_groups"]
+            comp["_jumper_groups"] = ([{n for m in g for n in (_expand_stacked(pads[m]) if m in pads else [m])}
+                                       for g in groups], dup)
 
 
 def extract_wires(root: list) -> list[dict]:

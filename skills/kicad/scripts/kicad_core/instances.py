@@ -8,6 +8,7 @@ instance (``SCH_SHEET_PATH::CheckForMissingSymbolInstances``).
 from __future__ import annotations
 
 from kicad_core.fields import MANDATORY_STRIP
+from kicad_core.pin_maps import pin_map_override
 from kicad_core.sexp import find_first, get_value
 
 
@@ -97,8 +98,8 @@ _VARIANT_IN_BOM_FIXED = 20260306
 
 def variant_blocks(path_node: list) -> dict:
     """The ``(variant (name N) ...)`` blocks of one instance path, by name (a later block of a
-    name replaces an earlier one): each flag token as written ("yes" / "no") and ``fields``
-    (name -> text, as written)."""
+    name replaces an earlier one): each flag token as written ("yes" / "no"), ``fields``
+    (name -> text, as written) and a KiCad 11 ``pin_map_override`` when the block has one."""
     out = {}
     for node in path_node:
         if not isinstance(node, list) or not node or node[0] != "variant":
@@ -115,15 +116,19 @@ def variant_blocks(path_node: list) -> dict:
                 name = get_value(child, "name")
                 if name is not None:
                     block["fields"][name] = get_value(child, "value") or ""
+            elif child[0] == "pin_map_override":
+                block["pin_map_override"] = pin_map_override(child)
         out[block.pop("name", "")] = block
     return out
 
 
 def variant_overrides(variants: dict | None, name: str | None, file_version) -> dict:
     """What design variant *name* changes on one symbol or sheet instance, as KiCad 10 reads it:
-    each of dnp / in_bom / on_board / exclude_from_sim the variant sets (a bool), and
-    ``fields`` (name -> text).  Empty when *name* is None or the instance has no such variant
-    (the default variant: the symbol's own attributes and fields)."""
+    each of dnp / in_bom / on_board / exclude_from_sim the variant sets (a bool), ``fields``
+    (name -> text) and ``pin_map_override`` when the variant sets one (without one KiCad starts
+    the variant from the symbol's own, SCH_SYMBOL_VARIANT::InitializeAttributes).  Empty when
+    *name* is None or the instance has no such variant (the default variant: the symbol's own
+    attributes and fields)."""
     block = (variants or {}).get(name) if name is not None else None
     if not block:
         return {}
@@ -137,6 +142,8 @@ def variant_overrides(variants: dict | None, name: str | None, file_version) -> 
             out["in_bom"] = not out["in_bom"]
     if block["fields"]:
         out["fields"] = dict(block["fields"])
+    if block.get("pin_map_override"):
+        out["pin_map_override"] = block["pin_map_override"]
     return out
 
 

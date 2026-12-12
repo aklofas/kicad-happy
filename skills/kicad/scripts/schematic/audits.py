@@ -1304,11 +1304,14 @@ def verify_pin_coverage(components: list[dict], lib_symbols: dict) -> list[dict]
             for pin in comp.get("pins", []):
                 placed_pin_nums.add(pin.get("number", ""))
 
-        # Count expected pins from library (excluding no-connect type pins)
+        # Count expected pins from library (excluding no-connect type pins), on the pads a
+        # KiCad 11 pin map puts them
+        pads = c.get("_pin_pads") or {}
         expected_pins = set()
         for p in lib_pins:
             if p["type"] != "no_connect":
-                expected_pins.update(_expand_stacked(p["number"]))
+                expected_pins.update(_expand_stacked(pads[p["number"]]) if p["number"] in pads
+                                     else _expand_stacked(p["number"]))
 
         missing = expected_pins - placed_pin_nums
         if missing and len(missing) > len(expected_pins) * 0.3:
