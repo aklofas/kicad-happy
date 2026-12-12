@@ -260,6 +260,35 @@ class RoundedRectangles(unittest.TestCase):
         self.assertEqual(_not_closed(result), [])
 
 
+class ClosedOutlineSize(unittest.TestCase):
+    """A closed outline sizes the board by its own loops, as KiCad's board polygon BBox does:
+    cut-outs and zero-length Edge.Cuts lines are not part of it, wherever they are drawn."""
+
+    def test_cutout_and_zero_length_lines_do_not_size_a_closed_outline(self):
+        stray = ('    (fp_line (start -35 -5) (end -35 -5) (stroke (width 0.05) (type solid)) '
+                 '(layer "Edge.Cuts"))\n')
+        # H4's cut-out runs from y 45 to 52, past the board's lower edge; its pad is outside it
+        cutout = _fp("H4", "25 48", _fp_rect_edge(-3, -3, 3, 4), pads=((10, 0),))
+        text = _board([_square(0, 0, 50, 50), _gr_line((60, 10), (60, 10)), cutout,
+                       _fp("J2", "25 25", stray, pads=((0, 0),))])
+        result = _analyze(text)
+        self.assertEqual(_size(result), (50.0, 50.0))
+        box = result["board_outline"]["bounding_box"]
+        self.assertEqual((box["min_x"], box["min_y"], box["max_x"], box["max_y"]),
+                         (0.0, 0.0, 50.0, 50.0))
+        # the stray lines and the cut-out stay in the outline's edges
+        self.assertEqual(result["board_outline"]["edge_count"], 7)
+        self.assertIn({"type": "polygon", "points": [[22, 45], [28, 45], [28, 52], [22, 52]]},
+                      result["board_outline"]["edges"])
+
+    def test_open_outline_is_sized_by_every_edge(self):
+        # KiCad falls back to the box of every Edge.Cuts shape (GetBoardEdgesBoundingBox)
+        sides = _gr_line((0, 50), (0, 0)) + _gr_line((0, 0), (50, 0)) + _gr_line((50, 0), (50, 50))
+        result = _analyze(_board([sides, _gr_line((60, 10), (60, 10))]))
+        self.assertTrue(_not_closed(result))
+        self.assertEqual(_size(result), (60.0, 50.0))
+
+
 class EdgeKeysStayInternal(unittest.TestCase):
     def test_output_edges_carry_no_owner(self):
         result = _analyze(_board([_square(0, 0, 50, 50), HOLE_FP]))

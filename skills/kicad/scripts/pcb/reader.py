@@ -1830,21 +1830,28 @@ def extract_board_outline(root: list) -> dict:
     for fp_edges, is_hole in fp_groups:
         if not is_hole:
             edges.extend(fp_edges)
+    board_loops = outline_loops(edges) if edges else None
+    # A closed outline sizes the board by its own loops, as KiCad sizes the board polygon
+    # (SHAPE_POLY_SET::BBox counts outlines): cut-outs and zero-length lines are not part of it.
+    # One that does not close is sized by every Edge.Cuts shape, as KiCad's fallback box is
+    # (BOARD::GetBoardEdgesBoundingBox).
+    sizing = [e for e in edges if not (e["type"] == "line" and e["start"] == e["end"])]
     # A footprint's cut-out goes into the board outline that holds its first point; one outside
     # every outline is left out (BuildBoardPolygonOutlines, PointInside). An outline that does
     # not close holds nothing to test, so its cut-outs stay with its edges.
     holes = [fp_edges for fp_edges, is_hole in fp_groups if is_hole]
     if holes and edges:
-        board_loops = outline_loops(edges)
         for fp_edges in holes:
             first = outline_loops(fp_edges)[0][0]
             if board_loops is None or point_in_outline(first[0], first[1], board_loops):
                 edges.extend(fp_edges)
+    if board_loops is None:
+        sizing = edges
 
-    # Compute bounding box from all edge points
+    # Compute bounding box from the sizing edges' points
     all_x = []
     all_y = []
-    for e in edges:
+    for e in sizing:
         if e["type"] == "circle":
             # Circle: bounding box is center ± radius
             cx, cy = e["center"]
