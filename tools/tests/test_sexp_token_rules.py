@@ -1,4 +1,5 @@
 """The S-expression tokenizer follows KiCad's lexer (common/dsnlexer.cpp)."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -6,7 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
-from kicad_core.sexp import find_all, get_properties, get_property, has_flag, parse, parse_checked
+from kicad_core.sexp import (find_all, get_properties, get_property, get_value, has_flag,
+                              is_net_code, parse, parse_checked, raw_text)
 
 
 class QuoteInsideAtomTest(unittest.TestCase):
@@ -61,6 +63,35 @@ class KeywordTest(unittest.TestCase):
         self.assertTrue(has_flag(parse('(fp_text user x (hide))'), "hide"))
         self.assertFalse(has_flag(parse('(fp_text user x (hide no))'), "hide"))
         self.assertTrue(has_flag(parse('(fp_text user x (hide yes))'), "hide"))
+
+
+class NetCodeTest(unittest.TestCase):
+    """A net reference written as an unquoted integer is a net code; quoted, it is a name."""
+
+    def test_unquoted_integers_are_net_codes(self):
+        self.assertTrue(is_net_code(parse('(net 0)')[1]))
+        self.assertTrue(is_net_code(parse('(net -12)')[1]))
+
+    def test_quoted_or_named_references_are_not_codes(self):
+        for text in ('(net "0")', '(net "+5")', '(net GND)', '(net "GND")'):
+            with self.subTest(text=text):
+                self.assertFalse(is_net_code(parse(text)[1]))
+
+    def test_marked_token_reads_as_plain_text(self):
+        node = parse('(net "0")')
+        tok = node[1]
+        self.assertIsNot(type(tok), str)  # the quoting is kept ...
+        self.assertEqual(tok, "0")        # ... and every reader sees the text
+        self.assertEqual(hash(tok), hash("0"))
+        self.assertIs(type(str(tok)), str)
+        self.assertIs(type(raw_text(tok)), str)
+        self.assertIs(type(get_value(["seg", node], "net")), str)
+        self.assertEqual(json.dumps(tok), '"0"')
+
+    def test_only_the_token_after_net_is_marked(self):
+        self.assertIsNot(type(parse('(net "5")')[1]), str)
+        self.assertIs(type(parse('(pad "1")')[1]), str)
+        self.assertIs(type(parse('(net 5 "5")')[2]), str)
 
 
 class UnterminatedQuoteTest(unittest.TestCase):

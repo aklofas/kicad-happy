@@ -11,7 +11,7 @@ import math
 import re
 
 from kicad_core.sexp import (find_all, find_first, get_at, get_property, get_value, has_flag,
-                             is_keyword, raw_text)
+                             is_keyword, is_net_code, raw_text)
 from kicad_core.diagnostics import record
 from kicad_core.fields import get_mpn_property
 from kicad_core.model import PcbReaderState
@@ -290,6 +290,29 @@ def _net_id(val: str | None) -> int:
         return 0
 
 
+def _net_names_only(root: list) -> bool:
+    """True for a board that declares no nets (KiCad 10, format 20251028 on): its net
+    references are names, and a name can read as a number ("0", "+5", "-12")."""
+    return not any(isinstance(c, list) and c and c[0] == "net" for c in root)
+
+
+def _net_ref(node: list, names_only: bool) -> tuple[int, str | None]:
+    """The (net ...) reference of *node*: (net id, net name or None).
+
+    On a board that declares no nets, a quoted token is the net's name (id 0 here; the
+    backfill assigns it from the name) and an unquoted integer is a net code, 0 = unconnected
+    (pcb_io_kicad_sexpr_parser.cpp parseNet). On a board that declares its nets, a number is
+    the code and any other text a name."""
+    child = find_first(node, "net")
+    tok = child[1] if child and len(child) > 1 else None
+    if names_only and tok is not None:
+        if is_net_code(tok):
+            return int(tok), None
+        return 0, raw_text(tok)
+    net = raw_text(tok) if tok is not None else None
+    return _net_id(net), (net if net and not net.lstrip("-").isdigit() else None)
+
+
 def _build_net_mapping(footprints: list[dict], tracks: dict, vias: dict,
                        zones: list[dict], state: PcbReaderState,
                        graphics: list[dict] = ()) -> dict[int, str]:
@@ -407,6 +430,7 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
     # EQ-060: x'=x·cosθ-y·sinθ, y'=x·sinθ+y·cosθ (2D rotation)
     footprints = []
     file_version = _file_version(root)
+    names_only = _net_names_only(root)
 
     fp_nodes = _footprint_nodes(root)
 
@@ -568,8 +592,12 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
                 # KiCad ≤9: (net number "name")
                 pad_info["net_number"] = _net_id(pad_net[1])
                 pad_info["net_name"] = raw_text(pad_net[2])
+            elif pad_net and len(pad_net) == 2 and names_only:
+                # KiCad 10: (net "name"), the id assigned from the name after extraction
+                net_id, net_name = _net_ref(pad, True)
+                pad_info["net_name"] = net_name or ""
+                pad_info["net_number"] = net_id
             elif pad_net and len(pad_net) == 2:
-                # KiCad 10: (net "name") — no numeric ID
                 pad_info["net_name"] = raw_text(pad_net[1])
                 pad_info["net_number"] = _net_id(pad_info["net_name"])
 
@@ -870,13 +898,14 @@ def _track_copper_layer(item: list) -> str | None:
 
 def extract_tracks(root: list) -> dict:
     """Extract track segments with statistics."""
+    names_only = _net_names_only(root)
     segments = []
     for seg in find_all(root, "segment"):
         start = find_first(seg, "start")
         end = find_first(seg, "end")
         width = get_value(seg, "width")
         layer = get_value(seg, "layer") or _track_copper_layer(seg)
-        net = get_value(seg, "net", raw=True)
+        net_id, net_name = _net_ref(seg, names_only)
 
         if start and end:
             seg_info = {
@@ -884,10 +913,10 @@ def extract_tracks(root: list) -> dict:
                 "x2": float(end[1]), "y2": float(end[2]),
                 "width": float(width) if width else 0,
                 "layer": layer or "",
-                "net": _net_id(net),
+                "net": net_id,
             }
-            if net and not net.lstrip("-").isdigit():
-                seg_info["_net_name"] = net  # KiCad 10: stash for mapping build
+            if net_name:
+                seg_info["_net_name"] = net_name  # KiCad 10: stash for mapping build
             segments.append(seg_info)
 
     # Also extract arcs
@@ -898,7 +927,7 @@ def extract_tracks(root: list) -> dict:
         end = find_first(arc, "end")
         width = get_value(arc, "width")
         layer = get_value(arc, "layer") or _track_copper_layer(arc)
-        net = get_value(arc, "net", raw=True)
+        net_id, net_name = _net_ref(arc, names_only)
 
         if start and end:
             arc_info = {
@@ -907,10 +936,10 @@ def extract_tracks(root: list) -> dict:
                 "end": [float(end[1]), float(end[2])],
                 "width": float(width) if width else 0,
                 "layer": layer or "",
-                "net": _net_id(net),
+                "net": net_id,
             }
-            if net and not net.lstrip("-").isdigit():
-                arc_info["_net_name"] = net
+            if net_name:
+                arc_info["_net_name"] = net_name
             arcs.append(arc_info)
 
     # Width statistics
@@ -1095,15 +1124,16 @@ def _custom_pad_primitives(primitives: list | None, x: float, y: float,
 def extract_copper_graphics(root: list) -> list[dict]:
     """Board graphics on a copper layer that carry a net. KiCad 8+ (format 20230730) gives
     shapes a net and its connectivity takes in every copper shape."""
+    names_only = _net_names_only(root)
     out = []
     for gtype in ("gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve"):
         for item in find_all(root, gtype):
             layer = get_value(item, "layer") or _track_copper_layer(item)
             if not layer or not layer.endswith(".Cu"):
                 continue
-            net = get_value(item, "net", raw=True)
-            if not net or net == "0":
-                continue
+            net_id, net_name = _net_ref(item, names_only)
+            if not net_id and not net_name:
+                continue  # no net, or net code 0 (unconnected)
             geo = shape_geometry(item, gtype)
             if not geo or len(geo[0]) < 2:
                 continue
@@ -1113,10 +1143,10 @@ def extract_copper_graphics(root: list) -> list[dict]:
             filled = closed and len(pts) >= 3 and _shape_filled(item, kind, width, layer)
             if width <= 0 and not filled:
                 width = _DEFAULT_LINE_WIDTH
-            info = {"kind": kind, "layer": layer, "net": _net_id(net), "pts": pts,
+            info = {"kind": kind, "layer": layer, "net": net_id, "pts": pts,
                     "closed": closed, "width": width, "filled": filled}
-            if not net.lstrip("-").isdigit():
-                info["_net_name"] = net  # KiCad 10: stash for the net-id backfill
+            if net_name:
+                info["_net_name"] = net_name  # KiCad 10: stash for the net-id backfill
             out.append(info)
     return out
 
@@ -1199,6 +1229,7 @@ def _legacy_via_drills(root: list) -> tuple[dict[str, tuple[float, float]], tupl
 
 def extract_vias(root: list) -> dict:
     """Extract vias with statistics."""
+    names_only = _net_names_only(root)
     vias = []
     board_tenting = board_via_tenting(root)
     class_drills = None
@@ -1207,7 +1238,7 @@ def extract_vias(root: list) -> dict:
         at = get_at(via)
         size = get_value(via, "size")
         drill = get_value(via, "drill")
-        net = get_value(via, "net", raw=True)
+        net_id, net_name = _net_ref(via, names_only)
         layers_node = find_first(via, "layers")
 
         # Via type is a bare token between 'via' and the first sub-list,
@@ -1230,11 +1261,11 @@ def extract_vias(root: list) -> dict:
             "y": at[1] if at else 0,
             "size": float(size) if size else 0,
             "drill": float(drill) if drill else 0,
-            "net": _net_id(net),
+            "net": net_id,
             "type": via_type,  # always emit; downstream defaults no longer needed
         }
-        if net and not net.lstrip("-").isdigit():
-            via_info["_net_name"] = net
+        if net_name:
+            via_info["_net_name"] = net_name
         if layers_node and len(layers_node) > 1:
             via_info["layers"] = [l for l in layers_node[1:] if isinstance(l, str)]
         # KiCad 5 omitted the drill of a via using its net class's drill.
@@ -1317,11 +1348,12 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
         kept in memory (not in the JSON output) because they can be very large.
         Zone fills reflect the last time Fill All Zones was run in KiCad.
     """
+    names_only = _net_names_only(root)
     zones = []
     zone_fills = ZoneFills()
     stroked_fills = _file_has_stroked_fills(root)
     for zone_idx, zone in enumerate(find_all(root, "zone")):
-        net = get_value(zone, "net", raw=True)
+        net_id, net_ref_name = _net_ref(zone, names_only)
         net_name = get_value(zone, "net_name", raw=True)
         layer = get_value(zone, "layer")
         layers_node = find_first(zone, "layers")
@@ -1444,11 +1476,11 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
 
         # KiCad ≤9: (net number) + (net_name "name")
         # KiCad 10: (net "name"), no net_name node
-        if net and not net.lstrip("-").isdigit():
+        if net_ref_name:
             # KiCad 10: net value is the name itself
-            net_name = net
+            net_name = net_ref_name
         zone_info: dict = {
-            "net": _net_id(net),
+            "net": net_id,
             "net_name": net_name or "",
             "layers": zone_layers,
             "clearance": clearance,

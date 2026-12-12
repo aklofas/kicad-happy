@@ -278,6 +278,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - PCB: the board outline includes Edge.Cuts drawn inside footprints (cut-outs as holes, outline footprints as the outline, as KiCad builds it) and rounded rectangle corners; board size, area and edge-clearance checks use it. A part is not checked against its own footprint's cut-out, and a footprint that draws the outline is not checked against it.
 - PCB: a closed board outline sets the board width and height from its own loops, as KiCad sizes the board: a footprint cut-out that runs past the edge, or a stray zero-length Edge.Cuts line, no longer widens them.
 - PCB: Edge.Cuts ends are joined into the board outline as KiCad joins them, in whole nanometres: a gap of exactly 0.01 mm closes a loop even where floating point puts it just over, and a loop that needs two such gaps to close stays open, as in KiCad.
+- PCB: on KiCad 10 boards, nets named like numbers (`+5`, `0`, `-12`) are read as those nets; an unquoted net number still means that net number (`0` = unconnected).
 
 ### Documentation
 

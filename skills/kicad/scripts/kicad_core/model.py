@@ -157,6 +157,9 @@ class PcbReaderState:
     def net_id(self, val: str | None) -> int:
         if not val:
             return 0
+        # a KiCad 10 net is named, and a name can read as a number ("0", "+5")
+        if val in self.net_name_to_id:
+            return self.net_name_to_id[val]
         try:
             return int(val)
         except (ValueError, TypeError):

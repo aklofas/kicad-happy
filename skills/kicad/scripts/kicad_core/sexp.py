@@ -156,16 +156,28 @@ def unescape_quoted(raw: str) -> str:
 
 
 class _Quoted(str):
-    """A quoted token whose text spells a keyword the readers test for."""
+    """A quoted token whose quoting a reader needs: text that spells a keyword the readers test
+    for (is_keyword), or a net reference that reads as a number (is_net_code). It compares,
+    hashes and prints as its text; str(), get_value() and raw_text() return a plain str."""
     __slots__ = ()
 
 
 _KEYWORD_LOOKALIKES = frozenset({"private", "hide"})
+_NET_CODE = re.compile(r"[-+]?[0-9]+\Z")
 
 
 def is_keyword(token, word: str) -> bool:
     """True only for an unquoted atom equal to *word* (a quoted "hide" is a string)."""
     return token == word and not isinstance(token, _Quoted)
+
+
+def is_net_code(token) -> bool:
+    """True for a net reference written as an unquoted integer, i.e. a net code. KiCad's lexer
+    makes only an unquoted atom a number (dsnlexer.cpp NextTok / isNumber), and its board
+    reader takes a number after (net as the net code and a string as the net's name
+    (pcb_io_kicad_sexpr_parser.cpp parseNet)."""
+    return (isinstance(token, str) and not isinstance(token, _Quoted)
+            and _NET_CODE.match(token) is not None)
 
 
 # KiCad ends an atom only at whitespace (NUL included) or a parenthesis; a quote
@@ -209,7 +221,11 @@ def _tokenize(text: str) -> list:
                     j += 1
             raw = text[i + 1 : j]
             tok = _decoded(unescape_quoted(raw))
-            tokens.append(_Quoted(tok) if tok in _KEYWORD_LOOKALIKES else tok)
+            if tok in _KEYWORD_LOOKALIKES or (
+                    len(tokens) >= 2 and tokens[-2] is _LPAREN and tokens[-1] == "net"
+                    and _NET_CODE.match(tok)):
+                tok = _Quoted(tok)
+            tokens.append(tok)
             i = j + 1
         else:
             # Unquoted atom
