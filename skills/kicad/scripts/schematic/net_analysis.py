@@ -24,6 +24,7 @@ from kicad_core.netnames import (
     is_usb_data_net_name,
     is_vss_name,
     net_leaf,
+    shown_leaf,
 )
 
 
@@ -770,7 +771,7 @@ def _i2c_line_of_i2c_named_net(ctx: AnalysisContext, net_name: str) -> str | Non
                 counts[line] += 1
     if counts["SDA"] != counts["SCL"]:
         return "SDA" if counts["SDA"] > counts["SCL"] else "SCL"
-    words = re.split(r"[^A-Z0-9]+", net_leaf(net_name).upper())
+    words = re.split(r"[^A-Z0-9]+", shown_leaf(net_name).upper())
     if any(re.fullmatch(r"CLK|CLOCK|SCK|TWCK\d*|SLCK|SLC|SDL", w) for w in words):
         return "SCL"
     if any(re.fullmatch(r"DAT|DATA|TWD\d*", w) for w in words):
@@ -1495,8 +1496,9 @@ def _soft_start_or_sense_net(ctx: AnalysisContext, net_name: str) -> bool:
 
 def _is_chip_select_net(net_name: str) -> bool:
     """A word of the net's own name is a chip select (``FLASH_CS``, ``~{CS0}``), not a
-    substring of another word (``DAC_VSS``, ``SSP1_SCK``)."""
-    leaf = net_leaf(net_name).upper().replace("~{", "").replace("}", "")
+    substring of another word (``DAC_VSS``, ``SSP1_SCK``). The name is read as KiCad shows
+    it: ``GPIO8{slash}CS`` is ``GPIO8/CS``."""
+    leaf = shown_leaf(net_name).upper().replace("~{", "").replace("}", "")
     return any(_CS_TOKEN.match(t) for t in re.split(r"[^A-Z0-9]+", leaf) if t)
 
 

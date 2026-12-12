@@ -34,6 +34,7 @@ from kicad_core.netnames import (
     is_usb_data_net_name,
     negative_split_rails,
     net_leaf,
+    shown_leaf,
     parse_voltage_from_net_name as _parse_voltage_from_net_name,
 )
 from kicad_core.netquery import build_bridge_facts, build_ref_pins, conductor_of, tie_conductors
@@ -922,7 +923,7 @@ def _is_ac_ground(ctx: AnalysisContext, net: str) -> bool:
     """Ground, a supply rail, earth / chassis, or a net named as a return (POE_RTN)."""
     if ctx.is_ground(net) or ctx.is_power_net(net) or is_earth_name(net):
         return True
-    return bool(_RETURN_NET_TOKENS & set(re.split(r"[^A-Z0-9]+", net_leaf(net).upper())))
+    return bool(_RETURN_NET_TOKENS & set(re.split(r"[^A-Z0-9]+", shown_leaf(net).upper())))
 
 
 def detect_lc_filters(ctx: AnalysisContext) -> list[dict]:
@@ -4427,7 +4428,7 @@ def _is_reference_net_name(net_name: str) -> bool:
     """A reference or bias node by its own name: a token ending in REF or starting with
     VREF (VREF, 2V5_REF, AREF, DDR_VREFCA), not REFCLK or REFRIG."""
     return any(t.endswith("REF") or t.startswith("VREF")
-               for t in re.findall(r"[A-Z]+|[0-9]+", net_leaf(net_name).upper()))
+               for t in re.findall(r"[A-Z]+|[0-9]+", shown_leaf(net_name).upper()))
 
 
 # Pin names of a supply input. An output-typed pin named like this is a symbol typing

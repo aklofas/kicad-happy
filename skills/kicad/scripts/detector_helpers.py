@@ -10,7 +10,7 @@ import re
 from collections.abc import Iterable
 
 from kicad_core.classify import classify_ic_function
-from kicad_core.netnames import net_leaf
+from kicad_core.netnames import net_leaf, shown_leaf
 from kicad_core.parts import LED_VF_BY_COLOR, LED_VF_DEFAULT, led_color
 from kicad_core.values import highest_rated_voltage
 from kicad_types import AnalysisContext
@@ -110,7 +110,7 @@ def not_i2c_despite_name(ctx: AnalysisContext, net_name: str) -> bool:
     """
     if differential_i2c_net(ctx, net_name):
         return True
-    leaf = net_leaf(net_name).upper()
+    leaf = shown_leaf(net_name).upper()
     word = None
     for word in _I2C_LINE_WORD.finditer(leaf):
         pass
@@ -145,7 +145,7 @@ def not_i2c_despite_name(ctx: AnalysisContext, net_name: str) -> bool:
         return False  # a bare SDA / SCL has no family
     siblings = []
     for other in ctx.nets:
-        o = net_leaf(other).upper()
+        o = shown_leaf(other).upper()
         if (other != net_name and len(o) > len(prefix) + len(suffix)
                 and o.startswith(prefix) and o.endswith(suffix)):
             siblings.append(o[len(prefix):len(o) - len(suffix)])

@@ -40,7 +40,7 @@ from kicad_core.parts import (
 )
 from kicad_core.classify import classify_component
 from kicad_core.netnames import (is_ground_name, is_power_net_name, is_rail_signal_name,
-                                 net_leaf, unbracket)
+                                 net_leaf, shown_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map
 from kicad_core.diagnostics import record
 from kicad_core.hotloop import triangle_loop_area
@@ -366,7 +366,7 @@ _USB_OR_SS_TOKEN = re.compile(r'(^|[^A-Z])(USB|SS)')
 def _is_superspeed_net(name: str) -> bool:
     """A SuperSpeed lane name. A bare TX/RX lane counts only when its own name (not its
     sheet path, which typed the pair USB) says USB or SS: ETH_TX_P under a USB sheet is not."""
-    leaf = net_leaf(name or '').upper()
+    leaf = shown_leaf(name or '').upper()
     return bool(_SUPERSPEED_LANE.search(leaf)
                 or (_TX_RX_LANE.search(leaf) and _USB_OR_SS_TOKEN.search(leaf)))
 

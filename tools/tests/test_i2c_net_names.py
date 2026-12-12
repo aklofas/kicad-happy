@@ -104,7 +104,7 @@ class DisplaySpiLinesNamedLikeI2c(unittest.TestCase):
     def test_kicad5_root_labels_with_a_slash_are_guarded_like_an_underscore(self):
         for prefix in ("LCD", "/54E8D6A6/LCD"):
             with self.subTest(prefix=prefix):
-                obs = _i2c_obs(_ctx(_display_nets(prefix, sep="/"), components=(MCU, DISPLAY)))
+                obs = _i2c_obs(_ctx(_display_nets(prefix, sep="{slash}"), components=(MCU, DISPLAY)))
                 self.assertEqual(obs, {})
 
     def test_display_family_across_sheet_paths_is_guarded(self):
