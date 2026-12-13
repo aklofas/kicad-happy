@@ -383,7 +383,7 @@ def parse_all_sheets(root_path: str, root_tree: list | None = None,
     # KiCad 10 loads the project file's bus aliases first and the sheets' after them, and the
     # later definition of a name wins (schematic.cpp SCHEMATIC::loadBusAliasesFromProject,
     # connection_graph.cpp CONNECTION_GRAPH::buildItemSubGraphs). A peer top-level sheet
-    # leaves the project's to the first sheet, so they are listed once.
+    # leaves them to the sheet it is merged into, so they are listed once.
     merged_bus = {"bus_wires": [], "bus_entries": [],
                   "bus_aliases": [] if peer_top_level_sheet else project_bus_aliases(pro)}
     for be in all_bus_elements:
