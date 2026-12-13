@@ -279,7 +279,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - PCB: a closed board outline sets the board width and height from its own loops, as KiCad sizes the board: a footprint cut-out that runs past the edge, or a stray zero-length Edge.Cuts line, no longer widens them.
 - PCB: Edge.Cuts ends are joined into the board outline as KiCad joins them, in whole nanometres: a gap of exactly 0.01 mm closes a loop even where floating point puts it just over, and a loop that needs two such gaps to close stays open, as in KiCad.
 - PCB: on KiCad 10 boards, nets named like numbers (`+5`, `0`, `-12`) are read as those nets; an unquoted net number still means that net number (`0` = unconnected).
-- PCB: a back-drilled pad or via no longer connects to zones on the layers the back-drill removes (`--full` connectivity).
+- PCB: a back-drilled pad or via no longer connects to zones on the layers the back-drill removes (`--full` connectivity); a back-drill whose span ends on a layer the board does not have removes nothing, as in KiCad.
 - PCB: KiCad 11 ellipses and elliptical arcs are read on Edge.Cuts, courtyards and copper.
 - The EMC ground-pour check at the board edge (BE-002) samples each outline edge along its own shape. A circle (a round board, or a footprint's mounting-hole cut-out, now part of the outline) was sampled on a line from the board origin, which gave false warnings; a rectangle was sampled along its diagonal, an arc along its chord, and a polygon or curve not at all.
 - KiCad 10 projects: bus aliases defined in the project file (`.kicad_pro`) now join their members' nets, as KiCad does; a sheet's own alias with the same name still wins.

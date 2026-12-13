@@ -78,6 +78,13 @@ class BackdrillKnockouts(unittest.TestCase):
         result = _run(_board('(backdrill (size 0) (layers "In1.Cu" "B.Cu"))'))
         self.assertEqual(_rt001(result), [])
 
+    def test_backdrill_ending_off_the_board_removes_nothing(self):
+        # In5.Cu is not on this 4-layer board: KiCad skips the whole drill
+        # (PADSTACK::MachiningKnockout), so the via keeps its In1.Cu join
+        result = _run(_board('(backdrill (size 0.3) (layers "In1.Cu" "In5.Cu"))'))
+        self.assertEqual(_rt001(result), [])
+        self.assertTrue(result["connectivity"]["routing_complete"])
+
     def test_control_without_backdrill_is_one_island(self):
         result = _run(_board(""))
         self.assertEqual(_rt001(result), [])

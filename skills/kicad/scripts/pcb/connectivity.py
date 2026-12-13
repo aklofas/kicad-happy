@@ -301,7 +301,10 @@ def build_connectivity_graph(
                 hw = prim['width'] / 2.0
                 for px, py in prim['pts']:
                     reach = max(reach, math.hypot(px - x, py - y) + hw)
+            # KiCad skips a back-drill whose span ends on a layer the board does not have
+            # (padstack.cpp PADSTACK::MachiningKnockout)
             knocked = {kl for span in pad.get('_knockout', ())
+                       if all(end in copper_layers for end in span)
                        for kl in _expand_copper_layers(span, copper_layers)}
             for layer in layers:
                 net_nodes.setdefault(net_name, []).append({
@@ -338,6 +341,7 @@ def build_connectivity_graph(
         size = via.get('size', 0) or 0
         copper_radius = size / 2.0 if size else 0.0
         knocked = {kl for span in via.get('_knockout', ())
+                   if all(end in copper_layers for end in span)
                    for kl in _expand_copper_layers(span, copper_layers)}
         for layer in layers:
             net_nodes.setdefault(net_name, []).append({
