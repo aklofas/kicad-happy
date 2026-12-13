@@ -61,6 +61,16 @@ class GroundPourRingSampling(unittest.TestCase):
         self.assertIn("covers ~51% of the board perimeter (33/68 sample points",
                       found[0]["description"])
 
+    def test_sample_count_does_not_depend_on_the_python_version(self):
+        # a 2.5 mm square traced every 0.1 mm: 100 segments whose float sum falls just short of
+        # 10 mm, so a compensated sum would add a sample on some Python versions only
+        side = [k / 10 for k in range(25)]
+        pts = ([[x, 0.0] for x in side] + [[2.5, y] for y in side]
+               + [[2.5 - x, 2.5] for x in side] + [[0.0, 2.5 - y] for y in side])
+        poly = {"type": "polygon", "points": pts}
+        self.assertEqual([len(_edge_sample_points(poly, iv)) for iv in (5.0, 2.5, 1.0, 0.5)],
+                         [2, 4, 10, 20])
+
     def test_edge_without_a_shape_gives_no_samples(self):
         self.assertEqual(_edge_sample_points({"type": "circle", "end": [5.0, 0.0]}, 5.0), [])
         self.assertEqual(_edge_sample_points({"type": "polygon"}, 5.0), [])

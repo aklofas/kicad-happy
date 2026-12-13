@@ -2748,15 +2748,15 @@ def _edge_sample_points(edge: Dict, interval: float) -> List[tuple]:
     for a, b in zip(pts, pts[1:]):
         dx, dy = b[0] - a[0], b[1] - a[1]
         seglens.append(math.sqrt(dx * dx + dy * dy))
-    length = sum(seglens)
+    # a running sum, not sum(): Python 3.12 compensates sum() of floats and 3.10 does not
+    run = [0.0]
+    for sl in seglens:
+        run.append(run[-1] + sl)
+    length = run[-1]
     if length < 1.0:
         return []
     # cumulative fraction of the length at each point; a line keeps t = k / (n - 1) exactly
-    cum = [0.0]
-    acc = 0.0
-    for sl in seglens:
-        acc += sl
-        cum.append(acc / length)
+    cum = [r / length for r in run]
     n = max(2, int(length / interval) + 1)
     # a closed shape's last sample would repeat its first
     div = n if closed else n - 1
