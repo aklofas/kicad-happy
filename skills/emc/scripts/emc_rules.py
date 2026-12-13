@@ -49,7 +49,8 @@ from kicad_core.render import normalize_severity
 from kicad_core.sexp import unescape_string
 from detector_helpers import is_fitted
 from finding_schema import Det, get_findings
-from pcb.geometry import outline_edge_distance, outline_loops, point_in_outline
+from pcb.geometry import (_outline_shape_points, outline_edge_distance, outline_loops,
+                          point_in_outline)
 
 try:
     import _core_path  # noqa: F401
@@ -2733,6 +2734,45 @@ def check_trace_near_board_edge(pcb: Dict,
     return findings
 
 
+def _edge_sample_points(edge: Dict, interval: float) -> List[tuple]:
+    """Points about every *interval* mm along one board outline edge, following its shape: a
+    rect's four sides, a circle's circumference, an arc's sweep, a polygon's or curve's points.
+    An edge shorter than 1 mm, or one with no usable shape, gives none."""
+    shape = _outline_shape_points(edge)
+    if shape is None:
+        return []
+    pts, closed = shape
+    if closed:
+        pts = list(pts) + [pts[0]]
+    seglens = []
+    for a, b in zip(pts, pts[1:]):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        seglens.append(math.sqrt(dx * dx + dy * dy))
+    length = sum(seglens)
+    if length < 1.0:
+        return []
+    # cumulative fraction of the length at each point; a line keeps t = k / (n - 1) exactly
+    cum = [0.0]
+    acc = 0.0
+    for sl in seglens:
+        acc += sl
+        cum.append(acc / length)
+    n = max(2, int(length / interval) + 1)
+    # a closed shape's last sample would repeat its first
+    div = n if closed else n - 1
+    out = []
+    i = 0
+    for k in range(n):
+        f = k / div
+        while i < len(seglens) - 1 and f > cum[i + 1]:
+            i += 1
+        span = cum[i + 1] - cum[i]
+        t = (f - cum[i]) / span if span > 0 else 0.0
+        a, b = pts[i], pts[i + 1]
+        out.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+    return out
+
+
 def check_ground_pour_ring(pcb: Dict) -> List[Dict]:
     """BE-002: Check for ground pour coverage at board edges."""
     # EQ-039: Edge coverage from GND zone bounding box sampling
@@ -2753,19 +2793,7 @@ def check_ground_pour_ring(pcb: Dict) -> List[Dict]:
     SAMPLE_INTERVAL = 5.0  # mm
 
     for edge in edges:
-        start = edge.get('start', [0, 0])
-        end = edge.get('end', [0, 0])
-        dx = end[0] - start[0]
-        dy = end[1] - start[1]
-        length = math.sqrt(dx * dx + dy * dy)
-        if length < 1.0:
-            continue
-
-        n_samples = max(2, int(length / SAMPLE_INTERVAL) + 1)
-        for k in range(n_samples):
-            t = k / max(n_samples - 1, 1)
-            px = start[0] + t * dx
-            py = start[1] + t * dy
+        for px, py in _edge_sample_points(edge, SAMPLE_INTERVAL):
             total_samples += 1
 
             # Check if any ground zone bbox covers this point (with 2mm margin)
