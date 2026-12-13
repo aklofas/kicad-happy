@@ -38,6 +38,7 @@ from kicad_core.netnames import (
     parse_voltage_from_net_name as _parse_voltage_from_net_name,
 )
 from kicad_core.netquery import build_bridge_facts, build_ref_pins, conductor_of, tie_conductors
+from schematic.reader import _expand_stacked
 from kicad_core.passives import crystal_load_legs
 from kicad_types import AnalysisContext
 from finding_schema import make_provenance, make_finding, Det
@@ -3318,6 +3319,11 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
             unit_pin_nums = {p["number"] for p in sym_def["unit_pins"][unit]}
             if 0 in sym_def["unit_pins"]:
                 unit_pin_nums |= {p["number"] for p in sym_def["unit_pins"][0]}
+            # Placed pins are numbered by pad where a KiCad 11 pin map moves them.
+            pads = ic.get("_pin_pads") or {}
+            if pads:
+                unit_pin_nums = {n for num in unit_pin_nums
+                                 for n in (_expand_stacked(pads[num], True) if num in pads else [num])}
 
         # Without the library's per-unit pin lists a multi-unit part's pins cannot be told
         # apart by unit, so an unnamed pin (read by type and order) is left alone there.

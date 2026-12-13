@@ -268,5 +268,51 @@ class PinToPadMaps(_Sheet):
         self.assertTrue(self.component(result, "Q1")["dnp"])
 
 
+class OpAmpUnitsUnderAPinMap(_Sheet):
+    """A dual op-amp whose map moves its pins is still read per unit (pins are numbered by pad)."""
+    FP = "Package_SO:SOIC-8_SWAP"
+    SWAP = ' (pin_maps (pin_map "m" (entry "1" "7") (entry "2" "6") (entry "3" "5") (entry "5" "3") (entry "6" "2") (entry "7" "1")))'
+
+    def sheet(self, mapped, named):
+        def pins(side):
+            return {n: (at, nm if named else "", t) for n, (at, nm, t) in side.items()}
+        a = pins({"3": ((-5.08, 2.54, 0), "+", "input"), "2": ((-5.08, -2.54, 0), "-", "input"),
+                  "1": ((5.08, 0, 180), "OUT", "output")})
+        b = pins({"5": ((-5.08, 2.54, 0), "+", "input"), "6": ((-5.08, -2.54, 0), "-", "input"),
+                  "7": ((5.08, 0, 180), "OUT", "output")})
+        pw = pins({"8": ((0, 5.08, 270), "V+", "power_in"), "4": ((0, -5.08, 90), "V-", "power_in")})
+        units = {u: [_pin(n, at, nm, t) for n, (at, nm, t) in d.items()] for u, d in ((1, a), (2, b), (3, pw))}
+        maps = f'(associated_footprints (footprint "{self.FP}" (map "m")))' + self.SWAP if mapped else ""
+        passive = {"1": (0, 3.81, 270), "2": (0, -3.81, 90)}
+        lib_r = _lib("Device:R", {1: [_pin(n, at) for n, at in passive.items()]}, value="R")
+        lib_c = _lib("Device:C", {1: [_pin(n, at) for n, at in passive.items()]}, value="C")
+
+        def put(lib_id, ref, x, y, fp, pin_at, value, nets, unit=1):
+            text, *labels = _place(self.uid, lib_id, ref, x, y, fp, pin_at, unit=unit)
+            text = text.replace(f'(property "Value" "{lib_id.split(":")[1]}"', f'(property "Value" "{value}"', 1)
+            for n, net in nets.items():
+                labels = [lb.replace(f'(label "{ref}_{n}"', f'(label "{net}"', 1) for lb in labels]
+            return [text] + labels
+        op = {n: at for n, (at, _nm, _t) in a.items()}
+        items = (put("Test:LM358", "U1", 100, 100, self.FP, op, "LM358", {"3": "GND", "2": "INV", "1": "OUT"})
+                 + put("Test:LM358", "U1", 100, 150, self.FP, {n: at for n, (at, _nm, _t) in pw.items()}, "LM358",
+                       {"8": "+5V", "4": "GND"}, unit=3)
+                 + put("Device:R", "R1", 150, 100, "Resistor_SMD:R_0603", passive, "100k", {"1": "OUT", "2": "INV"})
+                 + put("Device:R", "R2", 180, 100, "Resistor_SMD:R_0603", passive, "10k", {"1": "INV", "2": "SIG"})
+                 + put("Device:C", "C1", 210, 100, "Capacitor_SMD:C_0603", passive, "100n", {"1": "OUT", "2": "INV"}))
+        lib_op = _lib("Test:LM358", units, maps, value="LM358")
+        return self.write((lib_op, lib_r, lib_c), items)
+
+    def test_inverting_stage_reads_the_same_with_and_without_the_map(self):
+        for named in (True, False):
+            for mapped in (False, True):
+                with self.subTest(named=named, mapped=mapped):
+                    result = self.analyze(self.sheet(mapped, named))
+                    oa = [f for f in result["findings"] if f["rule_id"] == "OA-DET"]
+                    self.assertTrue(any("inverting" in f["summary"] and "non" not in f["summary"] for f in oa),
+                                    [f["summary"] for f in oa])
+                    self.assertEqual([f["summary"] for f in result["findings"] if f["rule_id"] == "RC-DET"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
