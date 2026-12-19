@@ -191,7 +191,7 @@ The script selects subcircuits from the analyzer's `findings[]` array (grouped b
 
 | Status | Meaning | Action |
 |--------|---------|--------|
-| **pass** / **info** | pass: measured and within tolerance of the check's criterion. info: measured, but the bench has no criterion (no expected value, or the part model is generic) | Report pass as confirmed; report info as a measurement, not a verification. |
+| **pass** / **info** | pass: measured and within tolerance of the check's criterion. info: measured, but the bench has no criterion (no expected value, or the part model is generic) | Report pass as within tolerance; report info as a measurement, not a verification. |
 | **warn** | Simulation shows something worth noting — small deviation, model limitation, or edge case | Report with context. Often the "warn" reflects a real but minor issue (e.g., slight gain error from ideal opamp model). |
 | **fail** | Simulation contradicts the analyzer — wrong frequency, large gain error, unexpected behavior | Investigate. Could be a real design issue, a topology misdetection by the analyzer, or a testbench generation bug. Check the `.cir` file and log. |
 | **skip** | Could not simulate — missing data, unsupported configuration, simulator error | Note in report. Check the `note` field for the reason. |
