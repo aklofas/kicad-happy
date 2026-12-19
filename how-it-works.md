@@ -170,7 +170,7 @@ The JSON is the truth. Everything the agent says should trace back to it. If it 
 
 ### "Open source analysis scripts are a liability — what if they have bugs?"
 
-The scripts are tested against a [dedicated test harness](https://github.com/aklofas/kicad-happy-testharness) containing 5,857 open-source KiCad projects from GitHub, Codeberg, and GitLab, spanning KiCad versions 5 through 10. That's single-sheet hobby boards, multi-sheet industrial controllers, complex hierarchical designs with repeated sub-sheets, and everything in between. All parse and produce output without errors. Detection accuracy is harder to quantify — you can't count what you didn't catch — which is why this document exists and the test harness uses three layers of regression testing (see below).
+The scripts are tested against a [dedicated test harness](https://github.com/aklofas/kicad-happy-testharness) containing 6,130 open-source KiCad projects from GitHub, Codeberg, and GitLab, spanning KiCad versions 5 through 10. That's single-sheet hobby boards, multi-sheet industrial controllers, complex hierarchical designs with repeated sub-sheets, and everything in between. All parse and produce output without errors. Detection accuracy is harder to quantify — you can't count what you didn't catch — which is why this document exists and the test harness uses three layers of regression testing (see below).
 
 A missed pattern is a gap in the analysis, which is the reviewer's blind spot. A misdetection is worse: the detector reports a circuit that is not there, or gets one wrong, and the reviewer is misled. Both happen, and each release fixes false signals of the second kind. The detection logic is tuned to prefer missing a voltage divider over reporting one that doesn't exist.
 
@@ -210,7 +210,7 @@ Steps 1–4 are deterministic and reproducible. Step 5 is AI-assisted reasoning.
 
 ## How the analyzers are tested
 
-The [kicad-happy test harness](https://github.com/aklofas/kicad-happy-testharness) validates every analyzer against 5,800+ open-source KiCad projects organized into 25+ categories — microcontrollers, motor controllers, power supplies, RF, audio, sensors, FPGA, retro computing, aerospace, and more. The corpus is pinned by commit hash for reproducibility, and the test harness never stores the projects themselves — just URLs and hashes. You clone on demand.
+The [kicad-happy test harness](https://github.com/aklofas/kicad-happy-testharness) validates every analyzer against 6,100+ open-source KiCad projects organized into 25+ categories — microcontrollers, motor controllers, power supplies, RF, audio, sensors, FPGA, retro computing, aerospace, and more. The corpus is pinned by commit hash for reproducibility, and the test harness never stores the projects themselves — just URLs and hashes. You clone on demand.
 
 ### Three layers of regression testing
 

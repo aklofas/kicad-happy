@@ -236,14 +236,14 @@ The analyzers exit 0 on success, including when they report findings; usage erro
 
 ## Test harness
 
-Changes to any analysis script must be validated against the [test harness](https://github.com/aklofas/kicad-happy-testharness) — a corpus of 5,857 real-world KiCad projects spanning hobby boards, production hardware, motor controllers, RF frontends, battery management systems, IoT devices, audio amplifiers, and more. KiCad 5 through 10.
+Changes to any analysis script must be validated against the [test harness](https://github.com/aklofas/kicad-happy-testharness) — a corpus of 6,130 real-world KiCad projects spanning hobby boards, production hardware, motor controllers, RF frontends, battery management systems, IoT devices, audio amplifiers, and more. KiCad 5 through 10.
 
 ### What the harness checks
 
 | Layer | What it catches | How |
 |-------|----------------|-----|
 | **Crash testing** | Parser errors, unhandled exceptions, edge cases | Runs every analyzer against every file in the corpus |
-| **Regression assertions** | Output drift, lost detections, changed values | 2.7M assertions on known-good outputs |
+| **Regression assertions** | Output drift, lost detections, changed values | 3.3M assertions on known-good outputs |
 | **Bugfix guards** | Previously fixed bugs returning | Targeted assertions on specific past failures |
 | **Equation audits** | Formula correctness | 107 equations tracked with primary source citations |
 | **Constant audits** | Magic numbers drifting | 105+ switching frequencies + other constants tracked, 0 critical-risk |
@@ -288,7 +288,7 @@ KICAD_HAPPY_DIR=<path to this repo> python3 -m pytest tests/contract/
 
 The first pytest line is what CI's harness-smoke job runs, followed by a determinism guard that analyses the harness's simple project twice. CI's refactor-check job installs ngspice, runs every test under `tools/tests` against the pinned harness fixtures, then runs `imports`, `tags` and `install-smoke` (the isolated-install smoke). The lint job runs a pinned ruff over syntax errors, undefined names, redefinitions, mutable defaults and bare excepts. The windows job byte-compiles the scripts, runs the CLI `--help` smoke and the in-skill unit tests, and runs the same `tools/tests` suite without ngspice, so its SPICE tests skip. The second line runs the whole schema contract suite.
 
-**3. The maintainer's corpus gate.** Before merge the maintainer runs the corpus gate: 5,857 real KiCad projects and 2.7M assertions. You do not need the corpus. Describe the expected corpus movement in the PR instead: which detectors or rules change, in which direction, and why.
+**3. The maintainer's corpus gate.** Before merge the maintainer runs the corpus gate: 6,130 real KiCad projects and 3.3M assertions. You do not need the corpus. Describe the expected corpus movement in the PR instead: which detectors or rules change, in which direction, and why.
 
 The target is 100% pass rate across all assertion types. Any regression should be investigated — not suppressed.
 

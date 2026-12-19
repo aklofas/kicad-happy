@@ -2,11 +2,11 @@
 
 All notable changes to kicad-happy are documented here.
 
-This project follows [Semantic Versioning](https://semver.org/). Each release is validated against a [corpus of 5,800+ real-world KiCad projects](VALIDATION.md) before tagging.
+This project follows [Semantic Versioning](https://semver.org/). Each release is validated against a [corpus of 6,100+ real-world KiCad projects](VALIDATION.md) before tagging.
 
 ---
 
-## v3.0.3 — unreleased
+## v3.0.3 — 2026-12-19
 
 ### Changed
 

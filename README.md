@@ -441,7 +441,7 @@ KiCad 11 is not released yet. Files saved by its development builds are read whe
 
 ## 🎯 Release notes
 
-**Current release: v3.0.3 — close reading.** Fixes only. The analyzers read design files closer to the way KiCad does, with early KiCad 11 reading (tested against development builds), and read a circuit more carefully before reporting a problem: VM-001 takes a part's logic level from its I/O supply and a net's level from the pins that drive it, so most false 5 V / 3.3 V crossings on FPGAs, SoCs, translators and modules go away; an LC filter needs a capacitor to ground, RF matching networks start from an antenna connector, and a part valued `DNP`, `DNF` or `NC` is left out of the schematic checks like a DNP part. Datasheet-backed checks skip stale or low-scoring extractions. Upgrading: findings move on most designs (far fewer VM-001, LC and RF matching findings; new USB VBUS capacitance and 3.3 V-into-5 V CMOS warnings); every RF matching `finding_id` changes; `inputs.config_hash` covers every config file that applied; `simulate_subcircuits.py` runs on ngspice only.
+**Current release: v3.0.3 — close reading.** Fixes only. The analyzers read design files closer to the way KiCad does, with early KiCad 11 reading (tested against development builds), and read a circuit more carefully before reporting a problem: VM-001 takes a part's logic level from its I/O supply and a net's level from the pins that drive it, so most false 5 V / 3.3 V crossings on FPGAs, SoCs, translators and modules go away (VM-001 errors on the regression corpus fall from 14,294 to 3,335); an LC filter needs a capacitor to ground, RF matching networks start from an antenna connector, and a part valued `DNP`, `DNF` or `NC` is left out of the schematic checks like a DNP part. Datasheet-backed checks skip stale or low-scoring extractions. Upgrading: findings move on most designs (far fewer VM-001, LC and RF matching findings; new USB VBUS capacitance and 3.3 V-into-5 V CMOS warnings); every RF matching `finding_id` changes; `inputs.config_hash` covers every config file that applied; `simulate_subcircuits.py` runs on ngspice only.
 
 **Previous: v3.0.2 — signal over noise.** Fixes only. The analyzers read keep-out areas, `.kicad_dru` rules, bus member names and multi-board files the way KiCad does, and read power and ground net names more carefully; the false findings that came from misreading them go away: `V24.RX` or `EN_VCC` is a signal, not a rail; `COM` is ground only when a power symbol names it; KO-001 tests the keep-out's real outline and the footprint's courtyard (#70), which takes it from 2,271 to 145 findings on the regression corpus. Datasheet downloads connect only to the address the URL check approved (through a proxy, the proxy resolves the host). Upgrading: findings move on most designs (fewer rail findings on signals named like rails, new rail-source warnings on `V-` and `VMOT`, nets that cross a sheet through a bus renamed); a `datasheets/` folder with no PDF gets DS-001 or DS-002; the headless-browser datasheet fallback runs only with `datasheets.allow_private_hosts`; `design_intent.ipc_class` is no longer raised to 3 from an inferred market.
 
@@ -461,23 +461,23 @@ Per-release stories are in [release-notes.md](release-notes.md); line-level deta
 
 ## 🧪 Test harness
 
-Everything above was run against a [corpus of 5,800+ open-source KiCad projects](https://github.com/aklofas/kicad-happy-testharness) — the kind of designs real engineers actually build. The corpus spans hobby boards, production hardware, motor controllers, RF frontends, battery management systems, IoT devices, audio amplifiers, and everything in between. KiCad 5 through 10. Single-sheet and multi-sheet hierarchical. 2-layer through 6-layer. The corpus checks stability: a change in analyzer output is caught and has to be declared. It does not prove the output is correct. For full methodology and reproducibility instructions, see [VALIDATION.md](VALIDATION.md).
+Everything above was run against a [corpus of 6,100+ open-source KiCad projects](https://github.com/aklofas/kicad-happy-testharness) — the kind of designs real engineers actually build. The corpus spans hobby boards, production hardware, motor controllers, RF frontends, battery management systems, IoT devices, audio amplifiers, and everything in between. KiCad 5 through 10. Single-sheet and multi-sheet hierarchical. 2-layer through 6-layer. The corpus checks stability: a change in analyzer output is caught and has to be declared. It does not prove the output is correct. For full methodology and reproducibility instructions, see [VALIDATION.md](VALIDATION.md).
 
 **The numbers:**
 
 | Metric                       | Value                                         |
 | ---------------------------- | --------------------------------------------- |
-| Repos in corpus              | 5,858                                         |
-| Schematic files analyzed     | 36,463                                        |
-| PCB files analyzed           | 18,722                                        |
-| Gerber directories analyzed  | 5,505                                         |
-| EMC pre-compliance analyses  | 36,544                                        |
-| SPICE simulation runs        | 36,544                                        |
-| Components parsed            | 1,304,449                                     |
-| Nets traced                  | 1,882,743                                     |
-| Regression assertions        | 2,714,810 at 100.0% pass rate                 |
-| Bugfix regression guards     | 175 (100% pass — no fixed bugs have returned) |
-| Closed analyzer issues       | 758                                           |
+| Repos in corpus              | 6,130                                         |
+| Schematic files analyzed     | 42,100                                        |
+| PCB files analyzed           | 21,224                                        |
+| Gerber directories analyzed  | 6,067                                         |
+| EMC pre-compliance analyses  | 42,100                                        |
+| SPICE simulation runs        | 42,100                                        |
+| Components parsed            | 1,554,985                                     |
+| Nets traced                  | 2,186,450                                     |
+| Regression assertions        | 3,380,568 at 100.0% pass rate                 |
+| Bugfix regression guards     | 176 (100% pass — no fixed bugs have returned) |
+| Closed analyzer issues       | 1,060                                         |
 
 Three-layer regression testing catches drift at every level:
 
