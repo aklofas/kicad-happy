@@ -291,7 +291,7 @@ Or set up the [GitHub Action](github-action.md) and get automated analysis on ev
 | KiCad 6      | Full                          | Full              | Full   |
 | KiCad 5      | Full (legacy `.sch` + `.lib`) | Full              | Full   |
 
-KiCad 11 is not released yet. Support is early: tested against its first release candidate (RC1), and may change before KiCad 11 ships. One known gap: rule areas that set DNP per variant, new in RC1, are not read yet.
+KiCad 11 is not released yet. Support is early: tested against its first release candidate (RC1), and may change before KiCad 11 ships. Known gaps: KiCad 11 changes a few connectivity rules (a wire end touching the middle of another wire now connects, for example), which changes the nets on 44 of 3,221 corpus designs; this release still reads them the KiCad 10 way. Rule areas that set DNP per variant are not read yet.
 
 ## 🎯 Release notes
 
