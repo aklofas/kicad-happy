@@ -106,6 +106,8 @@ suffix:
 /plugin install kicad-happy@kicad-happy
 ```
 
+The other agents (Codex, Copilot CLI, Antigravity, opencode) have no marketplace ref: clone the repo, `git checkout <rc-tag>`, then run that agent's manual install below. A release candidate has passed the corpus regression gate and the contract test suite, but not the extended manual validation a stable release gets; please report problems on GitHub.
+
 ### Install (manual symlinks)
 
 Use this if the marketplace install fails, or to pin to a specific version.
