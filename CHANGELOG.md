@@ -31,6 +31,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - `fab_release_gate.py --text --output` writes the JSON file as well as printing the text report; it wrote no file before.
 - Deep review no longer takes a datasheet named for a longer part number listed in the manifest; for a listed part whose datasheet file is gone it accepts only `<MPN>.pdf`, not another file whose name starts with the part number.
 - LTspice: generated measurements use LTspice's own functions and keep RISE/FALL, and results are read from the deck's `.log` (UTF-8 or UTF-16): a WHEN result is the crossing point, an AC value is converted from LTspice's dB-and-angle form, and a failed measurement is missing rather than a number.
+- LTspice under Wine: an absolute deck path is passed in its Windows form, `WINEPREFIX` and a single-user install are searched, an `LTSPICE_PATH` that names an `.exe` runs through wine, and Wine's debug output is off unless `WINEDEBUG` is set.
 
 ## v3.0.3 — 2026-12-19
 

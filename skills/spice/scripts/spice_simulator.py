@@ -15,6 +15,7 @@ run_external_deck.py --simulator pspice.
 """
 
 import codecs
+import glob
 import math
 import os
 import re
@@ -223,7 +224,11 @@ class LtspiceBackend(SimulatorBackend):
     def find(self):
         env_path = os.environ.get("LTSPICE_PATH")
         if env_path and os.path.isfile(env_path):
-            return os.path.abspath(env_path)
+            path = os.path.abspath(env_path)
+            if (sys.platform != "win32" and path.lower().endswith(".exe")
+                    and find_executable("wine")):
+                return f"wine:{path}"
+            return path
 
         # Standard PATH
         for name in ("ltspice", "LTspice", "XVIIx64"):
@@ -246,14 +251,20 @@ class LtspiceBackend(SimulatorBackend):
             if os.path.isfile(candidate):
                 return candidate
 
-        # Linux: check for wine + LTspice
+        # Linux: check for wine + LTspice in the Wine prefix
         wine = find_executable("wine")
         if wine:
-            home = os.path.expanduser("~")
-            for candidate in [
-                os.path.join(home, ".wine", "drive_c", "Program Files", "LTC", "LTspiceXVII", "XVIIx64.exe"),
-                os.path.join(home, ".wine", "drive_c", "Program Files", "ADI", "LTspice", "LTspice.exe"),
-            ]:
+            prefix = os.environ.get("WINEPREFIX") or os.path.join(os.path.expanduser("~"), ".wine")
+            drive_c = os.path.join(prefix, "drive_c")
+            candidates = [
+                os.path.join(drive_c, "Program Files", "LTC", "LTspiceXVII", "XVIIx64.exe"),
+                os.path.join(drive_c, "Program Files", "ADI", "LTspice", "LTspice.exe"),
+            ]
+            # A single-user install goes under that user's AppData
+            candidates += sorted(glob.glob(os.path.join(
+                glob.escape(drive_c), "users", "*", "AppData", "Local", "Programs",
+                "ADI", "LTspice", "LTspice.exe")))
+            for candidate in candidates:
                 if os.path.isfile(candidate):
                     return f"wine:{candidate}"
 
@@ -266,6 +277,32 @@ class LtspiceBackend(SimulatorBackend):
         except OSError:
             return None
 
+    @staticmethod
+    def _wine_deck_path(cir_file):
+        """The deck path to give LTspice under Wine.
+
+        LTspice given an absolute POSIX path exits 0 and writes nothing, so an
+        absolute path goes in its Windows form. A relative path is resolved
+        against the working directory and is passed unchanged.
+        """
+        if not os.path.isabs(cir_file):
+            return cir_file
+        winepath = find_executable("winepath")
+        if winepath:
+            try:
+                result = subprocess.run(
+                    [winepath, "-w", cir_file], capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=30,
+                )
+                deck = result.stdout.strip()
+                # U+FFFD: the output did not decode, so it names another file
+                if result.returncode == 0 and deck and "\ufffd" not in deck:
+                    return deck
+            except (OSError, subprocess.SubprocessError):
+                pass
+        # A default Wine prefix maps Z: to /
+        return "Z:" + cir_file.replace("/", "\\")
+
     def run(self, cir_file, timeout=5, cwd=None):
         # LTspice writes <deck stem>.log beside the deck. Its signature before
         # the run tells parse_results whether this run wrote it.
@@ -277,17 +314,21 @@ class LtspiceBackend(SimulatorBackend):
         if not binary:
             return False, "", "LTspice not found"
 
+        env = None
         try:
             if binary.startswith("wine:"):
                 # Linux via wine
                 exe = binary[5:]
-                cmd = ["wine", exe, "-b", cir_file]
+                cmd = ["wine", exe, "-b", self._wine_deck_path(cir_file)]
+                # Wine's own debug lines would bury LTspice's stderr
+                env = dict(os.environ)
+                env.setdefault("WINEDEBUG", "-all")
             else:
                 cmd = [binary, "-b", cir_file]
 
             result = subprocess.run(
                 cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=timeout, cwd=cwd,
+                timeout=timeout, cwd=cwd, env=env,
             )
             # LTspice returns 0 on success
             return result.returncode == 0, result.stdout, result.stderr

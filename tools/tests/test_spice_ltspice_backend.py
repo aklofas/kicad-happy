@@ -1,15 +1,16 @@
-"""LTspice backend: .meas dialect, result parsing, .log location and encoding.
+"""LTspice backend: .meas dialect, result parsing, .log location and encoding, Wine.
 
-No LTspice runs here. Each test's docstring says what its expected values rest on:
+No LTspice and no Wine runs here. Each test's docstring says what its expected values rest on:
 - "reported LTspice 26.1.1 line": statements and log lines a user posted from
   LTspice 26.1.1 on Windows;
 - "format-derived": the line shapes of native LTspice 26.0.2 and 24.0.12 logs (a space
   before "=", two spaces before AT, MAX(...)= FROM/TO, the FAIL'ed line), with our
   names and numbers;
 - "analytic": the circuit's own value;
-- "native LTspice log": a recorded log of DECK_A, read when it is present.
+- "native LTspice log": a recorded log of DECK_A, read when it is present;
+- "reported under Wine": what a contributor measured with LTspice 26.2.1 under Wine.
 """
-import cmath, math, os, re, subprocess, sys, tempfile, unittest
+import cmath, math, os, posixpath, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -277,6 +278,103 @@ class LogFileTest(unittest.TestCase):
             Path(tmp, "other.log").write_text("z: mag(V(rail))=(-80dB,0°) at 1000\n", encoding="utf-8")
             got = backend.parse_results(os.path.join(tmp, "other.txt"), "", "")
         self.assertAlmostEqual(got["z"], 1e-4, places=12)
+
+
+class WineTest(unittest.TestCase):
+    EXE = "/p/LTspice.exe"
+
+    def _run(self, deck, cwd, winepath="ok", env=None):
+        """The one LTspice launch of a run: (command, cwd, WINEDEBUG), and the log it recorded."""
+        launches = []
+
+        def fake(cmd, **kw):
+            if cmd[0] == "/usr/bin/winepath":
+                self.assertEqual(cmd[1:], ["-w", deck])
+                if winepath == "raises":
+                    raise OSError("no wineserver")
+                if winepath == "hangs":
+                    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+                # a prefix that maps another drive to /tmp, so the answer is not the fallback's
+                out = {"empty": "\n", "undecodable": "T:\\x\\d\ufffdck.cir\n"}.get(winepath, "T:\\x\\deck.cir\n")
+                return subprocess.CompletedProcess(cmd, 1 if winepath == "fails" else 0, out, "")
+            launches.append((cmd, kw["cwd"], (kw.get("env") or {}).get("WINEDEBUG")))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        have = {"wine": "/usr/bin/wine", "winepath": None if winepath == "missing" else "/usr/bin/winepath"}
+        environ = {k: v for k, v in os.environ.items() if k != "WINEDEBUG"}
+        environ.update(env or {})
+        backend = S.LtspiceBackend()
+        # Wine runs only where paths are POSIX; "/tmp/x" is not absolute to every Python on Windows
+        with mock.patch.object(S.LtspiceBackend, "find", return_value="wine:" + self.EXE), \
+                mock.patch.object(S.os.path, "isabs", posixpath.isabs), \
+                mock.patch.object(S, "find_executable", side_effect=have.get), \
+                mock.patch.object(S.subprocess, "run", side_effect=fake), \
+                mock.patch.dict(os.environ, environ, clear=True):
+            backend.run(deck, timeout=5, cwd=cwd)
+        self.assertEqual(len(launches), 1)
+        return launches[0], backend._log_path
+
+    def test_absolute_deck_goes_in_its_windows_form(self):
+        """Reported under Wine: given a POSIX path LTspice exits 0 and writes nothing; it takes the
+        winepath form, or Z: plus backslashes. The log is still looked for at the POSIX path."""
+        for winepath, want in (("ok", "T:\\x\\deck.cir"), ("missing", "Z:\\tmp\\x\\deck.cir"),
+                               ("fails", "Z:\\tmp\\x\\deck.cir"), ("raises", "Z:\\tmp\\x\\deck.cir"),
+                               ("hangs", "Z:\\tmp\\x\\deck.cir"), ("empty", "Z:\\tmp\\x\\deck.cir"),
+                               ("undecodable", "Z:\\tmp\\x\\deck.cir")):
+            with self.subTest(winepath=winepath):
+                launch, log = self._run("/tmp/x/deck.cir", None, winepath)
+                self.assertEqual(launch, (["wine", self.EXE, "-b", want], None, "-all"))
+                self.assertEqual(log, "/tmp/x/deck.log")
+
+    def test_bare_deck_name_is_unchanged(self):
+        """Format-derived: a bare name is relative to cwd, the way the EMC PDN sweep runs its deck."""
+        launch, log = self._run("pdn.cir", "/tmp/w")
+        self.assertEqual(launch, (["wine", self.EXE, "-b", "pdn.cir"], "/tmp/w", "-all"))
+        self.assertEqual(log, os.path.join("/tmp/w", "pdn.log"))
+
+    def test_users_winedebug_is_kept(self):
+        """Format-derived: Wine's debug output is off only when the user has not set WINEDEBUG."""
+        launch, _ = self._run("pdn.cir", "/tmp/w", env={"WINEDEBUG": "+relay"})
+        self.assertEqual(launch[2], "+relay")
+
+    def _find(self, env, platform="linux", wine="/usr/bin/wine"):
+        environ = {k: v for k, v in os.environ.items() if k not in ("LTSPICE_PATH", "WINEPREFIX")}
+        environ.update(env)
+        with mock.patch.object(S, "find_executable", side_effect={"wine": wine}.get), \
+                mock.patch.object(S.sys, "platform", platform), \
+                mock.patch.dict(os.environ, environ, clear=True):
+            return S.LtspiceBackend().find()
+
+    def test_find_in_the_wine_prefix(self):
+        """Format-derived: the install folders of an all-users and a single-user LTspice."""
+        with tempfile.TemporaryDirectory() as tmp:
+            def install(prefix, *parts):
+                exe = Path(prefix, "drive_c", *parts, "ADI", "LTspice", "LTspice.exe")
+                exe.parent.mkdir(parents=True)
+                exe.touch()
+                return str(exe)
+
+            # a prefix with glob characters is a plain folder name
+            prefix = os.path.join(tmp, "pfx [1]")
+            install(prefix, "users", "zoe", "AppData", "Local", "Programs")
+            one_user = install(prefix, "users", "amy", "AppData", "Local", "Programs")
+            self.assertEqual(self._find({"WINEPREFIX": prefix}), f"wine:{one_user}")
+            all_users = install(prefix, "Program Files")
+            self.assertEqual(self._find({"WINEPREFIX": prefix}), f"wine:{all_users}")
+            self.assertIsNone(self._find({"WINEPREFIX": prefix}, wine=None))
+
+            default = install(os.path.join(tmp, ".wine"), "Program Files")
+            home = {"HOME": tmp, "USERPROFILE": tmp}  # expanduser reads USERPROFILE on Windows
+            self.assertEqual(self._find(home), f"wine:{default}")
+            self.assertEqual(self._find({**home, "WINEPREFIX": ""}), f"wine:{default}")
+
+            # an .exe named by the user runs under Wine, except on Windows or without Wine
+            self.assertEqual(self._find({"LTSPICE_PATH": one_user}), f"wine:{one_user}")
+            self.assertEqual(self._find({"LTSPICE_PATH": one_user}, platform="win32"), one_user)
+            self.assertEqual(self._find({"LTSPICE_PATH": one_user}, wine=None), one_user)
+            native = Path(tmp, "LTspice")
+            native.touch()
+            self.assertEqual(self._find({"LTSPICE_PATH": str(native)}), str(native))
 
 
 class EmcPdnOnLtspiceTest(unittest.TestCase):
