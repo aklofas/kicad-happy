@@ -1,4 +1,4 @@
-"""The BOM manager reads Value, Footprint, Datasheet and Description as the analyzer does."""
+"""The BOM tools read and edit Value, Footprint, Datasheet and Description as the analyzer reads them."""
 import sys
 import tempfile
 import unittest
@@ -9,6 +9,8 @@ sys.path.insert(0, str(ROOT / "skills" / "bom" / "scripts"))
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 import bom_manager
+import edit_properties
+import sync_datasheet_urls
 from kicad_core.fields import symbol_field_map
 from kicad_core.sexp import parse
 from schematic.reader import _symbol_fields, mandatory_property
@@ -82,6 +84,46 @@ class AnalyzeTest(unittest.TestCase):
                          encoding="utf-8")
             report = bom_manager.analyze(p)
         self.assertEqual([e["quantity"] for e in report["bom"]], [2])
+
+
+class EditAnyCaseTest(unittest.TestCase):
+    def edit(self, updates, *props):
+        text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(("Reference", "R1"), *props) + ")\n"
+        out, log = edit_properties.apply_updates(text, {"R1": updates})
+        block = out[out.index("(symbol "):]
+        fields = [(p[1], p[2]) for p in parse(block) if isinstance(p, list) and p[0] == "property"]
+        return fields[1:], [(e["action"], e.get("old_value")) for e in log]
+
+    def test_field_is_updated_under_the_name_the_file_uses(self):
+        for name in ("value", "FOOTPRINT", "datasheet", "description"):
+            with self.subTest(name):
+                fields, log = self.edit({name.capitalize(): 'n"ew'}, (name, "old"), ("MPN", "X"))
+                self.assertEqual(fields, [(name, 'n"ew'), ("MPN", "X")])
+                self.assertEqual(log, [("updated", "old")])
+
+    def test_last_duplicate_is_the_one_edited(self):
+        fields, log = self.edit({"Datasheet": "new"}, ("Datasheet", "a"), ("datasheet", "b"))
+        self.assertEqual(fields, [("Datasheet", "a"), ("datasheet", "new")])
+        self.assertEqual(log, [("updated", "b")])
+
+    def test_two_spellings_in_one_update_are_one_field(self):
+        same, _ = self.edit({"Datasheet": "new", "datasheet": "new"}, ("Datasheet", "a"))
+        self.assertEqual(same, [("Datasheet", "new")])
+        differ, log = self.edit({"Datasheet": "x", "datasheet": "longer"}, ("Datasheet", "a"))
+        self.assertEqual(differ, [("Datasheet", "a")])
+        self.assertEqual([action for action, _ in log], ["error"])
+
+    def test_other_names_match_exactly(self):
+        fields, _ = self.edit({"MPN": "new"}, ("mpn", "old"))
+        self.assertEqual(fields, [("mpn", "old"), ("MPN", "new")])
+
+
+class SyncAnyCaseTest(unittest.TestCase):
+    def test_symbol_fields_read_in_any_case(self):
+        text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(
+            ("Reference", "R1"), ("value", "LM1117"), ("Datasheet", ""), ("datasheet", "http://d")) + ")\n"
+        self.assertEqual(sync_datasheet_urls.extract_symbols(text),
+                         {"R1": {"datasheet": "http://d", "keys": ["LM1117"]}})
 
 
 if __name__ == "__main__":

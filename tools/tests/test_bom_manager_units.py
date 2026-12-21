@@ -6,13 +6,17 @@ library symbol has several units takes Value / Footprint / Datasheet / Descripti
 lowest-numbered unit with non-blank text; single-unit parts are untouched), and the BOM export,
 which lists a DNP part with the DNP flag on its own row.
 """
-import sys, tempfile, unittest
+import contextlib, csv, io, os, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "bom" / "scripts"))
 
 import bom_manager
+from tools.tests._fixtures import fixture_path, have
+
+RULE_AREA_FLAGS = fixture_path("sch-rule-areas", "flags")
 
 LIB = '''(lib_symbols
   (symbol "74xx:74HC14" (symbol "74HC14_1_1") (symbol "74HC14_2_1") (symbol "74HC14_0_1"))
@@ -130,6 +134,116 @@ class PopulateField(unittest.TestCase):
             out = Path(tmp) / "orders"
             summary = bom_manager.generate_order_files(csv_path, out, distributor_filter="lcsc")
             self.assertEqual(summary.get("skipped_dnp"), ["R2"], summary)
+
+
+class AnyUnitDnp(unittest.TestCase):
+    """A part is DNP when any unit KiCad's BOM lists is; a shared reference keeps its first
+    symbol's flag.  The part cases (U1, U4, U5) are kicad-cli 10.0.8 BOM results."""
+    bom = UnitsAndDnp.bom
+
+    def dnp(self, *symbols, ref="U1"):
+        return [e["dnp"] for e in self.bom("".join(symbols)) if ref in e["references"]]
+
+    def unit(self, n, dnp=False, ref="U1", lib="74xx:74HC14", in_bom=True):
+        text = sym(lib, ref, n, "V", "F:F", f"{ref}-{n}-{dnp}", dnp=dnp)
+        return text if in_bom else text.replace("(in_bom yes)", "(in_bom no)")
+
+    def test_any_unit_marks_the_part(self):
+        self.assertEqual(self.dnp(self.unit(1), self.unit(2, dnp=True)), [True])
+        self.assertEqual(self.dnp(self.unit(2), self.unit(1, dnp=True)), [True])
+        self.assertEqual(self.dnp(self.unit(1), self.unit(2)), [False])
+
+    def test_the_part_leaves_the_fitted_line(self):
+        bom = self.bom(self.unit(1) + self.unit(2, dnp=True) + self.unit(1, ref="U2"))
+        self.assertEqual([(e["references"], e["quantity"], e["dnp"]) for e in bom],
+                         [(["U1"], 1, True), (["U2"], 1, False)])
+
+    def test_a_unit_left_out_of_the_bom_does_not_count(self):
+        self.assertEqual(self.dnp(self.unit(1), self.unit(2, dnp=True, in_bom=False)), [False])
+
+    def test_unannotated_reference_keeps_its_own_flag(self):
+        self.assertEqual(self.dnp(self.unit(1, ref="U?"), self.unit(2, dnp=True, ref="U?"), ref="U?"),
+                         [False])
+
+    def test_duplicated_reference_keeps_its_own_flag(self):
+        for name, symbols in {
+            "single-unit part": (self.unit(1, lib="Device:R"), self.unit(1, dnp=True, lib="Device:R")),
+            "unit placed twice": (self.unit(1), self.unit(1, dnp=True)),
+            "one of two units placed twice": (self.unit(1), self.unit(2, dnp=True), self.unit(2)),
+            "two parts, same unit": (self.unit(1), self.unit(1, dnp=True, lib="Device:R")),
+            "two parts, different units": (self.unit(1), self.unit(2, dnp=True, lib="Lib:Other")),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.dnp(*symbols), [False])
+
+    @unittest.skipUnless(have(RULE_AREA_FLAGS), "KH_FIXTURES not set")
+    def test_matches_kicad_on_units_in_dnp_rule_areas(self):
+        # kicad-cli 10.0.8 BOM: U1, U2 and U3 have one unit each inside a DNP area
+        with open(RULE_AREA_FLAGS / "bom10.csv", newline="", encoding="utf-8") as f:
+            kicad = {r["Ref"]: r["DNP"] == "DNP" for r in csv.DictReader(f)}
+        bom = bom_manager.analyze(RULE_AREA_FLAGS / "ra_flags.kicad_sch", recursive=True)["bom"]
+        ours = {ref: e["dnp"] for e in bom for ref in e["references"]}
+        self.assertEqual({r: ours[r] for r in ("U1", "U2", "U3")}, {r: kicad[r] for r in ("U1", "U2", "U3")})
+
+
+class ExportDistributors(unittest.TestCase):
+    def export(self, *names):
+        with tempfile.TemporaryDirectory() as tmp:
+            sch, out = Path(tmp) / "t.kicad_sch", Path(tmp) / "bom.csv"
+            sch.write_text('(kicad_sch (version 20250114) (generator "eeschema") (uuid "r")\n'
+                           + LIB + "\n" + sym("Device:R", "R1", 1, "10k") + ")\n", encoding="utf-8")
+            argv = ["bom_manager.py", "export", str(sch), "-o", str(out)]
+            for name in names:
+                argv += ["--add-distributor", name]
+            err = io.StringIO()
+            # A home folder without a user config
+            with mock.patch.dict(os.environ, {"HOME": tmp, "USERPROFILE": tmp}), \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(err):
+                bom_manager.main()
+            with open(out, newline="", encoding="utf-8-sig") as f:
+                columns = next(csv.reader(f))
+        return [ln for ln in err.getvalue().splitlines() if ln.startswith("Warning")], columns
+
+    def test_unknown_name_warns_once_and_known_ones_get_columns(self):
+        warnings, columns = self.export("Arrow", "dk", "arrow")
+        self.assertEqual(len(warnings), 1, warnings)
+        for word in ("arrow", "digikey", "mouser", "lcsc", "element14"):
+            self.assertIn(word, warnings[0])
+        self.assertIn("DigiKey", columns)
+
+    def test_known_names_do_not_warn(self):
+        self.assertEqual(self.export("digikey", "JLCPCB", "Farnell")[0], [])
+
+
+class LcscOrderSummary(unittest.TestCase):
+    """The LCSC order file is the JLCPCB assembly BOM: designators, no quantity."""
+    ROWS = ("Reference,Qty,Value,Footprint,MPN,DigiKey,LCSC,Chosen_Distributor,DNP\n"
+            '"C1,C2",2,100nF,0402,CL05B104,1276-1-ND,C1525,,\n'
+            'J1,1,Header,PH,"HDR,HSG",H1-ND,"C10,C11",,\n'
+            ",1,Standoff,M3,S1,S1-ND,C30,,\n"
+            ",4,Screw,M3,S2,S2-ND,C31,,\n")
+
+    def order(self, distributor):
+        with tempfile.TemporaryDirectory() as tmp:
+            bom = Path(tmp) / "bom.csv"
+            bom.write_text(self.ROWS, encoding="utf-8")
+            result = bom_manager.generate_order_files(bom, Path(tmp) / "out", boards=5, spares=2,
+                                                      distributor_filter=distributor)
+            with open(result["orders"][distributor]["file"], newline="", encoding="utf-8") as f:
+                return result, f.read().splitlines()
+
+    def test_counts_one_board_and_a_split_row_once(self):
+        result, text = self.order("lcsc")
+        self.assertEqual(result["orders"]["lcsc"]["lines"], 5)
+        self.assertEqual(result["orders"]["lcsc"]["components"], 2 + 1 + 1 + 4)
+        self.assertEqual(text[0], "Comment,Designator,Footprint,LCSC Part #")
+        line = next(ln for ln in bom_manager.format_order_summary(result).splitlines() if "JLCPCB BOM" in ln)
+        self.assertIn("8 components per board, no quantity column", line)
+
+    def test_other_distributors_count_boards_and_spares(self):
+        result, _ = self.order("digikey")
+        self.assertEqual(result["orders"]["digikey"]["components"], sum(q * 5 + 2 for q in (2, 1, 1, 4)))
+        self.assertNotIn("per board", bom_manager.format_order_summary(result))
 
 
 if __name__ == "__main__":

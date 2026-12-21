@@ -51,6 +51,7 @@ from kicad_core.fields import (merge_unit_fields, symbol_field_map, MPN_FIELD_AL
                                MPN_FIELD_ALIASES_GENERIC, DIGIKEY_FIELD_ALIASES,
                                normalize_field_name)
 from kicad_core.instances import alternate_symbol_fields, tilde_is_empty, variant_overrides
+from kicad_core.project import declared_top_level_sheets, find_project_settings_file
 from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
 from kicad_core.sexp import find_all, find_first, get_at, get_value, parse, unescape_quoted
 from kicad_sexp import (atomic_write_text, find_matching_paren, direct_child, direct_value, find_sub_sheet_entries,
@@ -323,8 +324,9 @@ def generate_bom(symbols: list[dict], convention: dict,
 
         props = sym["raw_properties"]
         units = units_by_ref[ref]
-        if "?" not in ref and any((u.get("unit_count") or (2 if u.get("unit", 1) > 1 else 1)) > 1
-                                  for u in units):
+        multi_unit = "?" not in ref and any(
+            (u.get("unit_count") or (2 if u.get("unit", 1) > 1 else 1)) > 1 for u in units)
+        if multi_unit:
             props = merge_unit_fields((u.get("unit", 1), u["raw_properties"]) for u in units)
 
         slots = _symbol_slots(props, convention.get("slot_distributors"))
@@ -383,8 +385,15 @@ def generate_bom(symbols: list[dict], convention: dict,
                 bom_comment = val
                 break
 
-        # A line never mixes DNP and fitted parts
+        # KiCad's BOM marks a part DNP when any unit it lists is
+        # (FIELDS_EDITOR_GRID_DATA_MODEL::GetValue). A reference two parts share (a unit placed
+        # twice, units of different symbols) keeps its first symbol's flag
         dnp = bool(sym["dnp"])
+        if (multi_unit and len({u.get("unit", 1) for u in units}) == len(units)
+                and len({u.get("lib_id") for u in units}) == 1):
+            dnp = any(u["dnp"] for u in units if u["in_bom"])
+
+        # A line never mixes DNP and fitted parts
         if group_by == 'mpn':
             group_key = (dnp, mpn) if mpn else (dnp, value, footprint, mpn)
         elif group_by == 'value':
@@ -407,7 +416,7 @@ def generate_bom(symbols: list[dict], convention: dict,
                 "bom_comments": [],
                 "references": [],
                 "quantity": 0,
-                "dnp": sym["dnp"],
+                "dnp": dnp,
                 "type": comp_type,
             }
         if bom_comment and bom_comment not in groups[group_key]["bom_comments"]:
@@ -529,6 +538,7 @@ def _placed_symbols(text: str) -> list[tuple[dict, str]]:
             "in_bom": is_in_bom(block),
             "dnp": is_dnp(block, props),
             "unit": int(unit) if unit and unit.isdigit() else 1,
+            "lib_id": direct_value(block, "lib_id") or "",
             "unit_count": unit_counts.get(direct_value(block, "lib_name")
                                           or direct_value(block, "lib_id") or "", 0),
             "uuid": direct_value(block, "uuid") or "",
@@ -576,11 +586,12 @@ def _sheet_instances(input_path: Path, recursive: bool, read, variant: str | Non
                      root_kiid: str = "") -> list[dict]:
     """Every sheet instance below *input_path* (the root first, then breadth first in file
     order): file, path below the root (sheet uuids), the in_bom / dnp the sheets on that path
-    impose (each sheet as design variant *variant* sets it), the parent instance and the
-    sibling sort key.  A sheet that includes one of its own ancestors is skipped."""
+    impose (each sheet as design variant *variant* sets it), the parent instance, the
+    sibling sort key and the root's KIID path.  A sheet that includes one of its own ancestors
+    is skipped."""
     root = input_path.resolve()
     sheets = [{"file": input_path, "path": "", "in_bom": True, "dnp": False,
-               "parent": None, "key": (), "chain": (root,)}]
+               "parent": None, "key": (), "chain": (root,), "root_kiid": root_kiid}]
     seen = {(root, "")}
     i = 0
     while recursive and i < len(sheets):
@@ -599,9 +610,30 @@ def _sheet_instances(input_path: Path, recursive: bool, read, variant: str | Non
                            "in_bom": parent["in_bom"] and var.get("in_bom", sub.in_bom),
                            "dnp": parent["dnp"] or var.get("dnp", sub.dnp),
                            "parent": i, "key": (sub.at[0], sub.at[1], sub.uuid.lower()),
-                           "chain": parent["chain"] + (resolved,)})
+                           "chain": parent["chain"] + (resolved,), "root_kiid": root_kiid})
         i += 1
     return sheets
+
+
+def _top_level_sheets(input_path: Path) -> list[tuple[Path, str]]:
+    """The top-level sheets KiCad 10 loads with *input_path*, as (path, declared uuid) in the
+    project's order: every one its project declares when that is more than one and *input_path*
+    is among them, else [].  Paths start at *input_path*'s folder as given, as sub-sheets' do."""
+    # KiCad opens the project file named after the schematic, and no other
+    declared = declared_top_level_sheets(
+        find_project_settings_file(str(input_path), ".kicad_pro", exact=True))
+    root = input_path.resolve()
+    if len(declared) < 2 or all(Path(d["path"]).resolve() != root for d in declared):
+        return []
+    folder = os.path.abspath(input_path.parent)
+
+    def as_given(path: str) -> Path:
+        try:
+            return input_path.parent / os.path.relpath(path, folder)
+        except ValueError:  # another drive (Windows)
+            return Path(path)
+
+    return [(as_given(d["path"]), d["uuid"]) for d in declared]
 
 
 def _sheet_list_order(sheets: list[dict]) -> list[int]:
@@ -628,8 +660,8 @@ def _legacy_symbols(input_path: Path, recursive: bool) -> list[dict]:
         props = dict(rec["fields"])
         ref = rec["reference"]
         out.append({"reference": ref, "type": classify_reference(ref), "in_bom": True,
-                    "dnp": is_dnp("", props), "unit": rec["unit"], "uuid": rec["uuid"],
-                    "raw_properties": props, "source_file": rec["source_file"]})
+                    "dnp": is_dnp("", props), "unit": rec["unit"], "lib_id": rec["lib_id"],
+                    "uuid": rec["uuid"], "raw_properties": props, "source_file": rec["source_file"]})
     return out
 
 
@@ -654,9 +686,22 @@ def analyze(
 
     root_text = read(input_path)
     root_text = root_text[root_text.find("("):]
-    root_uuid = direct_value(root_text, "uuid") or ""
+    top_level = _top_level_sheets(input_path)
+    root_uuid = (next((uuid for path, uuid in top_level if path.resolve() == input_path.resolve()), "")
+                 or direct_value(root_text, "uuid") or "")
     root_kiid = "/" + root_uuid if root_uuid else ""
     sheets = _sheet_instances(input_path, recursive, read, variant, root_kiid)
+    # The project's other top-level sheets, each with its sub-sheets
+    for path, uuid in top_level if recursive else ():
+        if path.resolve() == input_path.resolve():
+            continue
+        text = read(path)
+        uuid = uuid or direct_value(text[text.find("("):], "uuid") or ""
+        first = len(sheets)
+        for sheet in _sheet_instances(path, True, read, variant, "/" + uuid if uuid else ""):
+            if sheet["parent"] is not None:
+                sheet["parent"] += first
+            sheets.append(sheet)
     files = {}
     for sheet in sheets:
         files.setdefault(sheet["file"].resolve(), sheet["file"])
@@ -718,7 +763,7 @@ def analyze(
                 for key, name in (("value", "Value"), ("footprint", "Footprint")):
                     if key in inst:
                         props[name] = inst[key]
-            hit = resolved_instance(block, root_kiid + sheet["path"], project_name=input_path.stem,
+            hit = resolved_instance(block, sheet["root_kiid"] + sheet["path"], project_name=input_path.stem,
                                     candidates=k6_by_uuid.get(sym["uuid"].lower(), []))
             if hit is not None:
                 if hit["reference"]:
@@ -1173,7 +1218,8 @@ def _write_mouser_order(f, lines: list[dict], split_log: list[str]) -> None:
 
 
 def _write_lcsc_order(f, lines: list[dict], split_log: list[str]) -> None:
-    """Write JLCPCB/LCSC BOM CSV format: Comment,Designator,Footprint,LCSC Part #."""
+    """Write the JLCPCB assembly BOM format: Comment,Designator,Footprint,LCSC Part #. It lists
+    designators, not quantities, so --boards and --spares don't apply."""
     writer = csv.writer(f)
     writer.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
     for line in lines:
@@ -1289,6 +1335,8 @@ def generate_order_files(
                 "footprint": footprint,
                 "mpn": line_mpn,
                 "split": len(pns) > 1,
+                # one board's parts, counted once for a split row
+                "board_qty": qty_per_board if i == 0 else 0,
             }
             orders.setdefault(distributor, []).append(order_line)
 
@@ -1316,7 +1364,8 @@ def generate_order_files(
         with open(filepath, "w", newline="", encoding="utf-8") as f:
             writer_fn(f, lines, split_log)
 
-        total_components = sum(l["qty"] for l in lines)
+        # The JLCPCB BOM places one board's designators
+        total_components = sum(l["board_qty" if distributor == "lcsc" else "qty"] for l in lines)
         files_written[distributor] = {
             "file": str(filepath),
             "lines": len(lines),
@@ -1359,8 +1408,10 @@ def format_order_summary(result: dict) -> str:
     if orders:
         lines.append("Order files generated:")
         for dist, info in orders.items():
-            label = {"digikey": "DigiKey", "mouser": "Mouser", "lcsc": "LCSC", "element14": "Newark/element14"}.get(dist, dist)
-            lines.append(f"  {label:<20} {info['lines']:>3} lines, {info['components']:>4} components  → {info['file']}")
+            label = {"digikey": "DigiKey", "mouser": "Mouser", "lcsc": "JLCPCB BOM (LCSC)",
+                     "element14": "Newark/element14"}.get(dist, dist)
+            per_board = " per board, no quantity column" if dist == "lcsc" else ""
+            lines.append(f"  {label:<20} {info['lines']:>3} lines, {info['components']:>4} components{per_board}  → {info['file']}")
     else:
         lines.append("No order files generated.")
 
@@ -1507,6 +1558,10 @@ def main():
                 ns = _normalize_distributor(s)
                 if ns not in extra_distributors:
                     extra_distributors.append(ns)
+            for name in dict.fromkeys(extra_distributors):
+                if name not in _DIST_CSV_MAP:
+                    print(f"Warning: unknown distributor {name!r} gets no CSV columns "
+                          f"(known: {', '.join(_DIST_ORDER)})", file=sys.stderr)
             result = export_csv(report, args.output, extra_distributors=extra_distributors)
             print(f"Exported {result['total_lines']} BOM lines to {result['output']}", file=sys.stderr)
             dist_names = [_DIST_CSV_MAP[s][0] for s in result.get("active_distributors", []) if s in _DIST_CSV_MAP]

@@ -8,7 +8,7 @@ with the missing-instance fallback of CheckForMissingSymbolInstances), KiCad 6 r
 instance path (SCH_SHEET_PATH::GetExcludedFromBOM / GetDNP, from the sheet's own attributes), and
 "~" read as empty in files older than 20250318.
 """
-import os, sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -213,6 +213,84 @@ class TildeIsEmpty(_Project):
     def test_tilde_is_text_from_20250318(self):
         root = self.write("p.kicad_sch", sch(20250318, sym("R1", value="~")))
         self.assertEqual(self.bom(root, recursive=False)[1]["R1"]["value"], "~")
+
+
+def uid(n):
+    return f"00000000-0000-0000-0000-{n:012x}"
+
+
+class MultiRootProject(_Project):
+    """A KiCad 10 project that declares several top-level sheets.  Reference lists are
+    kicad-cli 10.0.8 BOM results for projects of this shape."""
+
+    def project(self, second="", pro="t.kicad_pro"):
+        def part(ref, uuid, path):
+            return sym(ref, uid(uuid), instances=f'(project "t" (path "/{path}" (reference "{ref}") (unit 1)))')
+        root = self.write("t.kicad_sch", sch(20260306, sheet(uid(0xa1), "a.kicad_sch")
+                                             + sheet(uid(0xb1), "b.kicad_sch", at=(90, 50)), uuid=uid(0xaa)))
+        self.write("a.kicad_sch", sch(20260306, part("R1", 1, f"{uid(0xaa)}/{uid(0xa1)}"), uuid=uid(0xa2)))
+        self.write("b.kicad_sch", sch(20260306, part("R11", 2, f"{uid(0xaa)}/{uid(0xb1)}"), uuid=uid(0xb2)))
+        self.write("second.kicad_sch", sch(20260306, second, uuid=uid(0xc2)))
+        self.write(pro, json.dumps({"meta": {"filename": pro, "version": 3}, "schematic": {"top_level_sheets": [
+            {"filename": "t.kicad_sch", "name": "t", "uuid": uid(0)},
+            {"filename": "second.kicad_sch", "name": "second", "uuid": uid(0xc3)}]}}))
+        return root
+
+    # The file's own uuid is ...c2; the project declares the sheet as ...c3
+    SECOND = sym("R50", uid(3), value="2k", instances=(
+        f'(project "t" (path "/{uid(0xc2)}" (reference "R98") (unit 1))'
+        f' (path "/{uid(0xc3)}" (reference "R21") (unit 1)))'))
+
+    def test_empty_second_sheet_adds_no_part(self):
+        report, rows = self.bom(self.project())
+        self.assertEqual(sorted(rows), ["R1", "R11"])
+        self.assertEqual([Path(f).name for f in report["stats"]["schematic_files"]],
+                         ["t.kicad_sch", "a.kicad_sch", "b.kicad_sch", "second.kicad_sch"])
+
+    def test_second_sheet_is_read_under_its_declared_uuid(self):
+        self.assertEqual(sorted(self.bom(self.project(self.SECOND))[1]), ["R1", "R11", "R21"])
+
+    def test_sub_sheet_of_the_second_sheet(self):
+        root = self.project(sheet(uid(0xd1), "d.kicad_sch"))
+        self.write("d.kicad_sch", sch(20260306, sym("R50", uid(4), instances=(
+            f'(project "t" (path "/{uid(0xaa)}/{uid(0xd1)}" (reference "R97") (unit 1))'
+            f' (path "/{uid(0xc3)}/{uid(0xd1)}" (reference "R31") (unit 1)))')), uuid=uid(0xd2)))
+        self.assertEqual(sorted(self.bom(root)[1]), ["R1", "R11", "R31"])
+
+    def test_project_file_with_another_name_is_not_read(self):
+        root = self.project(self.SECOND, pro="proj.kicad_pro")
+        self.assertEqual(sorted(self.bom(root)[1]), ["R1", "R11"])
+
+    def test_second_sheet_opened_itself_is_its_own_root(self):
+        self.project(self.SECOND)
+        self.assertEqual(sorted(self.bom(self.dir / "second.kicad_sch")[1]), ["R98"])
+
+    def test_files_are_listed_in_the_form_the_input_was_given(self):
+        root = self.project(sheet(uid(0xd1), "d.kicad_sch"))
+        self.write("d.kicad_sch", sch(20260306, sym("R50", uid(4), instances=(
+            f'(project "t" (path "/{uid(0xc3)}/{uid(0xd1)}" (reference "R31") (unit 1)))')), uuid=uid(0xd2)))
+        names = ["t.kicad_sch", "a.kicad_sch", "b.kicad_sch", "second.kicad_sch", "d.kicad_sch"]
+
+        def files(path):
+            report, rows = self.bom(path)
+            self.assertEqual(sorted(rows), ["R1", "R11", "R31"])
+            return report["stats"]["schematic_files"]
+
+        self.assertEqual(files(root), [os.path.join(str(self.dir), n) for n in names])
+        cwd = os.getcwd()
+        # From the parent folder, then from the project folder itself
+        for start, folder in ((self.dir.parent, self.dir.name), (self.dir, "")):
+            with self.subTest(folder=folder):
+                os.chdir(start)
+                try:
+                    listed = files(Path(folder) / "t.kicad_sch")
+                finally:
+                    os.chdir(cwd)  # Windows cannot delete the current folder
+                self.assertEqual(listed, [os.path.join(folder, n) for n in names])
+                self.assertFalse([f for f in listed if os.path.isabs(f)])
+
+    def test_without_recursive_only_the_named_sheet(self):
+        self.assertEqual(self.bom(self.project(self.SECOND), recursive=False)[1], {})
 
 
 if __name__ == "__main__":

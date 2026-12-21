@@ -57,6 +57,13 @@ from kicad_sexp import (atomic_write_text, block_references, escape_kicad_string
                         find_matching_paren, iter_placed_symbol_blocks, kicad_lock_path,
                         resolve_project, sch_file_version)
 
+# The head of one (property "name" "value" ...) entry; group 1 is the value
+_PROPERTY_HEAD = re.compile(r'\(property\s+(?:private\s+)?"(?:[^"\\]|\\.)*"\s+"((?:[^"\\]|\\.)*)"')
+
+# KiCad's mandatory fields match in any case, the last entry winning (kicad_core.fields)
+_MANDATORY_FIELDS = {"value": "Value", "footprint": "Footprint", "datasheet": "Datasheet",
+                     "description": "Description"}
+
 # First schematic format whose effects block takes "(hide yes)"; KiCad 6/7 only accept bare "hide".
 _HIDE_YES_MIN_VERSION = 20231120
 
@@ -88,17 +95,22 @@ def find_placed_symbols(text: str) -> list[tuple[int, int, str]]:
 # ---------------------------------------------------------------------------
 
 def find_property_in_block(text: str, sym_start: int, sym_end: int, prop_name: str) -> tuple[int, int] | None:
-    """Find a property entry within a symbol block.
+    """Find a property entry within a symbol block: Value, Footprint, Datasheet and
+    Description in any case (the last such entry, the one KiCad reads), any other name
+    exactly (the first entry).
 
     Returns (start, end) positions of the entire (property ...) block, or None.
     """
     block = text[sym_start:sym_end + 1]
     escaped_name = re.escape(escape_kicad_string(prop_name))
-    pattern = re.compile(rf'\(property\s+(?:private\s+)?"{escaped_name}"\s+"')
+    any_case = prop_name.casefold() in _MANDATORY_FIELDS
+    pattern = re.compile(rf'\(property\s+(?:private\s+)?"{escaped_name}"\s+"',
+                         re.IGNORECASE if any_case else 0)
 
-    match = pattern.search(block)
-    if not match:
+    matches = list(pattern.finditer(block))
+    if not matches:
         return None
+    match = matches[-1 if any_case else 0]
 
     prop_start = sym_start + match.start()
     prop_end = find_matching_paren(text, prop_start)
@@ -162,21 +174,17 @@ def update_property_value(
     text: str,
     prop_start: int,
     prop_end: int,
-    prop_name: str,
     new_value: str,
 ) -> str:
     """Replace the value of an existing property, preserving all formatting."""
     old_block = text[prop_start:prop_end + 1]
     escaped_value = escape_kicad_string(new_value)
 
-    # Replace just the value string after the property name
-    escaped_name = re.escape(escape_kicad_string(prop_name))
-    new_block = re.sub(
-        rf'(\(property\s+(?:private\s+)?"{escaped_name}"\s+)"(?:[^"\\]|\\.)*"',
-        lambda m: f'{m.group(1)}"{escaped_value}"',
-        old_block,
-        count=1,
-    )
+    # Replace just the value string after the property's name, as the file spells it
+    head = _PROPERTY_HEAD.match(old_block)
+    if head is None:
+        return text
+    new_block = old_block[:head.start(1)] + escaped_value + old_block[head.end(1):]
 
     return text[:prop_start] + new_block + text[prop_end + 1:]
 
@@ -225,6 +233,8 @@ def apply_updates(
             t = targets.setdefault((start, end), {"keys": [], "props": {}, "refs": shown})
             t["keys"].append(key)
             for prop_name, new_value in props.items():
+                # "datasheet" and "Datasheet" are one field: one edit, or one conflict
+                prop_name = _MANDATORY_FIELDS.get(prop_name.casefold(), prop_name)
                 t["props"].setdefault(prop_name, []).append((key, new_value))
 
     # Apply updates in reverse file order so positions don't shift
@@ -264,10 +274,7 @@ def apply_updates(
                 prop_start, prop_end = existing
                 # Extract current value
                 old_block = text[prop_start:prop_end + 1]
-                old_match = re.search(
-                    rf'\(property\s+(?:private\s+)?"{re.escape(escape_kicad_string(prop_name))}"\s+"((?:[^"\\]|\\.)*)"',
-                    old_block,
-                )
+                old_match = _PROPERTY_HEAD.match(old_block)
                 old_value = unescape_quoted(old_match.group(1)) if old_match else ""
 
                 if old_value == new_value:
@@ -330,7 +337,6 @@ def apply_updates(
                 text,
                 edit["prop_start"],
                 edit["prop_end"],
-                edit["prop_name"],
                 edit["new_value"],
             )
             change_log.append({

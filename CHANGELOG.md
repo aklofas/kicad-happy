@@ -32,6 +32,11 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Deep review no longer takes a datasheet named for a longer part number listed in the manifest; for a listed part whose datasheet file is gone it accepts only `<MPN>.pdf`, not another file whose name starts with the part number.
 - LTspice: generated measurements use LTspice's own functions and keep RISE/FALL, and results are read from the deck's `.log` (UTF-8 or UTF-16): a WHEN result is the crossing point, an AC value is converted from LTspice's dB-and-angle form, and a failed measurement is missing rather than a number.
 - LTspice under Wine: an absolute deck path is passed in its Windows form, `WINEPREFIX` and a single-user install are searched, an `LTSPICE_PATH` that names an `.exe` runs through wine, and Wine's debug output is off unless `WINEDEBUG` is set.
+- BOM manager: `--recursive` reads every top-level sheet of a KiCad 10 project that declares several, as KiCad does.
+- BOM manager: `export --add-distributor` warns about a distributor name it does not know instead of dropping it silently.
+- BOM manager: the LCSC order summary counts one board's parts; the JLCPCB BOM it writes lists designators, not quantities.
+- `edit_properties` and `sync_datasheet_urls` find Value, Footprint, Datasheet and Description in any letter case, as the BOM reader does, instead of adding a second property.
+- BOM manager: a multi-unit part is listed DNP when any of its units is DNP, as in KiCad's BOM.
 
 ## v3.0.3 — 2026-12-19
 

@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from bom_fields import _canonical_for, _pick_mpn_from_props, _symbol_slots
 from distributor_core.manifest import load_index
 from edit_properties import apply_updates
+from kicad_core.fields import symbol_field_map
 from kicad_core.sexp import unescape_quoted
 from kicad_sexp import (atomic_write_text, block_references, collect_schematic_files,
                         iter_placed_symbol_blocks, kicad_lock_path, resolve_project)
@@ -98,7 +99,7 @@ def extract_symbols(text: str, project_name: str | None = None) -> dict[str, dic
     result = {}
 
     for _sym_start, _sym_end, block in iter_placed_symbol_blocks(text):
-        props = {unescape_quoted(k): unescape_quoted(v) for k, v in _PROP_RE.findall(block)}
+        props = symbol_field_map((unescape_quoted(k), unescape_quoted(v)) for k, v in _PROP_RE.findall(block))
         ref = props.get("Reference")
         if ref is None or ref.startswith("#"):
             continue
