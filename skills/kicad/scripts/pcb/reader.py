@@ -624,7 +624,14 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
 
             if pad_shape == "roundrect":
                 rratio = get_value(pad, "roundrect_rratio")
-                pad_info["roundrect_rratio"] = float(rratio) if rratio is not None else 0.25
+                try:
+                    pad_info["roundrect_rratio"] = float(rratio) if rratio is not None else 0.25
+                except ValueError:
+                    record(diagnostics, "pcb.reader.extract_footprints",
+                           ValueError(f"{ref or fp_lib} pad {pad_num}: roundrect_rratio "
+                                      f"{rratio!r} is not a number"),
+                           "corner ratio read as 0.25")
+                    pad_info["roundrect_rratio"] = 0.25
 
             # Pin function and type (from schematic, carried into PCB)
             pinfunc = get_value(pad, "pinfunction")
@@ -649,13 +656,13 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
                     pad_info["_anchor"] = "rect" if anchor == "rect" else "circle"
                     pad_info["_prims"] = _custom_pad_primitives(
                         primitives, pad_info["abs_x"], pad_info["abs_y"],
-                        pad_at[2] if pad_at else 0)
+                        pad_at[2] if pad_at else 0, diagnostics)
                 if primitives:
                     custom_area = 0.0
                     for prim in find_all(primitives, "gr_poly"):
                         pts = find_first(prim, "pts")
                         if pts:
-                            custom_area += _shoelace_area(pts)
+                            custom_area += _shoelace_area(pts, diagnostics)
                     if custom_area > 0:
                         pad_info["custom_copper_area_mm2"] = round(custom_area, 3)
 
@@ -712,7 +719,7 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
                 if gtype == "fp_poly":
                     pts = find_first(item, "pts")
                     if pts:
-                        poly = [_fp_to_abs(x, y) for x, y in pts_coords(pts)]
+                        poly = [_fp_to_abs(x, y) for x, y in pts_coords(pts, diagnostics)]
                         if len(poly) >= 3:
                             crtyd_polys.append(poly)
                             side_polys.setdefault(item_layer, []).append(poly)
@@ -1087,7 +1094,7 @@ def _ellipse_edges(geo, to_board) -> list[dict]:
     return [{"type": "line", "start": p, "end": q} for p, q in zip(pts, pts[1:])]
 
 
-def shape_geometry(item: list, gtype: str):
+def shape_geometry(item: list, gtype: str, diagnostics: list | None = None):
     """(points, closed) of a gr_*/fp_* shape in its file coordinates; None when unusable.
 
     Arcs and circles become chords within 5 um of the curve (at most 64)."""
@@ -1126,10 +1133,10 @@ def shape_geometry(item: list, gtype: str):
             return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)], True
         if kind == "poly":
             pts = find_first(item, "pts")
-            return (pts_coords(pts), True) if pts else None
+            return (pts_coords(pts, diagnostics), True) if pts else None
         if kind == "curve":
             pts = find_first(item, "pts")
-            return (_bezier_points(pts_coords(pts)), False) if pts else None
+            return (_bezier_points(pts_coords(pts, diagnostics)), False) if pts else None
         if kind in ("ellipse", "ellipse_arc"):
             return ellipse_points(item)
     except (TypeError, ValueError, IndexError):
@@ -1175,7 +1182,7 @@ def _npth_copper_props(pad: list, pad_drill: list | None) -> dict:
 
 
 def _custom_pad_primitives(primitives: list | None, x: float, y: float,
-                           pad_angle: float) -> list[dict]:
+                           pad_angle: float, diagnostics: list | None = None) -> list[dict]:
     """A custom pad's drawn primitives in board coordinates: KiCad rotates each one by the
     (absolute) pad angle and moves it to the pad position; gr_bbox / gr_vector are proxies,
     not copper."""
@@ -1189,7 +1196,7 @@ def _custom_pad_primitives(primitives: list | None, x: float, y: float,
                 "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve",
                 "gr_ellipse", "gr_ellipse_arc")):
             continue
-        geo = shape_geometry(prim, prim[0])
+        geo = shape_geometry(prim, prim[0], diagnostics)
         if not geo or not geo[0]:
             continue
         pts, closed = geo
@@ -1203,7 +1210,7 @@ def _custom_pad_primitives(primitives: list | None, x: float, y: float,
     return out
 
 
-def extract_copper_graphics(root: list) -> list[dict]:
+def extract_copper_graphics(root: list, diagnostics: list | None = None) -> list[dict]:
     """Board graphics on a copper layer that carry a net. KiCad 8+ (format 20230730) gives
     shapes a net and its connectivity takes in every copper shape."""
     names_only = _net_names_only(root)
@@ -1217,7 +1224,7 @@ def extract_copper_graphics(root: list) -> list[dict]:
             net_id, net_name = _net_ref(item, names_only)
             if not net_id and not net_name:
                 continue  # no net, or net code 0 (unconnected)
-            geo = shape_geometry(item, gtype)
+            geo = shape_geometry(item, gtype, diagnostics)
             if not geo or len(geo[0]) < 2:
                 continue
             pts, closed = geo
@@ -1416,7 +1423,7 @@ def _stroked_fill_extra_area(coords: list[tuple[float, float]], r: float) -> flo
     return perimeter * r + math.pi * r * r
 
 
-def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
+def extract_zones(root: list, diagnostics: list | None = None) -> tuple[list[dict], ZoneFills]:
     """Extract copper zones with outline and filled polygon area/spatial data.
 
     Computes:
@@ -1499,7 +1506,7 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
         if polygon:
             pts = find_first(polygon, "pts")
             if pts:
-                outline_coords = _extract_polygon_coords(pts)
+                outline_coords = _extract_polygon_coords(pts, diagnostics)
                 outline_point_count = len(outline_coords)
                 outline_area = _shoelace_area_from_coords(outline_coords)
                 if outline_coords:
@@ -1526,7 +1533,7 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
             fp_layer = get_value(fp_node, "layer") or layer or ""
             fp_pts = find_first(fp_node, "pts")
             if fp_pts:
-                coords = _extract_polygon_coords(fp_pts)
+                coords = _extract_polygon_coords(fp_pts, diagnostics)
                 area = _shoelace_area_from_coords(coords)
                 if inflate and len(coords) >= 3:
                     area += _stroked_fill_extra_area(coords, inflate)
@@ -1588,7 +1595,7 @@ def extract_zones(root: list) -> tuple[list[dict], ZoneFills]:
             outline_polys = []
             for poly_node in find_all(zone, "polygon"):
                 pts = find_first(poly_node, "pts")
-                ring = _extract_polygon_coords(pts) if pts else []
+                ring = _extract_polygon_coords(pts, diagnostics) if pts else []
                 if len(ring) >= 3:
                     outline_polys.append(ring)
             if outline_polys:
@@ -1639,7 +1646,7 @@ def _zone_to_board(zone: list, place: tuple) -> list:
     return [_zone_to_board(child, place) for child in zone]
 
 
-def extract_footprint_rule_areas(root: list) -> list[dict]:
+def extract_footprint_rule_areas(root: list, diagnostics: list | None = None) -> list[dict]:
     """Keepout rule areas the footprints carry, read as extract_zones reads board ones, each with
     ``_owner`` = the footprint's index in file order (extract_footprints' order).
 
@@ -1661,7 +1668,7 @@ def extract_footprint_rule_areas(root: list) -> list[dict]:
         if version >= 20260616:
             place = fp_placement(fp)
             nodes = [_zone_to_board(z, place) for z in nodes]
-        zones, _ = extract_zones(["kicad_pcb"] + nets + nodes)
+        zones, _ = extract_zones(["kicad_pcb"] + nets + nodes, diagnostics)
         for z in zones:
             if z.get("is_keepout"):
                 z["_owner"] = idx
@@ -1749,7 +1756,7 @@ def _shape_radius(item: list) -> float:
     return r if math.isfinite(r) and r > 0 else 0.0
 
 
-def _fp_edge(item: list, place: tuple) -> list[dict]:
+def _fp_edge(item: list, place: tuple, diagnostics: list | None = None) -> list[dict]:
     """Outline edges, in board coordinates, of one fp_* shape a footprint draws on Edge.Cuts."""
     def board(lx, ly):
         x, y = fp_local_to_board(place, lx, ly)
@@ -1791,7 +1798,7 @@ def _fp_edge(item: list, place: tuple) -> list[dict]:
         return _ellipse_edges(ellipse_points(item), board)
     pts = find_first(item, "pts")
     if kind == "fp_poly":
-        points = [board(x, y) for x, y in pts_coords(pts)] if pts else []
+        points = [board(x, y) for x, y in pts_coords(pts, diagnostics)] if pts else []
         return [{"type": "polygon", "points": points}] if points else []
     if kind == "fp_curve":
         points = [board(float(xy[1]), float(xy[2])) for xy in (pts or [])[1:]
@@ -1835,7 +1842,8 @@ def _pad_outside(pad: list, place: tuple, loops: list) -> bool:
     return True
 
 
-def _footprint_edge_cuts(root: list) -> list[tuple[list[dict], bool]]:
+def _footprint_edge_cuts(root: list,
+                         diagnostics: list | None = None) -> list[tuple[list[dict], bool]]:
     """The Edge.Cuts shapes each footprint draws, as outline edges in board coordinates, with
     whether KiCad makes them holes in the board (convert_shape_list_to_polygon.cpp
     BuildBoardPolygonOutlines): the shapes close, and they form more than one outline (holes
@@ -1852,7 +1860,7 @@ def _footprint_edge_cuts(root: list) -> list[tuple[list[dict], bool]]:
         edges: list[dict] = []
         for item in items:
             try:
-                edges.extend(_fp_edge(item, place))
+                edges.extend(_fp_edge(item, place, diagnostics))
             except (TypeError, ValueError, IndexError):
                 continue
         loops = outline_loops(edges) if edges else None
@@ -1870,7 +1878,7 @@ def _footprint_edge_cuts(root: list) -> list[tuple[list[dict], bool]]:
     return groups
 
 
-def extract_board_outline(root: list) -> dict:
+def extract_board_outline(root: list, diagnostics: list | None = None) -> dict:
     """Extract the board outline from the Edge.Cuts layer: the board's own gr_* shapes, then
     the shapes footprints draw there (_footprint_edge_cuts)."""
     edges = []
@@ -1941,7 +1949,7 @@ def extract_board_outline(root: list) -> dict:
             elif item_type == "gr_poly":
                 pts = find_first(item, "pts")
                 if pts:
-                    points = [list(p) for p in pts_coords(pts)]
+                    points = [list(p) for p in pts_coords(pts, diagnostics)]
                     if points:
                         edges.append({"type": "polygon", "points": points})
             elif item_type == "gr_curve":
@@ -1954,7 +1962,7 @@ def extract_board_outline(root: list) -> dict:
                     if points:
                         edges.append({"type": "curve", "points": points})
 
-    fp_groups = _footprint_edge_cuts(root)
+    fp_groups = _footprint_edge_cuts(root, diagnostics)
     for fp_edges, is_hole in fp_groups:
         if not is_hole:
             edges.extend(fp_edges)

@@ -169,6 +169,7 @@ class BoardData:
     diagnostics: list = field(default_factory=list)
     graphics: list = field(default_factory=list)
     board_area_mm2: float | None = None
+    footprint_rule_areas: list[dict] = field(default_factory=list)
 
 
 def _board_area(outline: dict) -> float | None:
@@ -201,13 +202,14 @@ def read_board(path: str, *, state: PcbReaderState | None = None) -> BoardData:
     footprints = reader.extract_footprints(root, diagnostics)
     tracks = reader.extract_tracks(root)
     vias = reader.extract_vias(root)
-    zones, zone_fills = reader.extract_zones(root)
-    outline = reader.extract_board_outline(root)
+    zones, zone_fills = reader.extract_zones(root, diagnostics)
+    outline = reader.extract_board_outline(root, diagnostics)
     if outline.get("edges") and outline_loops(outline["edges"]) is None:
         record(diagnostics, "pcb.pipeline.read_board",
                ValueError("board outline (Edge.Cuts) does not close or is drawn twice"),
                "edge clearance measured to the outline's bounding box")
-    graphics = reader.extract_copper_graphics(root)
+    graphics = reader.extract_copper_graphics(root, diagnostics)
+    footprint_rule_areas = reader.extract_footprint_rule_areas(root, diagnostics)
 
     # KiCad 10: no net declarations — build synthetic mapping from content
     if not net_names:
@@ -236,7 +238,8 @@ def read_board(path: str, *, state: PcbReaderState | None = None) -> BoardData:
                      footprints=footprints, tracks=tracks, vias=vias, zones=zones,
                      zone_fills=zone_fills, outline=outline, state=state,
                      diagnostics=diagnostics, graphics=graphics,
-                     board_area_mm2=_board_area(outline))
+                     board_area_mm2=_board_area(outline),
+                     footprint_rule_areas=footprint_rule_areas)
 
 
 @dataclass
@@ -460,7 +463,7 @@ def run_facts(board: BoardData, *, include_trace_segments: bool, return_path_rad
             reference_changes=reference_changes)
 
     keepout_zones = _extract_keepout_zones(
-        zones + reader.extract_footprint_rule_areas(root), footprints)
+        zones + board.footprint_rule_areas, footprints)
 
     return PcbFacts(
         connectivity=connectivity,

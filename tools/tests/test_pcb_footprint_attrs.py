@@ -10,7 +10,7 @@ none ("unspecified"). A board without (version) reads as 20201115.
 Pad markers (`property`): pad_prop_fiducial_glob / pad_prop_fiducial_loc / pad_prop_testpoint.
 FD-001 counts global fiducials only (IPC-7351 keeps local fiducials apart from the three
 board-level ones); TE-001 counts a test-point pad like a TP footprint."""
-import sys, unittest
+import contextlib, io, sys, unittest
 from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -145,6 +145,30 @@ class PadPropertyAndFootprintVersion(unittest.TestCase):
     def test_old_board_without_footprint_version_keeps_the_legacy_rule(self):
         fps = extract_footprints(board([modern_fp("U1", "(attr)")], "(version 20200101)"))
         self.assertEqual(fps[0]["type"], "through_hole")
+
+
+class CornerRatio(unittest.TestCase):
+    def _read(self, extra):
+        pad = f'(pad "1" smd roundrect (at 0 0) (size 1 1) (layers "F.Cu"){extra})'
+        diagnostics = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            fp = extract_footprints(board([modern_fp("U1", "(attr smd)", pad)]), diagnostics)[0]
+        return fp["pads"][0]["roundrect_rratio"], diagnostics
+
+    def test_a_word_is_read_as_the_default_and_reported(self):
+        self.assertEqual(self._read(" (roundrect_rratio abc)"), (0.25, [{
+            "source": "pcb.reader.extract_footprints", "exception": "ValueError",
+            "message": "U1 pad 1: roundrect_rratio 'abc' is not a number",
+            "effect": "corner ratio read as 0.25"}]))
+
+    def test_a_non_finite_value_was_zeroed_by_the_parser(self):
+        for bad in ("nan", "inf"):
+            with self.subTest(rratio=bad):
+                self.assertEqual(self._read(f" (roundrect_rratio {bad})"), (0.0, []))
+
+    def test_a_valid_or_absent_value_is_not_reported(self):
+        self.assertEqual(self._read(" (roundrect_rratio 0.1)"), (0.1, []))
+        self.assertEqual(self._read(""), (0.25, []))
 
 
 if __name__ == "__main__":

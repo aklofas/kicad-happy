@@ -1,8 +1,8 @@
 """Recursive, empty and missing inputs: a sheet that includes its own ancestor, or an empty or
 missing sub-sheet, is skipped with a diagnostic; a sheet file named with backslashes loads; an
 empty top-level input is a usage error (exit 2); a KiCad 5 .pro resolves to its sibling
-schematic; a coordinate or track width that is not a finite number is read as 0 with one
-diagnostic."""
+schematic; a coordinate or track width that is not a finite number is read as 0, and a pad corner
+ratio that is a word as 0.25, with one diagnostic."""
 import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from tools.tests._fixtures import fixture_path, have
@@ -263,6 +263,26 @@ class NonFiniteCoordinateTest(unittest.TestCase):
                                          base.replace(seg, seg.replace("130", bad, 1)),
                                          "pcb.pipeline.read_board")
                 self.assertIn(f"invalid coordinate (start {bad} 100)", diag["message"])
+
+    def test_word_as_corner_ratio_is_read_as_the_default_with_one_diagnostic(self):
+        base = (FX / "simple.kicad_pcb").read_text(encoding="utf-8")
+        rratio = "(roundrect_rratio 0.25)"
+        self.assertIn(rratio, base)
+        d, diag = self._run_one("analyze_pcb.py", "rr.kicad_pcb",
+                                base.replace(rratio, "(roundrect_rratio abc)", 1),
+                                "pcb.reader.extract_footprints", effect="corner ratio read as 0.25")
+        self.assertEqual(diag["message"], "R1 pad 1: roundrect_rratio 'abc' is not a number")
+        self.assertEqual(len(d["diagnostics"]), 1)
+
+    def test_non_finite_corner_ratio_is_reported_by_the_parser_only(self):
+        base = (FX / "simple.kicad_pcb").read_text(encoding="utf-8")
+        for bad in ("nan", "inf"):
+            with self.subTest(rratio=bad):
+                d, _diag = self._run_one("analyze_pcb.py", "rr.kicad_pcb",
+                                         base.replace("(roundrect_rratio 0.25)",
+                                                      f"(roundrect_rratio {bad})", 1),
+                                         "pcb.pipeline.read_board", effect="values read as 0")
+                self.assertEqual(len(d["diagnostics"]), 1)
 
 
 if __name__ == "__main__":

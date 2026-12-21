@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+from kicad_core.diagnostics import record
 from kicad_core.sexp import find_all
 
 
@@ -46,11 +47,25 @@ def arc_points(start, mid, end, tol: float = 0.002,
     return pts
 
 
-def pts_coords(pts_node: list) -> list[tuple[float, float]]:
+def _record_incomplete_arc(diagnostics: list | None, ends: dict, missing: list[str]) -> None:
+    """One diagnostic per arc and sink: a polygon can be read more than once."""
+    at = ends.get("start") or ends.get("end") or ends.get("mid")
+    where = f" at ({at[0]:.10g}, {at[1]:.10g})" if at else ""
+    message = f"polygon arc{where} has no {' or '.join(missing)}"
+    if diagnostics and any(d["message"] == message for d in diagnostics):
+        return
+    record(diagnostics, "pcb.geometry.pts_coords", ValueError(message),
+           "arc read as a straight segment" if missing == ["mid"]
+           else "arc left out of the polygon")
+
+
+def pts_coords(pts_node: list, diagnostics: list | None = None) -> list[tuple[float, float]]:
     """Ordered (x, y) points of a (pts (xy x y) (arc (start) (mid) (end)) ...) node.
 
     KiCad's outline parser appends each arc to the chain; arcs are expanded to chords
-    and a joint shared by two entries is kept once."""
+    and a joint shared by two entries is kept once. KiCad refuses a file whose arc lacks its
+    start, mid or end (parseOutlinePoints); here an arc without a mid is read as its chord, one
+    without a start or end is left out, and either is recorded in *diagnostics*."""
     out: list[tuple[float, float]] = []
 
     def add(p):
@@ -67,15 +82,19 @@ def pts_coords(pts_node: list) -> list[tuple[float, float]]:
             for sub in it[1:]:
                 if isinstance(sub, list) and len(sub) >= 3 and sub[0] in ("start", "mid", "end"):
                     ends[sub[0]] = (float(sub[1]), float(sub[2]))
+            missing = [key for key in ("start", "mid", "end") if key not in ends]
+            if missing:
+                _record_incomplete_arc(diagnostics, ends, missing)
             if "start" in ends and "end" in ends:
                 for p in arc_points(ends["start"], ends.get("mid"), ends["end"]):
                     add(p)
     return out
 
 
-def _extract_polygon_coords(pts_node: list) -> list[tuple[float, float]]:
+def _extract_polygon_coords(pts_node: list,
+                            diagnostics: list | None = None) -> list[tuple[float, float]]:
     """Extract (x, y) coordinate tuples from a (pts (xy x y) (arc ...) ...) node."""
-    return pts_coords(pts_node)
+    return pts_coords(pts_node, diagnostics)
 
 
 def _point_segment_distance(px: float, py: float, x1: float, y1: float,
@@ -367,12 +386,12 @@ def _shoelace_area_from_coords(coords: list[tuple[float, float]]) -> float:
     return abs(area) / 2.0
 
 
-def _shoelace_area(pts_node: list) -> float:
+def _shoelace_area(pts_node: list, diagnostics: list | None = None) -> float:
     """Compute polygon area from a (pts (xy x y) ...) S-expression node.
 
     Returns positive area in mm².
     """
-    return _shoelace_area_from_coords(_extract_polygon_coords(pts_node))
+    return _shoelace_area_from_coords(_extract_polygon_coords(pts_node, diagnostics))
 
 
 def _point_in_polygon(px: float, py: float,
