@@ -305,6 +305,30 @@ def _drill_knockouts(node: list) -> list[list[str]]:
     return out
 
 
+def _post_machining(node: list) -> list[dict]:
+    """A pad's or via's counterbore / countersink, front and back, as written: the side, the
+    mode and the size / depth / angle given (mm, mm, degrees). A repeated token or value
+    overwrites the earlier one value by value, as KiCad's parser does (parsePostMachining).
+    KiCad removes the copper on the layers the cut reaches, which the board's stackup decides
+    (pipeline)."""
+    out = []
+    for side in ("front", "back"):
+        pm = {}
+        for token in find_all(node, side + "_post_machining"):
+            if len(token) < 2 or token[1] not in ("counterbore", "countersink"):
+                continue
+            try:
+                values = {item[0]: float(item[1]) for item in token[2:]
+                          if isinstance(item, list) and len(item) > 1
+                          and item[0] in ("size", "depth", "angle")}
+            except (TypeError, ValueError):
+                continue
+            pm.update(values, side=side, mode=str(token[1]))
+        if pm:
+            out.append(pm)
+    return out
+
+
 def _net_names_only(root: list) -> bool:
     """True for a board that declares no nets (KiCad 10, format 20251028 on): its net
     references are names, and a name can read as a number ("0", "+5", "-12")."""
@@ -621,6 +645,9 @@ def extract_footprints(root: list, diagnostics: list | None = None) -> list[dict
             knockout = _drill_knockouts(pad)
             if knockout:
                 pad_info["_knockout"] = knockout
+            machining = _post_machining(pad)
+            if machining:
+                pad_info["_post_machining"] = machining
 
             if pad_shape == "roundrect":
                 rratio = get_value(pad, "roundrect_rratio")
@@ -1361,6 +1388,9 @@ def extract_vias(root: list) -> dict:
         knockout = _drill_knockouts(via)
         if knockout:
             via_info["_knockout"] = knockout
+        machining = _post_machining(via)
+        if machining:
+            via_info["_post_machining"] = machining
         # KiCad 5 omitted the drill of a via using its net class's drill.
         if not via_info["drill"]:
             if class_drills is None:

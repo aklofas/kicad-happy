@@ -13,6 +13,7 @@ Phase 5 finalize_for_cli  — command-specific annotation (GP-001 debug file, pr
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -151,6 +152,131 @@ def _board_stackup(layers: list[dict], setup: dict) -> list[dict]:
                           mask_layers=sum(1 for n in names if n in ("F.Mask", "B.Mask")))
 
 
+def _is_copper(name: str) -> bool:
+    return name in ("F.Cu", "B.Cu") or bool(_INNER_CU.fullmatch(name))
+
+
+_INT_MAX = 2147483647
+
+
+def _kiround(value: float) -> int | None:
+    """KiCad's KiROUND (kimath math/util.h): the nearest integer, a half away from zero, held
+    within the int range. None above the long long range, where the result of its llround
+    depends on the platform."""
+    if not value < 2.0 ** 63:
+        return None
+    value = max(value, -2.0 ** 63)
+    whole = math.floor(abs(value))
+    if abs(value) - whole >= 0.5:
+        whole += 1
+    return max(-_INT_MAX - 1, min(_INT_MAX, whole if value >= 0 else -whole))
+
+
+def _c_int(value: float) -> int | None:
+    """C++'s static_cast<int> of a double: cut towards zero. None where the result does not
+    fit an int, which C++ leaves undefined."""
+    return int(value) if -_INT_MAX - 2 < value < _INT_MAX + 1 else None
+
+
+def _length_nm(mm: float) -> int:
+    """A file length in nm as PCB_IO_KICAD_SEXPR_PARSER::parseBoardUnits reads it: held within
+    INT_MAX - 10 either way, then rounded."""
+    limit = _INT_MAX - 10
+    return _kiround(max(-limit, min(limit, mm * 1e6)))
+
+
+def _layer_distance_nm(stackup: list[dict], face: str, layer: str) -> int:
+    """KiCad's BOARD_STACKUP::GetLayerDistance (board_stackup.cpp) from an outer copper layer,
+    in nm: the copper and dielectric between the two layers with both of them counted, an
+    inner copper layer by half; mask, paste and silk are skipped."""
+    if face == layer:
+        return 0
+    # KiCad walks the stackup downwards: B.Cu is always the far end
+    first, second = (layer, face) if face == "B.Cu" else (face, layer)
+    total, started = 0, False
+    for item in stackup:
+        name = str(item.get("name", ""))
+        copper = _is_copper(name)
+        if not copper and item.get("type") not in ("core", "prepreg") \
+                and not name.startswith("dielectric"):
+            continue
+        half = False
+        if not started:
+            if not copper or name != first:
+                continue
+            started, half = True, first not in ("F.Cu", "B.Cu")
+        if copper and name == second and second not in ("F.Cu", "B.Cu"):
+            half = True
+        thickness = item.get("thickness")
+        if not isinstance(thickness, (int, float)):
+            thickness = 0.035 if copper else 0.0
+        nm = _length_nm(thickness)
+        total += nm // 2 if half else nm
+        if copper and name == second:
+            break
+    return total
+
+
+def _post_machining_span(pm: dict, stackup: list[dict]) -> list[str] | None:
+    """The copper layers a counterbore or countersink removes, as a [start, end] span from
+    its side's outer layer, by KiCad's rule (padstack.cpp PADSTACK::PostMachiningKnockout):
+    a layer nearer the drilled face than the depth, where a countersink is still wider than
+    zero. A countersink without a depth reaches (size / 2) / tan(angle / 2).
+
+    KiCad works this out in ints. Where one of its steps leaves the int range its result is
+    undefined, and the layer is read as not cut."""
+    size, depth = _length_nm(pm.get("size", 0.0)), _length_nm(pm.get("depth", 0.0))
+    if size <= 0:
+        return None
+    tan_half, derive = 0.0, True
+    if pm["mode"] == "countersink":
+        tenths = _kiround(pm.get("angle", 0.0) * 10.0)
+        if tenths is None:
+            # KiCad 10 reads such an angle as negative (no taper) or as INT_MAX, by platform;
+            # KiCad 11 holds it at INT_MAX. Only what both readings cut is cut: the INT_MAX
+            # taper, down to a depth that is written.
+            tenths, derive = _INT_MAX, False
+        if tenths > 0:
+            # KiCad's expression term for term, so the truncations below see the same double
+            tan_half = math.tan((tenths / 10.0) * math.pi / 360.0)
+            if depth <= 0 and derive:
+                depth = _c_int((size / 2.0) / tan_half)
+    if depth is None or depth <= 0:
+        return None
+    order = [name for name in (str(item.get("name", "")) for item in stackup) if _is_copper(name)]
+    outer = "F.Cu" if pm["side"] == "front" else "B.Cu"
+    if outer not in order:
+        return None
+    if outer == "B.Cu":
+        order.reverse()
+    last = None
+    for name in order:
+        dist = _layer_distance_nm(stackup, outer, name)
+        if dist >= depth:
+            break
+        narrowing = _c_int(2.0 * dist * tan_half)
+        if narrowing is None or not 0 < size - narrowing <= _INT_MAX:
+            break
+        last = name
+    return [outer, last] if last else None
+
+
+def _apply_post_machining(footprints: list[dict], vias: dict, layers: list[dict],
+                          setup: dict) -> None:
+    """Turn each pad's and via's post-machining into knockout spans, in place. Each side
+    cuts on its own: KiCad takes the wider of the two cuts on a layer."""
+    items = [pad for fp in footprints for pad in fp.get("pads", [])] + list(vias.get("vias", []))
+    machined = [item for item in items if "_post_machining" in item]
+    if not machined:
+        return
+    stackup = _board_stackup(layers, setup)
+    for item in machined:
+        for pm in item.pop("_post_machining"):
+            span = _post_machining_span(pm, stackup)
+            if span:
+                item.setdefault("_knockout", []).append(span)
+
+
 @dataclass
 class BoardData:
     """Phase-1 output: the parsed board and everything the extractors pulled from it."""
@@ -202,6 +328,7 @@ def read_board(path: str, *, state: PcbReaderState | None = None) -> BoardData:
     footprints = reader.extract_footprints(root, diagnostics)
     tracks = reader.extract_tracks(root)
     vias = reader.extract_vias(root)
+    _apply_post_machining(footprints, vias, layers, setup)
     zones, zone_fills = reader.extract_zones(root, diagnostics)
     outline = reader.extract_board_outline(root, diagnostics)
     if outline.get("edges") and outline_loops(outline["edges"]) is None:

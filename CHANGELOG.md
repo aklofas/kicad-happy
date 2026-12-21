@@ -15,6 +15,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A malformed number in a board or schematic (`nan`, `inf`, `1e400`, `1.2.3`) in a point, width, size, clearance, angle or design-rule value is read as 0 with one diagnostic, instead of writing NaN or Infinity into the JSON or stopping with a traceback.
 - A non-numeric `roundrect_rratio` no longer stops the PCB analyzer; the pad is read with the default corner ratio and a diagnostic is recorded.
 - A polygon arc missing its start, mid or end point is reported as a diagnostic instead of being read silently.
+- KiCad 10 counterbores and countersinks on pads and vias now cut the zone connections on the copper layers they reach, as KiCad does, so connectivity and RT-001 see the split.
 
 ## v3.0.3 — 2026-12-19
 
