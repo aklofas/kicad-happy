@@ -12,6 +12,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Fixed
 
+- A malformed number in a board or schematic (`nan`, `inf`, `1e400`, `1.2.3`) in a point, width, size, clearance, angle or design-rule value is read as 0 with one diagnostic, instead of writing NaN or Infinity into the JSON or stopping with a traceback.
+
 ## v3.0.3 — 2026-12-19
 
 ### Changed

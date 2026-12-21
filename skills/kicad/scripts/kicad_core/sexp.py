@@ -107,7 +107,8 @@ def parse_checked(text: str) -> tuple:
     an open list (a truncated file, an unterminated string), or lists nest deeper than
     _MAX_NESTING (the deeper lists are left out). A point whose coordinate is not a finite
     number is read as 0 (see _coerce_point); *problem* then starts with COORD_PROBLEM, or
-    carries it after "; " behind a nesting problem."""
+    carries it after "; " behind a nesting problem. A malformed number in a list of numbers
+    (_NUMBER_HEADS) is read as 0 the same way, with NUMBER_PROBLEM after any of those."""
     result, _pos, problem = _parse_tokens(_tokenize(text), 0)
     return result, problem
 
@@ -240,7 +241,21 @@ def _tokenize(text: str) -> list:
 # Lists whose items 1-2 are a point (x y) in mm, with an optional angle third.
 _POINT_HEADS = frozenset({"at", "xy", "start", "end", "mid", "center"})
 COORD_PROBLEM = "invalid coordinate"
-_NUM_END = frozenset("0123456789.")
+# Lists whose items are numbers the readers keep: sizes, widths, clearances, angles, ratios,
+# stackup and design-rule values. A word among them (oval, locked) is not a number.
+_NUMBER_HEADS = frozenset({
+    "width", "size", "drill", "offset", "thickness", "min_thickness", "clearance",
+    "thermal_gap", "thermal_bridge_width", "roundrect_rratio", "chamfer_ratio",
+    "solder_mask_margin", "solder_paste_margin", "solder_paste_ratio",
+    "solder_paste_margin_ratio", "angle", "radius", "major_radius", "minor_radius",
+    "rotation_angle", "start_angle", "end_angle", "depth", "length", "diameter",
+    "epsilon_r", "loss_tangent", "pad_to_mask_clearance", "solder_mask_min_width",
+    "pad_to_paste_clearance", "pad_to_paste_clearance_ratio", "min_clearance",
+    "min_track_width", "min_via_diameter", "min_via_drill", "min_uvia_diameter",
+    "min_uvia_drill", "min_through_hole_pad", "min_hole_clearance", "trace_width", "via_dia",
+    "via_drill", "uvia_dia", "uvia_drill"})
+NUMBER_PROBLEM = "invalid number"
+_NUM_START = frozenset("0123456789.-+")
 
 
 def _finite(tok) -> bool:
@@ -250,20 +265,34 @@ def _finite(tok) -> bool:
         return False
 
 
+def _plain(tok: str) -> bool:
+    """A plain decimal (12, -0.5, 3., .25), short enough that float() reads it as finite."""
+    return len(tok) < 300 and tok.removeprefix("-").replace(".", "", 1).isdecimal()
+
+
+def _malformed(tok) -> bool:
+    """A word that float() reads as NaN or infinity (nan, inf, 1e400), or one written like
+    a number that float() refuses (1.2.3). A keyword such as ``oval`` is neither."""
+    if not isinstance(tok, str) or _plain(tok):
+        return False
+    try:
+        return not math.isfinite(float(tok))
+    except ValueError:
+        return tok[:1] in _NUM_START
+
+
 def _coerce_point(node: list) -> bool:
-    """Replace a point's x or y that is not a finite number, and a third item that reads as
-    a number but is not finite, by "0" (KiCad reads NaN as 0; a third word such as
-    ``unlocked`` is kept). List items are never touched. True when anything was replaced."""
+    """Replace a point's x or y that is not a finite number, and a malformed third item, by
+    "0" (a third word such as ``unlocked`` is kept). KiCad refuses such a file
+    (common/dsnlexer.cpp, DSNLEXER::NeedNUMBER and parseDouble); reading 0 keeps the rest of
+    the file. List items are never touched. True when anything was replaced."""
     hit = False
     for i in range(1, min(len(node), 4)):
         tok = node[i]
         if not isinstance(tok, str) or _finite(tok):
             continue
-        if i == 3:
-            try:
-                float(tok)
-            except ValueError:
-                continue
+        if i == 3 and not _malformed(tok):
+            continue
         node[i] = "0"
         hit = True
     return hit
@@ -271,10 +300,10 @@ def _coerce_point(node: list) -> bool:
 
 def _fix_point(node: list) -> str | None:
     """Apply _coerce_point to a point list; the list as it read before the fix when anything
-    was replaced, else None. An item 1-3 must fail to end like a decimal to be looked at."""
+    was replaced, else None. An item 1-3 must not be a plain decimal to be looked at."""
     if type(node[0]) is not str or node[0] not in _POINT_HEADS:
         return None
-    if all(not isinstance(t, str) or t[-1:] in _NUM_END for t in node[1:4]):
+    if all(not isinstance(t, str) or _plain(t) for t in node[1:4]):
         return None
     before = "(" + " ".join(str(t)[:20] if isinstance(t, str) else "(...)" for t in node[:4]) + ")"
     return before if _coerce_point(node) else None
@@ -300,6 +329,7 @@ def _parse_tokens(tokens: list, pos: int) -> tuple[Any, int, str | None]:
     skip = 0  # depth inside a list left out for nesting too deep
     problem = None
     bad_points, first_bad = 0, None
+    bad_numbers, first_number = 0, None
     pos += 1
     while stack:
         if pos >= n:
@@ -320,12 +350,11 @@ def _parse_tokens(tokens: list, pos: int) -> tuple[Any, int, str | None]:
             closed = stack.pop()
             if len(closed) > 2:
                 # Fast path for the common (xy 1.5 2) and every non-point list; a list item
-                # or an empty quoted item raises and takes the full check.
+                # raises and takes the full check.
                 try:
                     plain = closed[0] not in _POINT_HEADS or (
-                        len(closed) == 3 and closed[1][-1] in _NUM_END
-                        and closed[2][-1] in _NUM_END)
-                except (TypeError, IndexError):
+                        len(closed) == 3 and _plain(closed[1]) and _plain(closed[2]))
+                except (TypeError, AttributeError):
                     plain = False
                 if not plain:
                     before = _fix_point(closed)
@@ -333,11 +362,21 @@ def _parse_tokens(tokens: list, pos: int) -> tuple[Any, int, str | None]:
                         bad_points += 1
                         if first_bad is None:
                             first_bad = before
+            if len(closed) > 1 and type(closed[0]) is str and closed[0] in _NUMBER_HEADS:
+                for i in range(1, len(closed)):
+                    if _malformed(closed[i]):
+                        if first_number is None:
+                            first_number = f"({closed[0]} {closed[i][:20]})"
+                        closed[i] = "0"
+                        bad_numbers += 1
         else:
             stack[-1].append(tok)
     if bad_points:
         coord = f"{COORD_PROBLEM} {first_bad} read as 0 ({bad_points} point(s))"
         problem = f"{problem}; {coord}" if problem else coord
+    if bad_numbers:
+        number = f"{NUMBER_PROBLEM} {first_number} read as 0 ({bad_numbers} value(s))"
+        problem = f"{problem}; {number}" if problem else number
     return root, pos, problem
 
 

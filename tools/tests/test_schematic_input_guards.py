@@ -1,7 +1,8 @@
 """Recursive, empty and missing inputs: a sheet that includes its own ancestor, or an empty or
 missing sub-sheet, is skipped with a diagnostic; a sheet file named with backslashes loads; an
 empty top-level input is a usage error (exit 2); a KiCad 5 .pro resolves to its sibling
-schematic; a coordinate that is not a finite number is read as 0 with one diagnostic."""
+schematic; a coordinate or track width that is not a finite number is read as 0 with one
+diagnostic."""
 import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from tools.tests._fixtures import fixture_path, have
@@ -209,7 +210,7 @@ def _strict_json(text):
 
 @unittest.skipUnless(have(FX), "harness fixtures not present")
 class NonFiniteCoordinateTest(unittest.TestCase):
-    def _run_one(self, script, name, text, source):
+    def _run_one(self, script, name, text, source, effect="points read as 0"):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, name)
             Path(path).write_text(text, encoding="utf-8")
@@ -218,7 +219,7 @@ class NonFiniteCoordinateTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr[-2000:])
             self.assertNotIn("Traceback", r.stderr)
             d = _strict_json(Path(out).read_text(encoding="utf-8"))
-        hits = [x for x in d["diagnostics"] if x["effect"] == "points read as 0"]
+        hits = [x for x in d["diagnostics"] if x["effect"] == effect]
         self.assertEqual(len(hits), 1, d["diagnostics"])
         self.assertEqual(hits[0]["source"], source)
         return d, hits[0]
@@ -243,6 +244,25 @@ class NonFiniteCoordinateTest(unittest.TestCase):
                                  base.replace(seg, seg.replace("130", "nan")),
                                  "pcb.pipeline.read_board")
         self.assertIn("invalid coordinate (start nan 100)", diag["message"])
+
+    def test_bad_track_width_and_overflowing_point_are_read_as_zero(self):
+        """kicad-cli 10.0.8 refuses each of these boards; the analyzer reads the value as 0."""
+        base = (FX / "simple.kicad_pcb").read_text(encoding="utf-8")
+        seg = "(segment\n\t\t(start 130 100)\n\t\t(end 140 100)\n\t\t(width 0.25)"
+        self.assertIn(seg, base)
+        for bad in ("nan", "inf", "1e400", "1.2.3"):
+            with self.subTest(width=bad):
+                _d, diag = self._run_one("analyze_pcb.py", "w.kicad_pcb",
+                                         base.replace(seg, seg.replace("0.25", bad)),
+                                         "pcb.pipeline.read_board", effect="values read as 0")
+                self.assertIn(f"invalid number (width {bad}) read as 0 (1 value(s))",
+                              diag["message"])
+        for bad in ("1e400", "1.2.3"):
+            with self.subTest(start=bad):
+                _d, diag = self._run_one("analyze_pcb.py", "s.kicad_pcb",
+                                         base.replace(seg, seg.replace("130", bad, 1)),
+                                         "pcb.pipeline.read_board")
+                self.assertIn(f"invalid coordinate (start {bad} 100)", diag["message"])
 
 
 if __name__ == "__main__":

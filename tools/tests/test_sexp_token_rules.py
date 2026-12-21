@@ -104,7 +104,8 @@ class UnterminatedQuoteTest(unittest.TestCase):
 
 
 class PointCoercionTest(unittest.TestCase):
-    """A point item that is not a finite number is read as 0, as KiCad reads NaN."""
+    """A point item that is not a finite number is read as 0 with one problem line
+    (kicad-cli 10.0.8 refuses such a file)."""
 
     def test_nan_x_is_read_as_zero(self):
         tree, problem = parse_checked('(kicad_sch (symbol (at nan 1 0)))')
@@ -147,10 +148,22 @@ class PointCoercionTest(unittest.TestCase):
                 self.assertIsNone(problem)
                 self.assertEqual(tree, parse(text))
 
-    def test_other_lists_keep_non_finite_text(self):
+    def test_text_lists_keep_non_finite_text(self):
         tree, problem = parse_checked('(a (width nan) (property "at" "nan") (at "x" 1))')
-        self.assertEqual(tree, ['a', ['width', 'nan'], ['property', 'at', 'nan'], ['at', '0', '1']])
-        self.assertTrue(problem.startswith('invalid coordinate (at x 1)'), problem)
+        self.assertEqual(tree, ['a', ['width', '0'], ['property', 'at', 'nan'], ['at', '0', '1']])
+        self.assertEqual(problem, 'invalid coordinate (at x 1) read as 0 (1 point(s)); '
+                                  'invalid number (width nan) read as 0 (1 value(s))')
+
+    def test_overflow_and_two_points_are_read_as_zero(self):
+        for text, want in (('(a (xy 1e400 2))', ['a', ['xy', '0', '2']]),
+                           ('(a (start 1.2.3 4))', ['a', ['start', '0', '4']]),
+                           ('(a (at 1 2 1.2.3))', ['a', ['at', '1', '2', '0']]),
+                           ('(a (end --5 1))', ['a', ['end', '0', '1']]),
+                           (f'(a (mid 3 {"9" * 400}))', ['a', ['mid', '3', '0']])):
+            with self.subTest(text=text[:40]):
+                tree, problem = parse_checked(text)
+                self.assertEqual(tree, want)
+                self.assertTrue(problem.startswith("invalid coordinate ("), problem)
 
     def test_follows_a_nesting_problem(self):
         _tree, problem = parse_checked('(a (at nan 1) ' + '(' * 300 + ')' * 300 + ')')
@@ -159,6 +172,37 @@ class PointCoercionTest(unittest.TestCase):
 
     def test_truncation_wins(self):
         self.assertEqual(parse_checked('(a (at nan 1) (b')[1], "the file ends inside an open list")
+
+
+class NumberCoercionTest(unittest.TestCase):
+    """A size, width, clearance or angle written as a number that is not a finite one is
+    read as 0 with one problem line (kicad-cli 10.0.8 refuses such a file); keywords and
+    finite numbers are left alone."""
+
+    def test_bad_numbers_are_read_as_zero(self):
+        tree, problem = parse_checked('(a (width nan) (size inf 1) (drill oval 1.2.3 1) '
+                                      '(min_thickness 1e400) (angle -Infinity))')
+        self.assertEqual(tree, ['a', ['width', '0'], ['size', '0', '1'], ['drill', 'oval', '0', '1'],
+                                ['min_thickness', '0'], ['angle', '0']])
+        self.assertEqual(problem, "invalid number (width nan) read as 0 (5 value(s))")
+        for bad in ("+NaN", "--5", "1e", "0x10", "9" * 400, "-", " nan "):
+            with self.subTest(bad=bad[:20]):
+                tree, problem = parse_checked(f'(a (clearance "{bad}"))')
+                self.assertEqual(tree, ['a', ['clearance', '0']])
+                self.assertEqual(problem,
+                                 f"invalid number (clearance {bad[:20]}) read as 0 (1 value(s))")
+
+    def test_good_numbers_and_words_are_left_alone(self):
+        for text in ('(a (width 0.1) (size 1e-3 2E5) (drill oval 1 2) (angle -90.))',
+                     '(a (clearance .2) (thickness +1.6) (offset -0 0))',
+                     '(a (thickness 0.1 locked) (width default) (drill (offset 0.1 0.2)))',
+                     '(a (rev 1.2.3) (date 16.07.2020) (gr_text 2019.02.15) (net nan))'):
+            with self.subTest(text=text):
+                tree, problem = parse_checked(text)
+                self.assertIsNone(problem)
+                self.assertEqual(tree, parse(text))
+        self.assertEqual(parse('(a (thickness 0.1 locked) (rev 1.2.3))'),
+                         ['a', ['thickness', '0.1', 'locked'], ['rev', '1.2.3']])
 
 
 if __name__ == "__main__":
