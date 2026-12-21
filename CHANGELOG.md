@@ -6,6 +6,12 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ---
 
+## v3.0.4 — unreleased
+
+### Changed
+
+### Fixed
+
 ## v3.0.3 — 2026-12-19
 
 ### Changed
