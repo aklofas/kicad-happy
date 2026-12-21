@@ -22,10 +22,10 @@ Optionally, with PCB:
 | Simulator | Platform | Install | Notes |
 |-----------|----------|---------|-------|
 | **ngspice** | Linux, macOS, Windows | `apt install ngspice` / `brew install ngspice` / ngspice.sourceforge.io | Default choice. Full measurement support via `.control` blocks. |
-| **LTspice** | Windows, macOS, Linux (wine) | analog.com/ltspice | Complete decks only, through `run_external_deck.py`. Refused for generated testbenches. |
+| **LTspice** | Windows, macOS, Linux (wine) | analog.com/ltspice | Complete decks through `run_external_deck.py`, and the EMC PDN sweep (`analyze_emc.py --spice-enhanced`). Refused for generated subcircuit testbenches. |
 | **Xyce** | Linux, macOS, Windows | xyce.sandia.gov | Complete decks only, through `run_external_deck.py`. Refused for generated testbenches. |
 
-Generated testbenches run on ngspice only. `simulate_subcircuits.py` still detects in the order above (first found wins; override with `--simulator ngspice|ltspice|xyce` or `SPICE_SIMULATOR`), and stops with exit 1 when that selects LTspice or Xyce, because their measurement output is not read.
+Generated testbenches run on ngspice only. `simulate_subcircuits.py` still detects in the order above (first found wins; override with `--simulator ngspice|ltspice|xyce` or `SPICE_SIMULATOR`), and stops with exit 1 when that selects LTspice or Xyce.
 
 The circuit netlists are standard SPICE (Berkeley SPICE3 syntax). Only the measurement layer differs: ngspice uses `.control` blocks, LTspice/Xyce use `.meas`/`.measure` in the netlist body. The testbench architecture (SpiceTestbench objects) separates the portable circuit from the simulator-specific measurement commands.
 

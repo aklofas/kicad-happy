@@ -37,7 +37,7 @@ This skill inverts the typical simulation workflow: instead of requiring users t
 
 - **A SPICE simulator** — generated testbenches run on ngspice only (found on PATH or through `NGSPICE_PATH`):
   - **ngspice** — `sudo apt install ngspice` (Linux) / `brew install ngspice` (macOS) / ngspice.sourceforge.io (Windows).
-  - **LTspice** — not used for generated testbenches (its measurement output is not read); `run_external_deck.py` runs a complete LTspice deck.
+  - **LTspice** — not used for `simulate_subcircuits.py` testbenches; `run_external_deck.py` runs a complete LTspice deck, and `analyze_emc.py --spice-enhanced` runs its PDN sweep on it.
   - **Xyce** — not used for generated testbenches either; `run_external_deck.py` runs a complete Xyce deck.
   - LTspice or Xyce selected (`--simulator`, `SPICE_SIMULATOR`, or found when ngspice is missing) stops with exit 1; pick ngspice with `--simulator ngspice`.
 - **Python 3.10+** — stdlib only, no pip dependencies
@@ -300,7 +300,7 @@ For detailed information about the behavioral models used, their accuracy envelo
 | `scripts/spice_templates.py` | Testbench generators per detector type — one function per detector name |
 | `scripts/spice_models.py` | Behavioral model definitions (ideal opamp, generic semiconductors), net sanitization, engineering notation formatting |
 | `scripts/spice_results.py` | Simulation output parsing and per-type evaluation with pass/warn/fail/info/skip logic |
-| `scripts/spice_simulator.py` | Simulator backends — ngspice, LTspice, Xyce detection and batch execution; generated benches need ngspice |
+| `scripts/spice_simulator.py` | Simulator backends — ngspice, LTspice, Xyce detection and batch execution; generated subcircuit benches need ngspice, and the EMC PDN sweep also runs on LTspice |
 | `scripts/spice_part_library.py` | Lookup table of electrical specs for 103 op-amps, LDOs, comparators and references, plus 24 crystal-driver and 10 MOSFET entries |
 | `scripts/spice_model_generator.py` | Parameterized behavioral .subckt generation from specs dicts |
 | `scripts/spice_model_cache.py` | Project-local model cache in `spice/models/` beside the schematic the analysis JSON names (`file` or `inputs.source_files[0]`); an analysis that names no source file, or a relative one not found from the current directory, caches under the run's workdir (`--model-cache-dir` to share one cache) |

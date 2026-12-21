@@ -15,6 +15,7 @@ run_external_deck.py --simulator pspice.
 """
 
 import codecs
+import math
 import os
 import re
 import shutil
@@ -212,6 +213,13 @@ class LtspiceBackend(SimulatorBackend):
     """LTspice — uses .meas in netlist body, parses .log file."""
     name = "ltspice"
 
+    # Set by format_measurement_block: how parse_results reads each rendered
+    # measurement back, name -> "when", "db" or "real".
+    _meas_kind = None
+    # Set by run(): the log LTspice writes, and its signature before the run.
+    _log_path = None
+    _log_before = None
+
     def find(self):
         env_path = os.environ.get("LTSPICE_PATH")
         if env_path and os.path.isfile(env_path):
@@ -251,7 +259,20 @@ class LtspiceBackend(SimulatorBackend):
 
         return None
 
+    def _log_signature(self):
+        """(mtime_ns, size) of the log; None when it is absent or cannot be inspected."""
+        try:
+            return _file_signature(Path(self._log_path))
+        except OSError:
+            return None
+
     def run(self, cir_file, timeout=5, cwd=None):
+        # LTspice writes <deck stem>.log beside the deck. Its signature before
+        # the run tells parse_results whether this run wrote it.
+        deck = os.path.join(cwd, cir_file) if cwd else cir_file
+        self._log_path = os.path.splitext(deck)[0] + ".log"
+        self._log_before = self._log_signature()
+
         binary = self.find()
         if not binary:
             return False, "", "LTspice not found"
@@ -275,10 +296,45 @@ class LtspiceBackend(SimulatorBackend):
         except OSError as e:
             return False, "", str(e)
 
+    # A whole expression that is one ngspice vector function of one node
+    _VFUNC_RE = re.compile(r'^\s*(vdb|vm|vp)\s*\(([^()]*)\)\s*$', re.IGNORECASE)
+
+    def _ltspice_expr(self, expr, in_when):
+        """Return (expression, kind) for one generated measurement expression.
+
+        LTspice has no vdb(), vm() or vp(). A WHEN condition takes db() and
+        mag(). In FIND, MAX and MIN an AC db() result is complex, so vdb() is
+        written as mag() and read back from the dB LTspice logs it in (kind
+        "db"). ph() is in degrees, the unit the ngspice parser converts vp()
+        to. Anything else, a compound expression included, is passed through
+        as written (kind "real").
+        """
+        m = self._VFUNC_RE.match(expr)
+        if not m:
+            return expr, "real"
+        func, node = m.group(1).lower(), m.group(2)
+        if in_when:
+            if func == "vdb":
+                return f"db(V({node}))", "real"
+            if func == "vm":
+                return f"mag(V({node}))", "real"
+            # A vp() threshold is in radians and ph() is in degrees. Left as
+            # written, LTspice rejects it instead of comparing the wrong unit.
+            return expr, "real"
+        if func == "vdb":
+            return f"mag(V({node}))", "db"
+        if func == "vm":
+            return f"mag(V({node}))", "real"
+        return f"ph(V({node}))", "real"
+
     def format_measurement_block(self, analyses, measurements, output_file,
                                   extra_vars=None):
         """LTspice: .meas statements in the netlist body (no .control)."""
         lines = []
+        self._meas_kind = {}
+        # A new deck has no log until run() records one
+        self._log_path = None
+        self._log_before = None
 
         # Analysis commands (as dot commands)
         for analysis_type, spec in analyses:
@@ -291,65 +347,152 @@ class LtspiceBackend(SimulatorBackend):
             atype = analyses[0][0] if analyses else "ac"
 
             if func == "when":
-                expr, value = meas[2], meas[3]
-                lines.append(f".meas {atype} {name} when {expr}={value}")
+                expr, _ = self._ltspice_expr(meas[2], in_when=True)
+                value = meas[3]
+                rise_fall = ""
+                if len(meas) > 4:
+                    rise_fall = f" {meas[4]}"
+                lines.append(f".meas {atype} {name} when {expr}={value}{rise_fall}")
+                self._meas_kind[name] = "when"
             elif func == "find":
-                expr, at_spec = meas[2], meas[3]
+                expr, kind = self._ltspice_expr(meas[2], in_when=False)
+                at_spec = meas[3]
                 lines.append(f".meas {atype} {name} find {expr} {at_spec}")
+                self._meas_kind[name] = kind
             elif func == "max":
-                expr = meas[2]
+                expr, kind = self._ltspice_expr(meas[2], in_when=False)
                 lines.append(f".meas {atype} {name} max {expr}")
+                self._meas_kind[name] = kind
             elif func == "min":
-                expr = meas[2]
+                expr, kind = self._ltspice_expr(meas[2], in_when=False)
                 lines.append(f".meas {atype} {name} min {expr}")
+                self._meas_kind[name] = kind
             elif func == "let":
-                # LTspice doesn't support let — use .param or skip
+                # Not rendered. A PARAM measurement would compute on the linear
+                # mag() value where the ngspice let sees dB, and a let on a
+                # vector has no LTspice form.
                 pass
 
         return "\n".join(lines)
 
-    def parse_results(self, output_file, stdout, stderr):
-        """Parse LTspice .log file for .meas results.
+    # One .meas result per log line:
+    #   fc: db(V(out))=-3 AT 15877.7527342                      (WHEN)
+    #   g1k: mag(V(out))=(-0.0171115043446dB,0°) at 1000        (AC FIND)
+    #   zmax: MAX(mag(V(rail)) )=(-12.1dB,0°) FROM 1000 TO 1e+08
+    #   vmid: V(mid) =3.19 at 4e-05                             (transient FIND)
+    # and a measurement with no result as: Measurement "fc" FAIL'ed
+    _MEAS_LINE_RE = re.compile(r'^(\w+):\s*(.*?)\s*$')
+    _FAIL_RE = re.compile(r'^Measurement\s+"(\w+)"\s+FAIL', re.IGNORECASE)
+    _WHEN_AT_RE = re.compile(r'\sAT\s+(' + _NUM + r')$')
+    _VALUE_RE = re.compile(
+        r'=\s*(?:\(\s*(' + _NUM + r')\s*dB\s*,\s*(' + _NUM + r')[^)]*\)|(' + _NUM + r'))'
+        r'(?:\s+(?:at\s+' + _NUM + r'|FROM\s+' + _NUM + r'\s+TO\s+' + _NUM + r'))?$')
 
-        LTspice writes measurement results to a .log file alongside the .raw:
-            fc_sim: vdb(out)=-3 FROM 1 TO 1e+08
-              AT=15917.3
+    @staticmethod
+    def _read_log(path):
+        """Text of an LTspice log: UTF-8, or UTF-16 with or without a
+        byte-order mark (LTspice XVII and 24 write UTF-16LE with none)."""
+        with open(path, "rb") as f:
+            data = f.read()
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return data.decode("utf-16", errors="replace")
+        if data.startswith(codecs.BOM_UTF8):
+            return data[len(codecs.BOM_UTF8):].decode("utf-8", errors="replace")
+        head = data[:4096]
+        if b"\x00" in head:
+            # The high byte of ASCII text is NUL: at odd offsets in UTF-16LE
+            little = head[1::2].count(0) >= head[0::2].count(0)
+            return data.decode("utf-16-le" if little else "utf-16-be", errors="replace")
+        return data.decode("utf-8", errors="replace")
+
+    def _value(self, kind, rest):
+        """The real number one result line reports, or None when it reports none.
+
+        kind is how the measurement was rendered; None goes by the line's shape.
+        """
+        at = self._WHEN_AT_RE.search(rest)
+        if kind == "when" or (kind is None and at):
+            # The crossing point. The number after "=" is the threshold,
+            # echoed as written.
+            return float(at.group(1)) if at else None
+        m = self._VALUE_RE.search(rest)
+        if not m:
+            return None
+        try:
+            if m.group(3) is not None:
+                value = float(m.group(3))
+                if kind == "db":
+                    # outside an AC analysis mag() is logged as a plain number
+                    return 20 * math.log10(value) if value > 0 else None
+                return value
+            # An AC value is logged as (magnitude in dB, angle in degrees)
+            db, angle = float(m.group(1)), math.radians(float(m.group(2)))
+            if abs(math.sin(angle)) > 1e-6:
+                return None  # complex: no single real number
+            if kind == "db":
+                return db
+            return math.copysign(10 ** (db / 20), math.cos(angle))
+        except (ValueError, OverflowError):
+            return None
+
+    def parse_results(self, output_file, stdout, stderr):
+        """Parse the .meas results in the .log LTspice writes beside the deck.
+
+        A measurement LTspice reports as failed is None. A line with no single
+        real result (a complex value, a WHEN with no crossing point) is left out.
         """
         results = {}
 
-        # The log file has the same base name as the .cir but with .log
-        cir_base = output_file.rsplit(".", 1)[0] if "." in output_file else output_file
-        log_candidates = [cir_base + ".log", cir_base + ".LOG"]
-        log_path = None
-        for lp in log_candidates:
-            if os.path.isfile(lp):
-                log_path = lp
-                break
-
-        if not log_path:
-            # Try parsing stdout instead
-            text = stdout
+        if self._log_path:
+            # Only a log this run wrote: an older one holds another run's values
+            written = self._log_signature()
+            stale = written is None or written == self._log_before
+            log_path = None if stale else self._log_path
         else:
-            try:
-                with open(log_path, encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-            except (OSError, UnicodeDecodeError):
-                text = stdout
+            # No run() on this instance: the log named after the output file
+            cir_base = output_file.rsplit(".", 1)[0] if "." in output_file else output_file
+            log_path = None
+            for lp in (cir_base + ".log", cir_base + ".LOG"):
+                if os.path.isfile(lp):
+                    log_path = lp
+                    break
 
-        # Parse LTspice .meas output format:
-        # "meas_name: ... AT=value" or "meas_name: ... = value"
+        text = stdout
+        if log_path:
+            try:
+                text = self._read_log(log_path)
+            except OSError:
+                pass
+
+        # After a rendered block only its names are results. Without one every
+        # result line is read by its shape, which cannot tell a WHEN from a
+        # plain value: no product caller parses without rendering first.
+        kinds = self._meas_kind
+        rendered = {}
+        if kinds is not None:
+            # SPICE names are case-insensitive, so the log need not keep the
+            # deck's case. Two rendered names that differ only by case can't
+            # be told apart in the log, so neither is read.
+            for name in kinds:
+                rendered[name.lower()] = None if name.lower() in rendered else name
         for line in text.splitlines():
             line = line.strip()
-            # Pattern: "name: ... = value" (end of line)
-            m = re.match(r'^(\w+):\s+.*?=\s*(' + _NUM + r')', line)
-            if m:
-                results[m.group(1)] = float(m.group(2))
+            failed = self._FAIL_RE.match(line)
+            m = failed or self._MEAS_LINE_RE.match(line)
+            if not m:
                 continue
-            # Pattern: "  AT=value" (continuation line)
-            m = re.match(r'^\s+AT=(' + _NUM + r')', line)
-            if m:
-                # Associate with the previous measurement
-                pass  # Handled by the main pattern above
+            name = m.group(1)
+            if kinds is not None:
+                name = rendered.get(name.lower())
+                if name is None:
+                    continue
+            if failed:
+                results[name] = None
+                continue
+            value = self._value(kinds[name] if kinds is not None else None, m.group(2))
+            # a number too large for a float converts to inf: no result
+            if value is not None and math.isfinite(value):
+                results[name] = value
 
         return results
 

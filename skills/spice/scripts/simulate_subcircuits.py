@@ -62,8 +62,7 @@ _SINGULAR = {
 }
 
 
-_NGSPICE_ONLY = ("generated testbenches run on ngspice only; LTspice and Xyce measurement "
-                 "output is not read")
+_NGSPICE_ONLY = "generated testbenches run on ngspice only"
 _BACKEND_DISPLAY = {"ltspice": "LTspice", "xyce": "Xyce"}
 
 

@@ -104,7 +104,7 @@ See the **[GitHub Action setup guide](github-action.md)** for workflow examples,
 | Skill          | What it does                                                                                                                                                                                                                                         |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **kicad**      | ⚡ Parse and analyze KiCad schematics, PCB layouts, Gerbers, and PDF reference designs. Automated subcircuit detection, design review, DFM.                                                                                                           |
-| **spice**      | 🔬 SPICE simulation — generates testbenches for detected subcircuits, validates filter frequencies, opamp gains, divider ratios. Monte Carlo tolerance analysis. ngspice; explicit-only LTspice, Xyce and PSpice runner for complete external decks. |
+| **spice**      | 🔬 SPICE simulation — generates testbenches for detected subcircuits, validates filter frequencies, opamp gains, divider ratios. Monte Carlo tolerance analysis. Generated testbenches run on ngspice only; explicit-only LTspice, Xyce and PSpice runner for complete external decks. |
 | **emc**        | 📡 EMC pre-compliance — 44 rule checks for radiated emission risks, PDN impedance, diff pair skew, ESD paths. FCC/CISPR/automotive/military.                                                                                                         |
 | **datasheets** | 📄 Extract structured specs from datasheet PDFs — pinouts, electrical characteristics, peripherals, topology. Per-MPN caching with quality scoring. Consumed by kicad/emc/spice/thermal.                                                             |
 | **bom**        | 📋 Full BOM lifecycle — analyze, source, price, export tracking CSVs, generate per-supplier order files.                                                                                                                                             |
@@ -167,7 +167,7 @@ Simulation: 14 pass, 1 warn, 0 fail
 
 **Monte Carlo tolerance analysis** runs each subcircuit N times with component values drawn inside their tolerance bands and reports the spread and which part dominates it. **What-if sweeps** show what a value change does to every detected subcircuit before you edit the schematic ("what happens if I change R5 from 10k to 4.7k?").
 
-Requires ngspice (auto-detected; LTspice, Xyce and PSpice run only complete external decks, through the explicit `run_external_deck.py` runner). Without it, simulation is skipped — the rest of the analysis still works. For the full methodology — see **[SPICE Integration Guide](spice-integration.md)**.
+Requires ngspice (auto-detected): the generated subcircuit testbenches run on ngspice only. LTspice, Xyce and PSpice run complete external decks through the explicit `run_external_deck.py` runner, and the EMC PDN sweep also runs on LTspice. Without ngspice, simulation is skipped — the rest of the analysis still works. For the full methodology — see **[SPICE Integration Guide](spice-integration.md)**.
 
 ## 📡 EMC pre-compliance
 

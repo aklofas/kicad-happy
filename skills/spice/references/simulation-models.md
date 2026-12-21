@@ -274,7 +274,7 @@ The ngspice backend uses `.control` blocks (ngspice scripting) rather than `.mea
 
 ### LTspice and Xyce Backends
 
-LTspice and Xyce use `.meas`/`.measure` statements directly in the netlist body (no `.control` block). The `SpiceTestbench` class abstracts the difference — generators define measurement intent (what to measure), and the backend renders the simulator-specific syntax. The LTspice and Xyce renderings exist, but `simulate_subcircuits.py` refuses both backends for generated testbenches until their native measurement output is read; `run_external_deck.py` runs a complete deck on either.
+LTspice and Xyce use `.meas`/`.measure` statements directly in the netlist body (no `.control` block). The `SpiceTestbench` class abstracts the difference — generators define measurement intent (what to measure), and the backend renders the simulator-specific syntax. The LTspice and Xyce renderings exist, but `simulate_subcircuits.py` runs its generated testbenches on ngspice only and refuses both backends; `run_external_deck.py` runs a complete deck on either, and `analyze_emc.py --spice-enhanced` runs its PDN sweep on LTspice.
 
 ### Key ngspice Gotchas
 
