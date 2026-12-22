@@ -3,6 +3,7 @@
 The file is never touched: a worse verdict is recorded with a warning, a better one with a
 line, and a PDF that pdftotext did not read keeps the verdict it has, as does one whose check
 fails. An MPN field that lists alternatives ("1012, 1012C") takes the best verdict among them.
+A rename or a changed verdict reaches the manifest even when the run then stops.
 
 Format-derived: the PDF text is supplied in place of pdftotext; nothing is downloaded.
 """
@@ -13,10 +14,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
-for _d in (SKILLS / "datasheets", SKILLS / "kicad" / "scripts"):
+for _d in (SKILLS / "datasheets", SKILLS / "kicad" / "scripts", SKILLS / "kicad" / "review" / "scripts"):
     if str(_d) not in sys.path:
         sys.path.insert(0, str(_d))
 
+from deep_review_gate import find_pdf  # noqa: E402
 from distributor_core import verify  # noqa: E402
 from kicad_core import executables  # noqa: E402
 
@@ -360,6 +362,66 @@ class StoredVerdict(unittest.TestCase):
         self.assertEqual((parts["LM358DR"]["verification"], parts["NE555P"]["status"]), ("wrong", "not_found"))
         self.assertEqual((summary["already_present"], summary["verification_warnings"]), (1, 0))
         self.assertTrue((self.out / "LM358DR.pdf").is_file())
+
+    WITH_A_NEW_PART = [{"mpn": "LM358DR", "references": ["U1"], "value": "LM358", "type": "ic"},
+                       {"mpn": "NE555P", "references": ["U2"], "value": "NE555", "type": "ic"}]
+
+    def test_rename_is_recorded_when_the_run_then_stops(self):
+        """Oracle: the deep review's own lookup, which takes only the file the manifest names."""
+        renamed = "LM358DR_Dual_Operational_Amplifier.pdf"
+        for stop in ({"error": "Failed to authenticate"}, KeyboardInterrupt(), OSError("no route")):
+            with self.subTest(stop=stop):
+                self._plant()
+                authenticate = mock.Mock(side_effect=[stop])
+                provider = _provider(RENAME_PRESENT=True, authenticate=authenticate)
+                try:
+                    self._sync(NAMES_PART, provider=provider, bom=self.WITH_A_NEW_PART)
+                except (KeyboardInterrupt, OSError):
+                    pass
+                authenticate.assert_called_once()
+                parts = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))["parts"]
+                self.assertEqual(parts["LM358DR"]["file"], renamed)
+                self.assertEqual(find_pdf(self.out, "LM358DR"), self.out / renamed)
+                (self.out / renamed).unlink()
+
+    def test_rename_is_recorded_when_the_scan_itself_is_interrupted(self):
+        """Oracle: the file on disk; an interrupt while the renamed file is read again."""
+        self._plant()
+        with self.assertRaises(KeyboardInterrupt):
+            self._sync(mock.Mock(side_effect=KeyboardInterrupt), provider=_provider(RENAME_PRESENT=True))
+        parts = json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))["parts"]
+        self.assertTrue((self.out / parts["LM358DR"]["file"]).is_file())
+
+    def test_changed_verdict_is_recorded_when_authentication_fails(self):
+        """Oracle: the PDF text names another part; a stored verdict is not warned about twice."""
+        self._plant()
+        provider = _provider(authenticate=lambda: {"error": "Failed to authenticate"})
+        summary, err, parts = self._sync(OTHER_MAKER, provider=provider, bom=self.WITH_A_NEW_PART)
+        self.assertIn("error", summary)
+        self.assertEqual((parts["LM358DR"]["verification"], err.count("WARNING")), ("wrong", 1))
+        _, err, again = self._sync(OTHER_MAKER, provider=provider, bom=self.WITH_A_NEW_PART)
+        self.assertEqual((again, err.count("WARNING")), (parts, 0))
+
+    def test_failed_authentication_with_nothing_changed_writes_no_manifest(self):
+        """Oracle: the folder before the run; there is nothing to record."""
+        provider = _provider(RENAME_PRESENT=True, authenticate=lambda: {"error": "Failed to authenticate"})
+        renamed = "LM358DR_Dual_Operational_Amplifier.pdf"
+        self._plant(file=renamed)
+        before = _snapshot(self.out)
+        self._sync(NAMES_PART, provider=provider, bom=self.WITH_A_NEW_PART)
+        self.assertEqual(_snapshot(self.out), before)
+        from distributor_core.sync import sync_datasheets
+        first = self.d / "first"
+        with redirect_stderr(io.StringIO()):
+            sync_datasheets(provider, input_path=str(self.d / "bom.json"), output_dir=str(first))
+        self.assertEqual(list(first.iterdir()), [])
+
+    def test_dry_run_leaves_a_file_it_would_rename(self):
+        """Oracle: the folder before the run; a dry run writes nothing."""
+        self._plant()
+        before = _snapshot(self.out)
+        self._sync(OTHER_MAKER, provider=_provider(RENAME_PRESENT=True), bom=self.WITH_A_NEW_PART, dry_run=True)
+        self.assertEqual(_snapshot(self.out), before)
 
     def test_forced_retry_of_failures_still_checks_and_never_fetches_a_present_part(self):
         self._plant()

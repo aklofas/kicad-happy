@@ -257,19 +257,19 @@ def _record(run, part, outcome, stage: Path | None = None) -> None:
             print(f"Warning: cannot remove {replaced}: {exc}", file=sys.stderr)
 
 
-def _recheck_verdict(part_key: str, part: dict, entry: dict, path: Path) -> None:
+def _recheck_verdict(part_key: str, part: dict, entry: dict, path: Path) -> bool:
     """Check a datasheet already on disk against the part's MPN field again and store the
     verdict when it differs. The file stays as it is; a verdict worse than the stored one is
     reported as a warning, a better one in a line. A part known only by a distributor number
     and a PDF that pdftotext did not read keep the verdict they have, as does any entry whose
-    check fails."""
+    check fails. True when the stored verdict changed."""
     if not part["mpn"]:
-        return
+        return False
     vr = recheck_datasheet(str(path), part["mpn"], _str(entry.get("description")),
                            _str(entry.get("manufacturer")))
     old = entry.get("verification")
     if vr is None or vr["confidence"] == old:
-        return
+        return False
     if old in CONFIDENCE_RANK:
         change = f"{part_key}: stored datasheet now checks as {vr['confidence']} (was {old})"
         if CONFIDENCE_RANK.index(vr["confidence"]) > CONFIDENCE_RANK.index(old):
@@ -281,6 +281,7 @@ def _recheck_verdict(part_key: str, part: dict, entry: dict, path: Path) -> None
         entry["verification_details"] = vr["details"]
     else:
         entry.pop("verification_details", None)
+    return True
 
 
 def sync_datasheets(
@@ -365,6 +366,7 @@ def sync_datasheets(
     to_download = []
     already_present = []
     skipped_failed = []
+    verdict_changed = False
 
     for part in parts:
         part_key = part["_key"]
@@ -388,11 +390,14 @@ def sync_datasheets(
                         if new_file != old_file and not (out_dir / new_file).exists():
                             old_path.rename(out_dir / new_file)
                             existing["file"] = new_file
+                            # At once: the run may stop before its next save
+                            save_index(index_path, index)
                             print(f"  Renamed: {old_file} -> {new_file}", file=sys.stderr)
                     already_present.append(part_key)
                     existing["references"] = part["references"]
-                    if not dry_run:
-                        _recheck_verdict(part_key, part, existing, out_dir / existing["file"])
+                    if not dry_run and _recheck_verdict(part_key, part, existing,
+                                                        out_dir / existing["file"]):
+                        verdict_changed = True
                     continue
             # File missing — re-download
 
@@ -403,6 +408,9 @@ def sync_datasheets(
                 continue
 
         to_download.append(part)
+
+    if verdict_changed:
+        save_index(index_path, index)
 
     if dry_run:
         summary = {
