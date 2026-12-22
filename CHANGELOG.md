@@ -53,6 +53,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - `_smoke_v14_roundtrip.py --help` prints usage instead of running the test.
 - datasheet_verify's error for mixing a positional path with flag mode names `--self-consistency` too.
 - `diff_analysis.py --analysis-dir --type deep_review` explains that the deep review result is one file per project and how to compare two, instead of failing on a missing per-run file; with `--trend` it gives the same error instead of an empty trend.
+- Datasheet lookup checks (AM-001, OV-001, TJ-001, EX-001) read a multi-condition limit at 25 °C DC, or its worst case when no entry matches, not the first entry; OV-001 reads the recommended minimum and maximum each that way.
+- A datasheet extraction scored below 60, or not scored, is named once in `diagnostics` when the lookup checks skip it.
 
 ## v3.0.3 — 2026-12-19
 

@@ -92,12 +92,14 @@ class MergeLocalPath(unittest.TestCase):
 
     def test_pdf_outside_datasheets_is_kept_as_given(self):
         with tempfile.TemporaryDirectory() as d:
-            cache = Path(d)
-            _plan(cache, SHA_A, ("base",))
+            cache = Path(d) / "datasheets" / "extracted"
+            cache.mkdir(parents=True)
+            pdf = os.path.abspath(os.path.join(d, "elsewhere", "x.pdf"))
+            _plan(cache, SHA_A, ("base",), pdf_path=pdf)
             _result(cache, "base", pdf_sha256=SHA_A)
             self.assertEqual(_merge(cache)[0], 0)
             out = json.loads((cache / "X1.json").read_text(encoding="utf-8"))
-            self.assertEqual(out["source"]["local_path"], "x.pdf")
+            self.assertEqual(out["source"]["local_path"], pdf)
 
 
 def _scout(cache, pdf):

@@ -4,7 +4,7 @@ Provides module-level
 functions that let detectors filter list[SpecValue] data by the evidence
 confidence level declared at extraction time.
 
-Three functions:
+Main functions:
 
     has_data(specs) -> bool
         True when specs is a non-empty list. Distinguishes 'field not
@@ -15,6 +15,10 @@ Three functions:
         or None. Returns None for missing (specs is None/[]) AND for
         below-gate (no value meets the gate) — pair with has_data() to
         get the tri-state signal.
+
+    best_for_design(specs, *, min_confidence, worst) -> Optional[SpecValue]
+        The entry a design check reads from a multi-condition limit: the
+        25 C DC one, else the worst case.
 
     trusted(specs, *, min_confidence) -> list[SpecValue]
         All SpecValues whose evidence.confidence meets min_confidence,
@@ -41,6 +45,7 @@ No module-level state. Functions are pure. Thread-safe.
 from __future__ import annotations
 
 import math
+import re
 from typing import Literal, Optional, TypeAlias
 
 from .spec_value import SpecValue
@@ -103,6 +108,59 @@ def best(
         if _CONFIDENCE_ORDER.get(s.evidence.confidence, -1) >= gate:
             return s
     return None
+
+
+_TRANSIENT = re.compile(
+    r"transient|pulse|surge|non-?repetitive|\bpeak\b|\bESD\b|\bHBM\b|\bCDM\b"
+    r"|\bt[pw]?\s*[<\u2264]|\d\s*(?:ms|\u00b5s|\u03bcs|us|ns)\b", re.I)
+_NUM = r"([-\u2212\u2013]?\+?\d+(?:\.\d+)?)"
+# Degrees written as °C, ºC (ordinal sign) or ℃ (U+2103).
+_TEMP = re.compile(
+    _NUM + r"\s*(?:[\u00b0\u00ba]?\s*C|\u2103)?"
+    r"(?:\s*(?:to|~|-|\u2013|\u2014)\s*" + _NUM + r")?\s*(?:[\u00b0\u00ba]?\s*C\b|\u2103)")
+
+
+def condition_matches(condition) -> bool:
+    """True when a SpecValue condition describes a DC limit at room temperature:
+    it is empty or names no transient, and every temperature it gives is 25 C
+    or a range containing it."""
+    if not isinstance(condition, str) or not condition.strip():
+        return True
+    if _TRANSIENT.search(condition):
+        return False
+    temps = [float(t.replace("\u2212", "-").replace("\u2013", "-"))
+             for pair in _TEMP.findall(condition) for t in pair if t]
+    if not temps:
+        return True
+    if len(temps) == 1:
+        return temps[0] == 25
+    return min(temps) <= 25 <= max(temps)
+
+
+def best_for_design(
+    specs: Optional[list[SpecValue]],
+    *,
+    min_confidence: ConfidenceLevel,
+    worst: Literal["max", "min"],
+) -> Optional[SpecValue]:
+    """The SpecValue a design check reads from a multi-condition limit.
+
+    Among the entries meeting min_confidence that give the ``worst`` bound as a
+    finite number: the first whose condition is a DC limit at 25 C
+    (condition_matches), else the lowest ``max`` (worst="max") or the highest
+    ``min`` (worst="min"), the first of equals. When no entry gives that bound,
+    the first entry, as best().
+    """
+    passing = trusted(specs, min_confidence=min_confidence)
+    bounded = [s for s in passing if finite_score(getattr(s, worst)) is not None]
+    if not bounded:
+        return passing[0] if passing else None
+    for s in bounded:
+        if condition_matches(s.condition):
+            return s
+    if worst == "max":
+        return min(bounded, key=lambda s: s.max)
+    return max(bounded, key=lambda s: s.min)
 
 
 FACTS_MIN_SCORE = 60

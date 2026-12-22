@@ -49,7 +49,7 @@ def _run(ctx):
     regs = [{"ref": "U1", "mpn": "TPS1", "output_rail": "+3V3", "input_rail": None}]
     with patch.object(lookup_detectors, "get_facts", lambda *a, **k: facts), \
          patch.object(lookup_detectors, "has_data", bool), \
-         patch.object(lookup_detectors, "best",
+         patch.object(lookup_detectors, "best_for_design",
                       lambda *a, **k: SimpleNamespace(min=1e-5, typ=None, max=None)):
         return [f for f in lookup_detectors.detect_missing_required_components(ctx, regs)
                 if f.get("rule_id") == "EX-001"]

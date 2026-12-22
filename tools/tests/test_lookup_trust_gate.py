@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "datashe
 
 import lookup_detectors  # noqa: E402
 from datasheet_types import Evidence, SpecValue  # noqa: E402
+from datasheet_types.trust_gating import best_for_design  # noqa: E402
 
 MPN = "PART-1"
 UNTRUSTED = (dict(quality=90, stale=True), dict(quality=59, stale=False),
@@ -153,6 +154,161 @@ class SupplyDomainTest(unittest.TestCase):
     def test_own_domain_wins_over_the_part_supply(self):
         self.assertEqual(self._am("VDDA", {"VDD": [_sv(max=4.0)], "VDDA": [_sv(max=3.6)]}),
                          [3.6])
+
+
+class LimitRowTest(unittest.TestCase):
+    """A limit listed under several conditions is read at 25 C DC, else at its worst case.
+
+    Rows are format-derived: each is one line of a datasheet limits table as an extraction
+    stores it. A blank max or min is a cell the datasheet leaves empty, not a limit."""
+
+    def _am(self, rows, rail_v, pin_rows=None):
+        facts = _facts(absolute_max={"VDD": rows},
+                       pinout=[_pin(power_domain="VDD", absolute_max=pin_rows)])
+        ctx, rails = _ctx("RAIL", rail_v)
+        return [f["absolute_max_v"] for f in
+                _run(lookup_detectors.detect_absolute_max_violations, facts, ctx, rails)]
+
+    def _ov(self, rows, rail_v):
+        facts = _facts(recommended_operating={"VDD": rows}, pinout=[_pin(power_domain="VDD")])
+        ctx, rails = _ctx("RAIL", rail_v)
+        return [(f.get("recommended_min"), f.get("recommended_max")) for f in
+                _run(lookup_detectors.detect_vcc_outside_recommended, facts, ctx, rails)]
+
+    def _tj(self, rows):
+        facts = _facts(thermal={"theta_ja": [_sv(unit="°C/W", typ=50.0)]}, absolute_max={"TJ": rows})
+        assessments = [{"ref": "U1", "mpn": MPN, "ambient_c": 25.0, "pdiss_w": 2.2}]
+        return [f["tj_max_c"] for f in _run(lookup_detectors.detect_tj_exceeds_max, facts,
+                                            assessments, source="test", cache_dir="cache")]
+
+    def _ex(self, rows):
+        regulator = SimpleNamespace(cin_min=rows, cout_min=rows, inductor_range=None)
+        ctx, _ = _ctx("VIN", 12.0)
+        regs = [{"ref": "U1", "mpn": MPN, "input_rail": "VIN", "output_rail": "VOUT"}]
+        return [f["spec_min"] for f in _run(lookup_detectors.detect_missing_required_components,
+                                            _facts(regulator=regulator), ctx, regs)]
+
+    def test_absolute_max_skips_a_transient_row(self):
+        """Datasheet reading: 7 V for under 10 ms, 6 V continuous at 25 C, 5.5 V at 125 C."""
+        rows = [_sv(max=7.0, condition="t < 10 ms transient"), _sv(max=6.0, condition="TA = 25 °C"),
+                _sv(max=5.5, condition="TA = 125 °C")]
+        self.assertEqual(self._am(rows, 6.5), [6.0])
+        self.assertEqual(self._am(rows, 5.8), [])
+        self.assertEqual(self._am([_sv(max=20.0)], 6.5, pin_rows=rows), [6.0])
+
+    def test_absolute_max_reads_the_lowest_row_when_none_is_at_25c(self):
+        """Datasheet reading: a pulse rating and a 125 C rating; the lower one is safe."""
+        rows = [_sv(max=7.0, condition="t < 10 ms"), _sv(max=6.5, condition="TA = 125 °C")]
+        self.assertEqual(self._am(rows, 6.8), [6.5])
+
+    def test_a_row_without_a_maximum_does_not_hide_the_limit(self):
+        """Datasheet reading: 9 V is above the only maximum given; -0.3 V is the minimum."""
+        rows = [_sv(max=7.0, condition="transient"), _sv(min=-0.3)]
+        self.assertEqual(self._am(rows, 9.0), [7.0])
+        self.assertEqual(self._am([_sv(min=-0.3), _sv(max=7.0)], 9.0), [7.0])
+
+    def test_a_25c_row_that_gives_only_the_other_bound_is_passed_over(self):
+        """Datasheet reading: at 25 C only a minimum; the maximum is on the 85 C line."""
+        rows = [_sv(min=2.7, condition="TA = 25 °C"), _sv(min=3.0, max=5.0, condition="TA = 85 °C")]
+        self.assertEqual(self._am(rows, 6.0), [5.0])
+        self.assertEqual(self._ov(rows, 6.0), [(None, 5.0)])
+        self.assertEqual(self._ov(rows, 2.8), [])
+
+    def test_rows_below_medium_confidence_give_no_finding(self):
+        """Datasheet reading: none trusted."""
+        low = SpecValue(unit="V", evidence=Evidence(page=1, confidence="low", method="curve"),
+                        min=2.7, max=5.0)
+        self.assertEqual(self._am([low, low], 9.0), [])
+        self.assertEqual(self._ov([low, low], 9.0), [])
+
+    def test_a_limit_of_zero_is_a_limit(self):
+        """Datasheet reading: no positive voltage allowed; a 0 V minimum allows a 0 V rail."""
+        self.assertEqual(self._am([_sv(max=7.0, condition="pulse"), _sv(max=0)], 1.0), [0])
+        self.assertEqual(self._ov([_sv(min=2.7, condition="pulse"), _sv(min=0, max=5.5)], 0.0), [])
+
+    def test_unconditioned_rows_keep_the_datasheet_order(self):
+        self.assertEqual(self._am([_sv(max=4.0), _sv(max=3.6)], 5.0), [4.0])
+
+    def test_recommended_range_reads_the_25c_row(self):
+        """Datasheet reading: a pulsed range, and the continuous range at 25 C."""
+        rows = [_sv(min=2.0, max=6.0, condition="pulsed"), _sv(min=2.7, max=5.5, condition="TA = 25 °C")]
+        self.assertEqual(self._ov(rows, 5.8), [(None, 5.5)])
+        self.assertEqual(self._ov(rows, 2.4), [(2.7, None)])
+
+    def test_recommended_range_without_a_25c_row_reads_each_worst_case(self):
+        """Datasheet reading: 2.7-5.0 V hot and 3.0-5.5 V cold; 3.0-5.0 V holds at both."""
+        rows = [_sv(min=2.7, max=5.0, condition="TA = 85 °C"), _sv(min=3.0, max=5.5, condition="TA = -40 °C")]
+        self.assertEqual(self._ov(rows, 5.2), [(None, 5.0)])
+        self.assertEqual(self._ov(rows, 2.8), [(3.0, None)])
+
+    def test_recommended_minimum_and_maximum_in_separate_rows(self):
+        """Datasheet reading: "supply, min 2.7 V" and "supply, max 5.5 V" on two lines."""
+        rows = [_sv(min=2.7), _sv(max=5.5)]
+        self.assertEqual(self._ov(rows, 2.4), [(2.7, None)])
+        self.assertEqual(self._ov(rows, 6.0), [(None, 5.5)])
+
+    def test_recommended_ranges_that_contradict_name_the_limit_judged_by(self):
+        """Datasheet reading: 2.7-3.0 V hot and 3.3-5.5 V cold share no voltage, so any rail
+        is outside one of them."""
+        rows = [_sv(min=2.7, max=3.0, condition="TA = 85 °C"), _sv(min=3.3, max=5.5, condition="TA = -40 °C")]
+        self.assertEqual(self._ov(rows, 3.1), [(3.3, None)])
+        self.assertEqual(self._ov(rows, 5.0), [(None, 3.0)])
+
+    def test_recommended_text_prints_the_limit_judged_by(self):
+        """Datasheet reading: 2.7-5.0 V hot and 3.0-5.5 V cold."""
+        rows = [_sv(min=2.7, max=5.0, condition="TA = 85 °C"), _sv(min=3.0, max=5.5, condition="TA = -40 °C")]
+        for rail_v, summary, recommendation in (
+                (2.8, "2.8V below recommended min 3.0V", "Raise RAIL to at least 3.0V"),
+                (5.2, "5.2V above recommended max 5.0V", "Reduce RAIL below 5.0V")):
+            facts = _facts(recommended_operating={"VDD": rows}, pinout=[_pin(power_domain="VDD")])
+            ctx, rails = _ctx("RAIL", rail_v)
+            found = _run(lookup_detectors.detect_vcc_outside_recommended, facts, ctx, rails)
+            self.assertEqual(len(found), 1)
+            self.assertIn(summary, found[0]["summary"])
+            self.assertIn(recommendation, found[0]["recommendation"])
+
+    def test_junction_limit_skips_a_transient_row(self):
+        """Datasheet reading: 175 C for 10 ms, 125 C continuous."""
+        rows = [_sv(unit="°C", max=175.0, condition="transient, 10 ms"), _sv(unit="°C", max=125.0)]
+        self.assertEqual(self._tj(rows), [125.0])
+
+    def test_required_capacitance_reads_the_25c_row_else_the_highest_minimum(self):
+        """Datasheet reading: 1 uF cold, 2.2 uF hot, 0.47 uF at 25 C."""
+        cold = _sv(unit="F", min=1e-6, condition="TA = -40 °C")
+        hot = _sv(unit="F", min=2.2e-6, condition="TA = 125 °C")
+        self.assertEqual(self._ex([cold, hot]), [2.2e-6, 2.2e-6])
+        self.assertEqual(self._ex([cold, hot, _sv(unit="F", min=4.7e-7, condition="TA = 25 °C")]),
+                         [4.7e-7, 4.7e-7])
+
+
+class BestForDesignTest(unittest.TestCase):
+    def _row(self, confidence, **values):
+        return SpecValue(unit="V", evidence=Evidence(page=1, confidence=confidence, method="table"),
+                         **values)
+
+    def test_low_confidence_rows_are_not_read(self):
+        rows = [self._row("low", max=5.0), self._row("high", max=6.0, condition="TA = 125 °C")]
+        self.assertEqual(best_for_design(rows, min_confidence="medium", worst="max").max, 6.0)
+
+    def test_nothing_to_read(self):
+        for rows in (None, [], [self._row("low", max=5.0)]):
+            self.assertIsNone(best_for_design(rows, min_confidence="medium", worst="max"))
+
+    def test_no_row_gives_the_bound(self):
+        rows = [self._row("high", typ=1e-5), self._row("high", typ=2e-5)]
+        self.assertIs(best_for_design(rows, min_confidence="medium", worst="min"), rows[0])
+
+    def test_a_bound_that_is_no_finite_number_is_passed_over(self):
+        good = self._row("high", max=5.0, condition="TA = 125 °C")
+        for bad in (None, "6.0", True, math.nan, math.inf):
+            with self.subTest(bad=bad):
+                rows = [self._row("high", max=bad), good]
+                self.assertIs(best_for_design(rows, min_confidence="medium", worst="max"), good)
+
+    def test_equal_bounds_keep_the_first(self):
+        rows = [self._row("high", max=5.0, condition="TA = 85 °C"),
+                self._row("high", max=5.0, condition="TA = 125 °C")]
+        self.assertIs(best_for_design(rows, min_confidence="medium", worst="max"), rows[0])
 
 
 if __name__ == "__main__":

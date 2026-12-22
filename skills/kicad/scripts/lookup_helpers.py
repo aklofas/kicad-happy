@@ -19,7 +19,18 @@ if _DATASHEETS_PKG.is_dir() and str(_DATASHEETS_PKG) not in sys.path:
 
 try:
     from datasheet_types import has_data, best, facts_trusted
+    from datasheet_types.trust_gating import FACTS_MIN_SCORE, best_for_design, finite_score
 except ImportError:
+    FACTS_MIN_SCORE = 60
+
+    def finite_score(value):
+        """Fallback when datasheet_types is unavailable. Returns None."""
+        return None
+
+    def best_for_design(specs, *, min_confidence, worst):
+        """Fallback when datasheet_types is unavailable. Returns None."""
+        return None
+
     def facts_trusted(facts):
         """Fallback when datasheet_types is unavailable. Returns False."""
         return False
@@ -37,15 +48,27 @@ class StaleExtraction(LookupError):
     """An extraction whose PDF is missing or has changed since it was made."""
 
 
+class LowScoreExtraction(LookupError):
+    """An extraction scored below FACTS_MIN_SCORE, or not scored."""
+
+
+def _record_once(diagnostics, exc, effect):
+    """Name an untrusted extraction once: every detector asks for the same part."""
+    message = str(exc)[:200]
+    if not any(d.get("source") == "lookup_helpers.get_facts" and d.get("message") == message
+               for d in diagnostics if isinstance(d, dict)):
+        record(diagnostics, "lookup_helpers.get_facts", exc, effect)
+
+
 def get_facts(mpn, cache_dir=None, *, diagnostics=None):
     """Return DatasheetFacts for mpn, or None on a cache miss or unreadable cache.
 
     A stale extraction (PDF missing or changed) is still returned, with
     ``facts.stale`` set; each consumer decides whether to trust it. Fields are
     read with ``best(specs, min_confidence=...)`` and ``has_data(specs)``.
-    A stale extraction is named once per MPN in *diagnostics* (a list sink,
-    usually ``ctx.diagnostics``); a lookup that raises is recorded there too
-    and returns None.
+    A stale, low-score or unscored extraction is named once per MPN in
+    *diagnostics* (a list sink, usually ``ctx.diagnostics``); a lookup that
+    raises is recorded there too and returns None.
     """
     if not mpn:
         return None
@@ -64,10 +87,12 @@ def get_facts(mpn, cache_dir=None, *, diagnostics=None):
     ctx = getattr(facts, "_cache_context", None)
     if isinstance(diagnostics, list) and ctx is not None and ctx.is_stale:
         exc = StaleExtraction(f"{mpn}: {ctx.stale_reason}; source.local_path {facts.source.local_path!r}")
-        message = str(exc)[:200]
-        # Every detector asks for the same part; name it once.
-        if not any(d.get("source") == "lookup_helpers.get_facts" and d.get("message") == message
-                   for d in diagnostics if isinstance(d, dict)):
-            record(diagnostics, "lookup_helpers.get_facts", exc,
-                   "extraction not trusted: checks that require a current extraction skip its facts")
+        _record_once(diagnostics, exc,
+                     "extraction not trusted: checks that require a current extraction skip its facts")
+    elif isinstance(diagnostics, list) and facts is not None:
+        score = finite_score(facts.quality)
+        if score is None or score < FACTS_MIN_SCORE:
+            why = "not scored" if score is None else f"quality {score} below {FACTS_MIN_SCORE}"
+            _record_once(diagnostics, LowScoreExtraction(f"{mpn}: extraction {why}"),
+                         "extraction not trusted: checks that require a scored extraction skip its facts")
     return facts

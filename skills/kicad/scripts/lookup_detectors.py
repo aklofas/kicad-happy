@@ -11,7 +11,7 @@ API surface:
     if facts is None: return []                        # silent skip
     specs = facts.base.absolute_max.get(key)           # list[SpecValue]
     if has_data(specs):
-        sv = best(specs, min_confidence='medium')      # SpecValue or None
+        sv = best_for_design(specs, min_confidence='medium', worst='max')  # or None
         if sv is not None and sv.max is not None:
             ...
 
@@ -28,7 +28,7 @@ import logging
 from typing import Optional
 
 from finding_schema import make_finding
-from lookup_helpers import get_facts, has_data, best, facts_trusted
+from lookup_helpers import get_facts, has_data, best, best_for_design, facts_trusted
 
 
 log = logging.getLogger(__name__)
@@ -134,14 +134,14 @@ def detect_absolute_max_violations(ctx, rail_voltages: dict) -> list[dict]:
             # datasheet_verify._domain_absolute_voltage_max reads them.
             synonyms = (f"{domain}_max",) + _candidate_synonyms(domain, VDD_SYNONYMS)
             specs = _resolve_key(am_block, synonyms) if am_block else None
-            sv = best(specs, min_confidence="medium") if has_data(specs) else None
+            sv = best_for_design(specs, min_confidence="medium", worst="max") if has_data(specs) else None
             limits = [sv.max] if sv is not None and sv.max is not None else []
 
             # A per-pin absolute_max applies with or without a domain limit; the
             # stricter of the two wins.
             pin_specs = getattr(pin, "absolute_max", None)
             if has_data(pin_specs):
-                pin_sv = best(pin_specs, min_confidence="medium")
+                pin_sv = best_for_design(pin_specs, min_confidence="medium", worst="max")
                 if pin_sv is not None and pin_sv.max is not None:
                     limits.append(pin_sv.max)
             if not limits:
@@ -235,11 +235,12 @@ def detect_vcc_outside_recommended(ctx, rail_voltages: dict) -> list[dict]:
             specs = _resolve_key(rec_block, synonyms)
             if not has_data(specs):
                 continue
-            sv = best(specs, min_confidence="medium")
-            if sv is None:
+            low = best_for_design(specs, min_confidence="medium", worst="min")
+            high = best_for_design(specs, min_confidence="medium", worst="max")
+            if low is None or high is None:
                 continue
-            v_min = sv.min
-            v_max = sv.max
+            v_min = low.min
+            v_max = high.max
 
             pin_number = pin.numbers[0] if pin.numbers else "?"
 
@@ -347,7 +348,7 @@ def detect_tj_exceeds_max(assessments, *, source, cache_dir, diagnostics=None) -
         tj_specs = _resolve_key(am_block, TJ_SYNONYMS)
         if not has_data(tj_specs):
             continue
-        tj_sv = best(tj_specs, min_confidence="medium")
+        tj_sv = best_for_design(tj_specs, min_confidence="medium", worst="max")
         if tj_sv is None or tj_sv.max is None:
             continue
         tj_max = tj_sv.max
@@ -635,7 +636,7 @@ def detect_missing_required_components(ctx, power_regulators: list) -> list[dict
         # Cin check
         cin_specs = getattr(regulator, "cin_min", None)
         if has_data(cin_specs) and input_rail:
-            sv = best(cin_specs, min_confidence="medium")
+            sv = best_for_design(cin_specs, min_confidence="medium", worst="min")
             if sv is not None and not _net_has_grounded_capacitor(ctx, input_rail):
                 findings.append(_make_ex_001(
                     ref, mpn, "input cap", input_rail, sv,
@@ -646,7 +647,7 @@ def detect_missing_required_components(ctx, power_regulators: list) -> list[dict
         # Cout check
         cout_specs = getattr(regulator, "cout_min", None)
         if has_data(cout_specs) and output_rail:
-            sv = best(cout_specs, min_confidence="medium")
+            sv = best_for_design(cout_specs, min_confidence="medium", worst="min")
             if sv is not None and not _net_has_grounded_capacitor(ctx, output_rail):
                 findings.append(_make_ex_001(
                     ref, mpn, "output cap", output_rail, sv,

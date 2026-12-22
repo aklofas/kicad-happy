@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datasheet_types.cache_reader import MAX_CACHE_BYTES, safe_extract_dir  # noqa: E402
 from datasheet_types.quality import current_quality  # noqa: E402
-from datasheet_types.trust_gating import finite_score  # noqa: E402
+from datasheet_types.trust_gating import condition_matches as _condition_matches, finite_score  # noqa: E402
 from datasheet_extract_cache import find_extraction  # noqa: E402
 
 
@@ -51,33 +51,6 @@ def _load_extraction(extract_dir: str, mpn: str) -> dict:
 def _is_sectioned_format(extraction: dict) -> bool:
     """Return True if extraction is sectioned (has a top-level 'base' key)."""
     return isinstance(extraction.get("base"), dict)
-
-
-_TRANSIENT = re.compile(
-    r"transient|pulse|surge|non-?repetitive|\bpeak\b|\bESD\b|\bHBM\b|\bCDM\b"
-    r"|\bt[pw]?\s*[<\u2264]|\d\s*(?:ms|\u00b5s|\u03bcs|us|ns)\b", re.I)
-_NUM = r"([-\u2212\u2013]?\+?\d+(?:\.\d+)?)"
-# Degrees written as °C, ºC (ordinal sign) or ℃ (U+2103).
-_TEMP = re.compile(
-    _NUM + r"\s*(?:[\u00b0\u00ba]?\s*C|\u2103)?"
-    r"(?:\s*(?:to|~|-|\u2013|\u2014)\s*" + _NUM + r")?\s*(?:[\u00b0\u00ba]?\s*C\b|\u2103)")
-
-
-def _condition_matches(condition) -> bool:
-    """True when a SpecValue condition describes a DC limit at room temperature:
-    it is empty or names no transient, and every temperature it gives is 25 C
-    or a range containing it."""
-    if not isinstance(condition, str) or not condition.strip():
-        return True
-    if _TRANSIENT.search(condition):
-        return False
-    temps = [float(t.replace("\u2212", "-").replace("\u2013", "-"))
-             for pair in _TEMP.findall(condition) for t in pair if t]
-    if not temps:
-        return True
-    if len(temps) == 1:
-        return temps[0] == 25
-    return min(temps) <= 25 <= max(temps)
 
 
 def _pick_spec_max(sv_list, *, voltage_only=False):
