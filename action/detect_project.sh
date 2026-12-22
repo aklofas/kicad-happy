@@ -11,13 +11,16 @@
 #   2. Exactly one .kicad_pro anywhere -> its sibling <stem>.kicad_sch.
 #   3. Else exactly one .kicad_sch anywhere -> that file.
 #   4. Else, if PCB was also not explicitly given: fail loudly, listing
-#      every .kicad_sch candidate on stderr. If PCB WAS explicitly
-#      given, don't fail — leave SCHEMATIC empty and let the caller
-#      proceed PCB-only (a PCB-only invocation with zero/ambiguous
-#      schematics is a legitimate, previously-working case; only note
-#      it on stderr).
-# PCB mirrors the same project-stem preference, falling back to the
-# single .kicad_pcb next to the chosen schematic.
+#      every .kicad_sch and .kicad_pcb candidate on stderr. With no
+#      candidate at all, leave both empty: entrypoint.sh warns and
+#      exits 0. If PCB WAS explicitly given, don't fail — leave
+#      SCHEMATIC empty and let the caller proceed PCB-only (a PCB-only
+#      invocation with zero/ambiguous schematics is a legitimate,
+#      previously-working case; only note it on stderr).
+# An explicit INPUT_PCB (already in PCB) wins as-is. Else, with a schematic
+# chosen by any step above, PCB is <schematic stem>.kicad_pcb beside it, else
+# the only .kicad_pcb in its folder (_autosave-* aside); several fail
+# loudly with the list.
 
 if [ -z "$SCHEMATIC" ]; then
     PRO_COUNT=$(find . -name "*.kicad_pro" -not -path "./.git/*" \
@@ -40,10 +43,13 @@ if [ -z "$SCHEMATIC" ]; then
     fi
     if [ -z "$SCHEMATIC" ]; then
         if [ -z "$PCB" ]; then
-            echo "::error::Multiple (or zero) KiCad projects found; set the 'schematic' input explicitly. Candidates:" >&2
-            find . -name "*.kicad_sch" -not -path "./.git/*" -not -path "*/backup/*" \
-                -not -path "*/backups/*" -not -name "_autosave-*" >&2 2>/dev/null
-            exit 1
+            CANDIDATES=$(find . \( -name "*.kicad_sch" -o -name "*.kicad_pcb" \) -not -path "./.git/*" \
+                -not -path "*/backup/*" -not -path "*/backups/*" -not -name "_autosave-*" 2>/dev/null | sort) || true
+            if [ -n "$CANDIDATES" ]; then
+                echo "::error::Multiple (or zero) KiCad projects found; set the 'schematic' or 'pcb' input explicitly. Candidates:" >&2
+                printf '%s\n' "$CANDIDATES" >&2
+                exit 1
+            fi
         else
             echo "::notice::Could not auto-detect a unique schematic (none or multiple found); proceeding PCB-only. Set the 'schematic' input to include schematic analysis." >&2
         fi
@@ -51,10 +57,21 @@ if [ -z "$SCHEMATIC" ]; then
 fi
 
 if [ -z "$PCB" ] && [ -n "$SCHEMATIC" ]; then
-    if [ -n "${PRO_STEM:-}" ] && [ "$SCHEMATIC" = "$PRO_STEM.kicad_sch" ] && [ -f "$PRO_STEM.kicad_pcb" ]; then
-        PCB="$PRO_STEM.kicad_pcb"
+    PCB_DIR=$(dirname "$SCHEMATIC")
+    SCH_NAME="${SCHEMATIC##*/}"
+    if [ -f "$PCB_DIR/${SCH_NAME%.*}.kicad_pcb" ]; then
+        PCB="$PCB_DIR/${SCH_NAME%.*}.kicad_pcb"
     else
-        PCB_DIR=$(dirname "$SCHEMATIC")
-        PCB=$(find "$PCB_DIR" -maxdepth 1 -name "*.kicad_pcb" -not -path "*/node_modules/*" 2>/dev/null | sort | head -1 || true)
+        PCB=$(find "$PCB_DIR" -maxdepth 1 -name "*.kicad_pcb" -not -path "*/node_modules/*" \
+            -not -name "_autosave-*" 2>/dev/null | sort) || true
+        if [[ "$PCB" == *$'\n'* ]]; then
+            if [ -f "$SCHEMATIC" ]; then
+                echo "::error::Several PCBs beside $SCHEMATIC and none has its name; set the 'pcb' input explicitly. Candidates:" >&2
+            else
+                echo "::error::Schematic not found: $SCHEMATIC; correct the 'schematic' input. Several PCBs in its folder and none has its name:" >&2
+            fi
+            printf '%s\n' "$PCB" >&2
+            exit 1
+        fi
     fi
 fi

@@ -69,6 +69,47 @@ class SeverityFilterTest(unittest.TestCase):
         self.assertIn("| \u26a0\ufe0f | EMC: 2 warning-severity finding(s) | emc |", md)
         self.assertIn("| \u26a0\ufe0f | Thermal: 1 warning-severity finding(s) | thermal |", md)
 
+    def test_letter_case_and_spaces_are_ignored(self):
+        for severity, count in (("Critical", 0), (" CRITICAL ", 0), ("Warning", 2), ("ALL", 2)):
+            with self.subTest(severity=severity):
+                self.assertEqual(self._render_with(severity)[0]["findings_count"], count)
+
+    def test_unknown_value_warns_and_reports_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            emc = os.path.join(tmp, "emc.json")
+            with open(emc, "w", encoding="utf-8") as f:
+                json.dump(self.EMC, f)
+            args = [FR, "--emc", emc, "--output", os.path.join(tmp, "fr.md"), "--severity"]
+            unknown, known = _run(*args, "bogus").stderr, _run(*args, "all").stderr
+        self.assertIn("unknown --severity 'bogus'", unknown)
+        self.assertIn("1 warning,", unknown)
+        self.assertNotIn("Warning:", known)
+
+
+class UnusableInputTest(unittest.TestCase):
+    def _report(self, text, option):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "in.json")
+            if text is not None:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            r = _run(FR, option, path, "--output", os.path.join(tmp, "fr.md"),
+                     "--output-full", os.path.join(tmp, "full.md"))
+        return [line for line in r.stderr.splitlines() if line.startswith("Warning:")], path
+
+    def test_file_that_is_not_a_json_object_is_skipped_with_one_warning(self):
+        for option in ("--schematic", "--pcb", "--spice", "--emc", "--thermal", "--diff"):
+            for text in ("[1, 2]", "[]", "3", "null", "{bad"):
+                with self.subTest(option=option, text=text):
+                    warnings, path = self._report(text, option)
+                    self.assertEqual(len(warnings), 1, warnings)
+                    self.assertIn(path, warnings[0])
+
+    def test_object_and_missing_file_give_no_warning(self):
+        for text in ("{}", None):
+            with self.subTest(text=text):
+                self.assertEqual(self._report(text, "--schematic")[0], [])
+
 
 @unittest.skipUnless(have(FX / "simple-project" / "simple.kicad_pcb"), "fixtures absent")
 class FixtureReportTest(unittest.TestCase):

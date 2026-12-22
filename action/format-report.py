@@ -166,14 +166,26 @@ def _render_thermal_block(thermal, *, heading_level: int) -> list[str]:
     return lines
 
 
+_WARNED_PATHS = set()  # both reports load the same files
+
+
 def _load_json(path):
+    """The JSON object in *path*; None when there is no such file, or (with a warning) when
+    it cannot be read or holds something else."""
     if not path or not os.path.isfile(path):
         return None
     try:
         with open(path, encoding="utf-8") as f:
-            return json_load(f)
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-        return None
+            data = json_load(f)
+        problem = "" if isinstance(data, dict) else "not a JSON object"
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        problem = str(exc)
+    if not problem:
+        return data
+    if path not in _WARNED_PATHS:
+        _WARNED_PATHS.add(path)
+        print(f"Warning: skipping {path}: {problem}", file=sys.stderr)
+    return None
 
 
 def _group_findings(analysis):
@@ -1501,10 +1513,15 @@ def main():
     parser.add_argument("--output-full", help="Output full report markdown (step summary)")
     parser.add_argument("--output-summary", help="Output summary JSON file path")
     args = parser.parse_args()
+    severity = args.severity.strip().lower()
+    if severity not in ("all", "warning", "critical"):
+        print(f"Warning: unknown --severity {args.severity!r}; reporting all severities "
+              "(expected all, warning or critical)", file=sys.stderr)
+        severity = "all"
 
     report, summary = format_report(
         args.schematic, args.pcb, args.spice, args.emc,
-        args.severity, args.derating_profile,
+        severity, args.derating_profile,
         run_url=args.run_url,
         diff_path=args.diff,
         thermal_path=args.thermal,

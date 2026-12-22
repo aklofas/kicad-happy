@@ -15,6 +15,10 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - The fab release gate warns when fewer than 90 % of annotated footprints show their reference designator on silkscreen (a failure with `--strict`).
 - With LTspice as the selected simulator, `analyze_emc.py --spice-enhanced` now gets its PDN impedance sweep from LTspice instead of silently using the analytical model.
 - Datasheet sync and `fetch_datasheet_* --search`: a part name ending in a digit no longer matches a longer number that continues it with digits (LM3580 for LM358, LM7805 for LM78) unless two or more digits are followed by a letter (LM7805CT); such a name is reported as not found.
+- The GitHub Action warns and exits 0 when the repository holds no schematic or PCB; since v2.2.1 it failed and asked for the inputs.
+- Without the `pcb` input, when the schematic's folder holds several PCBs and none has the schematic's name, the GitHub Action stops and lists them instead of taking the first.
+- Without the `pcb` input, the GitHub Action now pairs the schematic with the PCB of the same name also when the `schematic` input is set or no single project file names the schematic; in those cases it took the first PCB in the folder.
+- The GitHub Action no longer picks a KiCad autosave file (`_autosave-*`) as the PCB.
 
 ### Fixed
 
@@ -44,6 +48,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Lifecycle audit and the SPICE spec fetcher: a malformed DigiKey token response no longer crashes them or passes an empty token on.
 - Datasheet sync: an MPN property naming a TI base part (TPS61023) accepts its orderable number with a package code (TPS61023DRLR).
 - Datasheet sync: with `pdftotext` installed, a datasheet already on disk is re-checked against its part number; a changed verdict is recorded, a worse one with a warning, and the file is kept. An MPN field that lists alternatives is checked against each.
+- `format-report --severity` accepts any letter case and warns on an unknown value instead of silently reporting everything; an analysis file that does not hold a JSON object is skipped with a warning; a non-empty list or a number stopped the report with a traceback, and an unreadable file was skipped silently.
 
 ## v3.0.3 — 2026-12-19
 

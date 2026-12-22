@@ -14,8 +14,8 @@ OUTDIR=$(mktemp -d)
 SCHEMATIC="${INPUT_SCHEMATIC:-}"
 PCB="${INPUT_PCB:-}"
 
-# Deterministic project detection: exactly one project auto-selects,
-# otherwise fail loudly listing candidates. See detect_project.sh.
+# Deterministic project detection: exactly one project auto-selects, no
+# files leaves both empty, else fail listing candidates. See detect_project.sh.
 . "$ACTION_PATH/action/detect_project.sh"
 # kh_extract_base / kh_base_path for the diff-base re-run.
 . "$ACTION_PATH/action/diff_base.sh"

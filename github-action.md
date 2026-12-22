@@ -38,6 +38,15 @@ jobs:
 
 The PR comment updates on re-pushes. A [full report](skills/kicad/references/report-generation.md) is available on the Actions run page. SPICE-enhanced mode activates automatically when ngspice is installed. EMC and thermal analysis run automatically after schematic/PCB analysis.
 
+## Which files are reviewed
+
+Set `schematic` and `pcb` to choose the files; an input you set is used as given. When the Action looks for files itself, it skips KiCad's autosave files (`_autosave-*`) and, in the repository-wide search, everything under `backup/` and `backups/`. The PCB for a chosen schematic is looked for only in the schematic's own folder, even when that is a backup folder:
+
+- **Schematic:** the one named after the repository's only `.kicad_pro`, else the only `.kicad_sch`.
+- **PCB:** the one with the schematic's name in the schematic's folder, else the only `.kicad_pcb` in that folder. With several and none of that name, the Action stops and lists them; set `pcb`.
+- **No single schematic:** with `pcb` set, only the PCB is reviewed. Otherwise the Action stops and lists the schematics and PCBs it found, also when there are only PCBs; set `schematic` or `pcb`.
+- **No schematic or PCB at all:** the Action warns and exits 0.
+
 ## Diff-based PR reviews
 
 Enable `diff-base: true` to add a "Changes from Base" section to the PR comment. The Action re-runs the schematic and PCB analyzers on the base branch and compares each with the PR: component additions, removals and value changes, signal parameter shifts, and new or resolved schematic and PCB findings. EMC and SPICE are not re-run on the base, so their changes are not compared. The rest of the comment still reports every current finding.

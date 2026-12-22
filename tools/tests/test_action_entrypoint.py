@@ -197,6 +197,110 @@ class EntrypointPcbSchematicTest(unittest.TestCase):
             self.assertNotIn("PCB diff skipped", r.stdout)
 
 
+def detect(tmp, files, schematic="", pcb=""):
+    """Source action/detect_project.sh as entrypoint.sh does, in a workspace of empty `files`.
+    Returns (CompletedProcess, schematic, pcb)."""
+    for rel in files:
+        p = Path(tmp) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("", encoding="utf-8")
+    r = subprocess.run(["bash", "-c", 'set -euo pipefail; SCHEMATIC="$2"; PCB="$3"; . "$1"; '
+                        'printf "%s\\n" "$SCHEMATIC" "$PCB"', "_",
+                        str(ROOT / "action" / "detect_project.sh"), schematic, pcb],
+                       cwd=tmp, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    sch, board = r.stdout.splitlines() if r.returncode == 0 else ("", "")
+    return r, sch, board
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "runs the bash entrypoint")
+class DetectProjectTest(unittest.TestCase):
+    def _picks(self, files, want_sch, want_pcb, **inputs):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, got_sch, got_pcb = detect(tmp, files, **inputs)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((got_sch, got_pcb), (want_sch, want_pcb))
+
+    def _stops(self, files, listed, needs, **inputs):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, _, _ = detect(tmp, files, **inputs)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        first, *rest = r.stderr.splitlines()
+        self.assertTrue(first.startswith("::error::"), first)
+        self.assertIn(needs, first)
+        self.assertEqual(rest, listed)
+
+    def test_repository_without_kicad_files_warns_and_passes(self):
+        for files in (["README.md"], ["x.kicad_pro"], ["backups/old.kicad_sch", "backup/old.kicad_pcb"]):
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as tmp:
+                r, out = run_entrypoint(tmp, dict.fromkeys(files, ""))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("::warning::No KiCad files found", r.stdout)
+                self.assertNotIn("::error::", r.stdout + r.stderr)
+                self.assertEqual(out, {"findings-count": "0", "has-critical": "false"})
+
+    def test_pcb_only_repository_stops_and_lists_the_pcbs(self):
+        needs = "'schematic' or 'pcb'"
+        self._stops(["b.kicad_pcb"], ["./b.kicad_pcb"], needs)
+        self._stops(["b.kicad_pcb", "a/a.kicad_pcb"], ["./a/a.kicad_pcb", "./b.kicad_pcb"], needs)
+
+    def test_several_schematics_stop_and_list_every_candidate(self):
+        self._stops(["a/a.kicad_sch", "b/b.kicad_sch", "b/b.kicad_pcb"],
+                    ["./a/a.kicad_sch", "./b/b.kicad_pcb", "./b/b.kicad_sch"], "'schematic' or 'pcb'")
+
+    def test_only_pcb_beside_the_schematic_is_taken_whatever_its_name(self):
+        self._picks(["p.kicad_pro", "p.kicad_sch", "z.kicad_pcb"], "./p.kicad_sch", "./z.kicad_pcb")
+        self._picks(["p.kicad_sch", "z.kicad_pcb"], "p.kicad_sch", "./z.kicad_pcb", schematic="p.kicad_sch")
+        self._picks(["p.kicad_sch"], "./p.kicad_sch", "")
+
+    def test_pcb_with_the_schematics_name_is_taken_among_several(self):
+        two = ["p.kicad_sch", "p.kicad_pcb", "a.kicad_pcb"]
+        self._picks(["p.kicad_pro", *two], "./p.kicad_sch", "./p.kicad_pcb")
+        self._picks(two, "./p.kicad_sch", "./p.kicad_pcb")
+        self._picks(two, "p.kicad_sch", "./p.kicad_pcb", schematic="p.kicad_sch")
+        self._picks(["a/a.kicad_sch", "b/b.kicad_sch", "b/b.kicad_pcb", "b/a panel.kicad_pcb"],
+                    "b/b.kicad_sch", "b/b.kicad_pcb", schematic="b/b.kicad_sch")
+
+    def test_several_pcbs_without_the_schematics_name_stop(self):
+        files = ["p.kicad_pro", "p.kicad_sch", "y.kicad_pcb", "z z.kicad_pcb"]
+        listed = ["./y.kicad_pcb", "./z z.kicad_pcb"]
+        self._stops(files, listed, "'pcb' input")
+        self._stops(files, listed, "'pcb' input", schematic="p.kicad_sch")
+
+    def test_missing_schematic_beside_several_pcbs_is_named_first(self):
+        files = ["p.kicad_pcb", "a.kicad_pcb"]
+        self._stops(files, ["./a.kicad_pcb", "./p.kicad_pcb"],
+                    "::error::Schematic not found: renamed.kicad_sch; correct the 'schematic' input",
+                    schematic="renamed.kicad_sch")
+
+    def test_missing_schematic_still_finds_its_pcb(self):
+        # entrypoint.sh reports the missing schematic and reviews the PCB
+        self._picks(["z.kicad_pcb"], "p.kicad_sch", "./z.kicad_pcb", schematic="p.kicad_sch")
+        self._picks(["p.kicad_pcb", "a.kicad_pcb"], "p.kicad_sch", "./p.kicad_pcb", schematic="p.kicad_sch")
+
+    def test_autosave_pcb_is_not_a_candidate(self):
+        saved = ["p.kicad_sch", "z.kicad_pcb", "_autosave-z.kicad_pcb"]
+        for inputs in ({}, {"schematic": "./p.kicad_sch"}):
+            with self.subTest(inputs=inputs):
+                self._picks(saved, "./p.kicad_sch", "./z.kicad_pcb", **inputs)
+        self._stops([*saved, "y.kicad_pcb"], ["./y.kicad_pcb", "./z.kicad_pcb"], "'pcb' input")
+        self._picks(["p.kicad_sch", "p.kicad_pcb", "_autosave-p.kicad_pcb"], "./p.kicad_sch", "./p.kicad_pcb")
+        self._picks(["p.kicad_sch", "_autosave-p.kicad_pcb"], "./p.kicad_sch", "")
+
+    def test_autosave_pcb_alone_leaves_a_schematic_only_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, out = run_entrypoint(tmp, {"p.kicad_sch": SCH, "_autosave-p.kicad_pcb": PCB})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("PCB: not found", r.stdout)
+            self.assertIn("schematic-json", out)
+            self.assertNotIn("pcb-json", out)
+
+    def test_pcb_input_wins(self):
+        files = ["p.kicad_sch", "p.kicad_pcb", "y.kicad_pcb", "z.kicad_pcb"]
+        self._picks(files, "./p.kicad_sch", "z.kicad_pcb", pcb="z.kicad_pcb")
+        self._picks(files, "p.kicad_sch", "z.kicad_pcb", schematic="p.kicad_sch", pcb="z.kicad_pcb")
+        self._picks(files[1:], "", "z.kicad_pcb", pcb="z.kicad_pcb")
+
+
 class EntrypointStaticTest(unittest.TestCase):
     def test_no_inline_python_reads_the_workspace(self):
         for name in ("entrypoint.sh", "diff_base.sh", "detect_project.sh"):
