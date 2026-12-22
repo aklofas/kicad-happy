@@ -562,7 +562,8 @@ def _add_folder_libs(symbols: dict, folder: Path, nicknames) -> int:
         if "/" in nick or "\\" in nick or nick.endswith("-cache"):
             continue
         lib_path = folder / f"{nick}.lib"
-        if not lib_path.is_file():
+        # os.path.isfile is False for a name the file system cannot hold; Path.is_file raises
+        if not os.path.isfile(lib_path):
             continue
         for name, sym_def in _parse_legacy_lib(str(lib_path)).items():
             if f"{nick}_{name}" not in symbols and f"{nick}:{name}" not in symbols:

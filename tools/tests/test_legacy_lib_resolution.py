@@ -534,6 +534,16 @@ class FolderLibrary(unittest.TestCase):
                                        "mylib.lib": self.LIB}, "t.sch")
                 self.assertEqual(pin_xy(result, "U1"), self.AT_200)
 
+    def test_sibling_lib_comes_before_a_cache_copy_under_the_bare_name(self):
+        # the cache's PART serves mylib:PART when nothing else does; the library of that nickname
+        # wins over it
+        cache = lib(PIN_NAMED.format(name="PART", pin1="A").replace("300", "200"))
+        files = {"t.sch": self.SHEET, "t-cache.lib": cache}
+        self.assertEqual(pin_xy(analyze_tree(files, "t.sch"), "U1"), self.AT_200)
+        result = analyze_tree({**files, "mylib.lib": self.LIB}, "t.sch")
+        self.assertEqual(part(result, "U1").get("_pin_source"), "parsed_lib")
+        self.assertEqual(pin_xy(result, "U1"), self.AT_300)
+
     def test_sibling_lib_comes_before_a_cache_suffix_match(self):
         # without mylib.lib the part is matched to the cache's OLIMEX_IC_PART by its name's tail
         cache = lib(PIN_NAMED.format(name="OLIMEX_IC_PART", pin1="A").replace("300", "200"))
@@ -592,6 +602,15 @@ class FolderLibrary(unittest.TestCase):
     # A sheet read on its own with its root's cache: the folder is the root's, as for the table.
     ROOT = {"root.sch": sch(sheet_block("sheets/sub.sch")), "root-cache.lib": ELSE,
             "sheets/sub.sch": SHEET}
+
+    def test_nickname_too_long_for_a_file_name_is_no_library(self):
+        # `<nickname>.lib` is longer than any file name: the part stays without pins and the
+        # analysis ends as for any other library that is not there
+        long_nick = "n" * 300
+        result = analyze_tree({"t.sch": sch(comp_rec(f"{long_nick}:PART", "U1"))}, "t.sch")
+        self.assertEqual(part(result, "U1").get("pins") or [], [])
+        self.assertEqual([d["effect"] for d in lib_diagnostics(result)],
+                         ["no pins; the part is left unconnected"])
 
     def test_sheet_read_through_its_root_reads_the_lib_beside_the_root(self):
         files = {**self.ROOT, "mylib.lib": self.LIB}
