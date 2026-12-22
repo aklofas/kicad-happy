@@ -17,6 +17,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A polygon arc missing its start, mid or end point is reported as a diagnostic instead of being read silently.
 - KiCad 10 counterbores and countersinks on pads and vias now cut the zone connections on the copper layers they reach, as KiCad does, so connectivity and RT-001 see the split.
 - ADC resolution: `AD7606C_18` and `AD7606C 18` read as 18-bit, and MAX11606 to MAX11609 as 10-bit.
+- LR-001 no longer reports a missing current-limiting resistor on the other LEDs of a string wired backwards across a rail.
 
 ## v3.0.3 — 2026-12-19
 

@@ -30,6 +30,7 @@ from kicad_core.classify import classify_jumper_default_state, gpio_port_pins, i
 from kicad_core.values import component_value, format_frequency as _format_frequency, parse_value
 from kicad_core.netnames import (
     is_earth_name,
+    is_negative_rail_name,
     is_power_net_name,
     is_usb_data_net_name,
     negative_split_rails,
@@ -2588,11 +2589,7 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
         for vd in voltage_dividers:
             if fb_pin and vd["mid_net"] == fb_pin[1] and not ctx.is_ground(vd["top_net"]):
                 reg_info["output_rail"] = vd["top_net"]
-                # only a leading minus, V-, VEE, NEG or the negative half of a split supply
-                # named in pairs: a boost's VCC-5V is positive
-                top_leaf = net_leaf(vd["top_net"]).upper()
-                if (top_leaf.startswith(("-", "V-", "VEE")) or "NEG" in top_leaf
-                        or vd["top_net"] in negative_split_rails(ctx.nets)):
+                if is_negative_rail_name(vd["top_net"], ctx.nets):
                     reg_info["inverting"] = True
                 break
         else:

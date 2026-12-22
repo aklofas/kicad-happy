@@ -317,6 +317,48 @@ class OnlyAShownPathIsJudged(unittest.TestCase):
                         {"+5V", "GND"}, {"+5V": 5.0, "GND": 0})
         self.assertEqual(_lr(ctx), [])
 
+    def test_reversed_led_string_across_a_rail_is_not_judged(self):
+        """Analytic: a string wired against the rail conducts nothing, whichever of its LEDs
+        has a pin on the rail."""
+        k, a = ("1", "K"), ("2", "A")
+        for rail, volts, top, bottom in (("+5V", 5.0, k, a), ("-5V", -5.0, a, k)):
+            with self.subTest(rail=rail):
+                ctx = _rail_ctx([_led("D1"), _led("D2")],
+                                {rail: [("D1",) + top], "NB": [("D1",) + bottom, ("D2",) + top],
+                                 "GND": [("D2",) + bottom]},
+                                {rail, "GND"}, {rail: volts, "GND": 0})
+                self.assertEqual(_lr(ctx), [])
+
+    def test_reversed_led_string_on_a_rail_of_unknown_voltage_is_not_judged(self):
+        """Analytic: a rail with no voltage in its name (VCC) is positive."""
+        ctx = _rail_ctx([_led("D1"), _led("D2")],
+                        {"VCC": [("D1", "1", "K")], "NB": [("D1", "2", "A"), ("D2", "1", "K")],
+                         "GND": [("D2", "2", "A")]},
+                        {"VCC", "GND"}, {"GND": 0})
+        self.assertEqual(_lr(ctx), [])
+
+    def test_led_string_on_a_negative_rail_of_unknown_voltage_keeps_its_error(self):
+        """Analytic: cathode towards a rail named negative, the string conducts and nothing
+        limits its current."""
+        for rail in ("VEE", "V-", "-VDC"):
+            with self.subTest(rail=rail):
+                ctx = _rail_ctx([_led("D1"), _led("D2")],
+                                {rail: [("D1", "1", "K")], "NB": [("D1", "2", "A"), ("D2", "1", "K")],
+                                 "GND": [("D2", "2", "A")]},
+                                {rail, "GND"}, {"GND": 0})
+                self.assertEqual(_no_r_refs(ctx), ["D2"])
+
+    def test_led_string_on_a_negative_rail_named_without_its_sign_keeps_its_error(self):
+        """Analytic: as above, on a rail named negative whose name spells an unsigned
+        voltage, which is read as positive."""
+        for rail, volts in (("VEE_12V", 12.0), ("V-_5V", 5.0), ("12V_NEG", 12.0)):
+            with self.subTest(rail=rail):
+                ctx = _rail_ctx([_led("D1"), _led("D2")],
+                                {rail: [("D1", "1", "K")], "NB": [("D1", "2", "A"), ("D2", "1", "K")],
+                                 "GND": [("D2", "2", "A")]},
+                                {rail, "GND"}, {rail: volts, "GND": 0})
+                self.assertEqual(_no_r_refs(ctx), ["D2"])
+
     def test_led_on_an_ic_pin_is_not_judged(self):
         """An IC output pin limits the current only through its output resistance, often past
         its absolute maximum: there is no drive model to judge it by, so no error either way."""

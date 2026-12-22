@@ -259,6 +259,15 @@ class SplitSupplyNegativeHalf(unittest.TestCase):
         self.assertEqual(negative_split_rails(["4V5_P", "1V5_N", "7V0_N_1", "7V0_P", "V5N", "V5P"]),
                          {"7V0_N_1"})
 
+    def test_rail_names_read_as_negative(self):
+        """A leading minus, V-, VEE, NEG in the leaf, or the negative half of a pair."""
+        from kicad_core.netnames import is_negative_rail_name
+        for name in ("-12V", "-VDC", "V-", "V-5V", "VEE", "/afe/vee_12V", "VNEG", "12V_NEG", "/psu/-5V"):
+            self.assertTrue(is_negative_rail_name(name, [name]), name)
+        for name in ("VCC", "VCC-5V", "+5V", "VBAT", "VDC-", "/-12V/VCC", "4V5_N"):
+            self.assertFalse(is_negative_rail_name(name, [name]), name)
+        self.assertTrue(is_negative_rail_name("4V5_N", ["4V5_N", "4V5_P"]))
+
     def test_split_rail_twins(self):
         from kicad_core.netnames import split_rail_voltages
         for names, want in [

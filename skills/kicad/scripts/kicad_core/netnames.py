@@ -578,6 +578,14 @@ def negative_split_rails(net_names: Iterable[str]) -> set[str]:
     return {n for n, v in split_rail_voltages(net_names).items() if v < 0}
 
 
+def is_negative_rail_name(net_name: str, net_names: Iterable[str]) -> bool:
+    """True for a rail named negative (sheet path stripped): only a leading minus, V-, VEE, NEG
+    or the negative half of a split supply of *net_names* named in pairs; VCC-5V is positive."""
+    leaf = net_leaf(net_name).upper()
+    return (leaf.startswith(("-", "V-", "VEE")) or "NEG" in leaf
+            or net_name in negative_split_rails(net_names))
+
+
 _UUID_RE = re.compile(
     r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
     re.IGNORECASE,

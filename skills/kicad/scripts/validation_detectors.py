@@ -16,7 +16,8 @@ import re
 
 from kicad_types import AnalysisContext
 from kicad_core.classify import classify_ic_function
-from kicad_core.netnames import is_usb_data_net_name, is_usb_signal_net_name, parse_voltage_from_net_name
+from kicad_core.netnames import (is_negative_rail_name, is_usb_data_net_name, is_usb_signal_net_name,
+                                 parse_voltage_from_net_name)
 from kicad_core.parts import (is_load_switch_part, led_color, lookup_regulator_vref, names_analog_switch,
                               names_load_switch)
 
@@ -1857,7 +1858,11 @@ def _across_supply(ctx: AnalysisContext, ref: str, string: list[str], e1: str, e
         return False
     pins = ctx.nets.get(rail, {}).get('pins', [])
     v = ctx.rail_voltage(rail)
-    names = {str(p.get('pin_name', '')).upper() for p in pins if p['component'] == ref}
+    # The pin on the rail may be another LED's (rail -> D1 -> D2 -> ground, judging D2). Not read
+    # on a rail named negative without a signed voltage (VEE, VEE_12V), which the test below
+    # takes as positive.
+    leds = [ref] if (v is None or v > 0) and is_negative_rail_name(rail, ctx.nets) else string
+    names = {str(p.get('pin_name', '')).upper() for p in pins if p['component'] in leds}
     # Reverse-biased: the anode on a negative rail, the cathode on any other.
     if names & ({'A', 'ANODE'} if v is not None and v < 0 else {'K', 'C', 'CATHODE'}):
         return False
