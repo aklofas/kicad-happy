@@ -20,6 +20,7 @@ Expected behavior:
 Exit code 0 = pass, 1 = fail (any exception or wrong return shape).
 """
 
+import argparse
 import shutil
 import sys
 import tempfile
@@ -218,6 +219,8 @@ if __name__ == "__main__":
             if (getattr(_stream, "encoding", "") or "").lower().replace("-", "") != "utf8":
                 _kw.update(encoding="utf-8", errors="backslashreplace")
             _stream.reconfigure(**_kw)
+    argparse.ArgumentParser(description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     rc1 = main()
     rc2 = test_placement_sniff()
     sys.exit(rc1 | rc2)

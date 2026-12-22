@@ -60,6 +60,45 @@ class VerifyExtractTest(WindowsLookupBase):
         self.assertEqual(run.call_args.args[0][0], str(self.bin / "pdftotext.exe"))
 
 
+class VerifyDecodingTest(unittest.TestCase):
+    """pdftotext is stood in for by a Python child that writes the bytes given."""
+    CHILD = ("import subprocess, sys\n"
+             "sys.path[:0] = [%r, %r]\n"
+             "from kicad_core import executables\n"
+             "from distributor_core import verify\n"
+             "run = subprocess.run\n"
+             "executables.find_executable = lambda name: sys.executable\n"
+             "code = 'import sys; sys.stdout.buffer.write(bytes.fromhex(%%r))' %% sys.argv[1]\n"
+             "subprocess.run = lambda cmd, **kw: run([cmd[0], '-c', code], **kw)\n"
+             "print(ascii(verify._extract_pdf_text('absent.pdf')))\n"
+             % (str(ROOT / "skills" / "datasheets"), str(ROOT / "skills" / "kicad" / "scripts")))
+
+    def _text(self, data):
+        env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        r = subprocess.run([sys.executable, "-B", "-c", self.CHILD, data.hex()], env=env, timeout=60,
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        return r.stdout.strip()
+
+    def test_utf8_output_is_read_under_a_legacy_code_page(self):
+        text = "LM358 \u201cdual\u201d op amp"  # the closing quote ends in a byte cp1252 lacks
+        self.assertEqual(self._text(text.encode("utf-8")), ascii(text))
+
+    def test_bytes_that_are_not_utf8_are_replaced(self):
+        self.assertEqual(self._text(b"\xff\x9d LM358"), ascii("\ufffd\ufffd LM358"))
+
+    def test_tool_that_cannot_be_run_falls_back_to_the_raw_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "a.pdf"
+            pdf.write_bytes(b"%PDF-1.4 plain readable text in the raw scan")
+            for exc in (PermissionError("pdftotext"), OSError(8, "Exec format error"),
+                        subprocess.TimeoutExpired("pdftotext", 10)):
+                with self.subTest(exc=type(exc).__name__), \
+                        mock.patch.object(executables, "find_executable", return_value="/fake/pdftotext"), \
+                        mock.patch("subprocess.run", side_effect=exc):
+                    self.assertIn("plain readable text", verify._extract_pdf_text(str(pdf)))
+
+
 class PageSelectorTest(WindowsLookupBase):
     def test_absolute_tools_are_launched_by_full_path(self):
         self.tools(self.bin, "pdfinfo", "pdftotext")

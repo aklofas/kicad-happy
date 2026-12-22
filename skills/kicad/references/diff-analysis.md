@@ -59,7 +59,7 @@ python3 diff_analysis.py --analysis-dir <analysis_dir> [options]
 | `--threshold FLOAT` | Ignore numeric deltas below this percentage (default: `1.0`) |
 | `--analysis-dir DIR`, `-d DIR` | Resolve base and head from the folder's `manifest.json`; with no `--run`, diffs the previous run against the current one |
 | `--run RUN_ID` | Run to compare: give it twice (base, then head), or once to diff that run against the current one. Accepts `current`, `previous`, or a run ID (`YYYY-MM-DD_HHMM`) |
-| `--type TYPE` | Output to diff with `--analysis-dir` (`schematic`, `pcb`, `emc`, `spice`, `deep_review`). Default: the first output both runs have; `--trend` defaults to `schematic` |
+| `--type TYPE` | Output to diff with `--analysis-dir` (`schematic`, `pcb`, `emc`, `spice`). Default: the first output both runs have; `--trend` defaults to `schematic`. The deep review result is one file per project, not one per run: compare two by passing them as `base` and `head` |
 | `--trend N` | Show metric trends across the last N runs instead of a diff (requires `--analysis-dir`) |
 | `--only-deterministic` | Read `analysis/<run>/<analyzer>.json` even when an `analysis/merged/<run>/` overlay exists |
 

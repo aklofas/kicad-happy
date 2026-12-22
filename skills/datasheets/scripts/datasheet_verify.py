@@ -1176,7 +1176,8 @@ def _cli_v14(argv: list[str] | None = None) -> int:
 
     if flag_mode and positional_mode:
         print(
-            "error: cannot mix positional extraction_path with --mpn/--extract-dir flags",
+            "error: cannot mix positional extraction_path with "
+            "--mpn/--extract-dir/--self-consistency",
             file=_sys.stderr,
         )
         return 2

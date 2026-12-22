@@ -35,6 +35,17 @@ class Cp1252Pipe(unittest.TestCase):
                 r.stdout.decode("utf-8")
                 r.stderr.decode("utf-8")
 
+    def test_smoke_script_help_is_usage_and_runs_no_test(self):
+        script = REPO / "skills" / "datasheets" / "scripts" / "_smoke_v14_roundtrip.py"
+        for args, code in ((["--help"], 0), (["--unknown"], 2), ([], 0)):
+            with self.subTest(args=args):
+                r = subprocess.run([sys.executable, str(script), *args], capture_output=True, timeout=60, cwd=REPO,
+                                   env=dict(os.environ, PYTHONIOENCODING="cp1252:strict"))
+                out = r.stdout.decode("utf-8")
+                self.assertEqual(r.returncode, code, r.stderr)
+                self.assertEqual("PASS" in out, not args)
+                self.assertEqual("usage:" in out + r.stderr.decode("utf-8"), bool(args))
+
     def test_non_cp1252_text_reaches_the_pipe(self):
         code = ("import sys; sys.path.insert(0, %r); from kicad_core.cli import utf8_stdio; "
                 "utf8_stdio(); print('\\u2192 \\u03a9 \\u2264'); "

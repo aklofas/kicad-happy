@@ -94,7 +94,7 @@ class RecheckText(unittest.TestCase):
                 self.assertIsNone(verify.recheck_datasheet(str(self.pdf), "LM358DR", DESCRIPTION, MANUFACTURER))
 
     def test_reader_that_fails_gives_no_verdict(self):
-        # pdftotext writes UTF-8; read in a legacy code page its output may not decode
+        # whatever the reader raises, the stored verdict stands
         self.pdf.write_bytes(PDF_BYTES)
         for exc in (UnicodeDecodeError("charmap", b"\x9d", 0, 1, "undefined"), AttributeError("strip"),
                     PermissionError("pdftotext")):

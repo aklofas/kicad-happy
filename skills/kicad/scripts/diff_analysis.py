@@ -429,8 +429,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Run ID to compare (use twice: --run OLD --run NEW). "
                              "Special: 'current', 'previous', or YYYY-MM-DD_HHMM")
     parser.add_argument("--type", dest="output_type",
-                        help="Output type to diff (schematic, pcb, emc, spice, "
-                             "deep_review). Default: auto-detect first common output")
+                        help="Output type to diff (schematic, pcb, emc, spice). "
+                             "Default: auto-detect first common output")
     add_output_arg(parser, help="Write output JSON to file (default: stdout)")
     add_text_arg(parser, help="Output human-readable text instead of JSON")
     parser.add_argument("--threshold", type=float, default=1.0,
@@ -444,6 +444,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Resolve runs from analysis cache if --analysis-dir is provided
     if args.analysis_dir:
+        if args.output_type == "deep_review":
+            print("Error: the deep review result is one file per project "
+                  "(analysis/deep_review.json), not one per run; to compare two, pass the "
+                  "files as base and head", file=sys.stderr)
+            return 1
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from analysis_cache import list_runs, CANONICAL_OUTPUTS
 

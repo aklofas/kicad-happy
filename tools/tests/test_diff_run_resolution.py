@@ -48,6 +48,24 @@ class RunResolution(unittest.TestCase):
         self.assertTrue(base.endswith("_1200/schematic.json"), base)
         self.assertTrue(head.endswith("_1300/schematic.json"), head)
 
+    def test_deep_review_has_no_runs_to_compare(self):
+        adir = self._adir(RUNS[2])
+        for extra in ([], ["--trend", "2"], ["--run", RUNS[0]]):
+            with self.subTest(extra=extra):
+                rc, out, err = _diff(["--analysis-dir", adir, "--type", "deep_review", *extra])
+                self.assertEqual((rc, out), (1, ""))
+                self.assertIn("one file per project", err)
+                self.assertIn("base and head", err)
+
+    def test_two_deep_review_files_still_compare(self):
+        with tempfile.TemporaryDirectory() as td:
+            paths = [str(Path(td) / n) for n in ("a.json", "b.json")]
+            for p in paths:
+                Path(p).write_text(json.dumps({"analyzer_type": "deep_review", "findings": []}), encoding="utf-8")
+            rc, out, err = _diff([*paths, "--type", "deep_review"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("deep_review", json.loads(out))
+
     def test_newest_current_is_unchanged(self):
         base, head = self._files(["--analysis-dir", self._adir(RUNS[2])])
         self.assertTrue(base.endswith("_1300/schematic.json"), base)

@@ -45,6 +45,14 @@ class VerifyCli(unittest.TestCase):
         for flag in (False, True):
             self.assertEqual(_run(e, flag=flag).returncode, 1)
 
+    def test_path_with_any_flag_names_all_three_flags(self):
+        for flags in (["--self-consistency"], ["--mpn", "X"], ["--extract-dir", "."]):
+            with self.subTest(flags=flags):
+                r = subprocess.run([sys.executable, str(SCRIPT), "X.json", *flags],
+                                   capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("--mpn/--extract-dir/--self-consistency", r.stderr)
+
     def test_power_domain_warning_grouped(self):
         issues = dv.verify_v14_extraction(_ext([_pin(i, "3V3") for i in (1, 2, 3)]))
         self.assertEqual(len(issues), 1)

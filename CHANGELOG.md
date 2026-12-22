@@ -49,6 +49,10 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Datasheet sync: an MPN property naming a TI base part (TPS61023) accepts its orderable number with a package code (TPS61023DRLR).
 - Datasheet sync: with `pdftotext` installed, a datasheet already on disk is re-checked against its part number; a changed verdict is recorded, a worse one with a warning, and the file is kept. An MPN field that lists alternatives is checked against each.
 - `format-report --severity` accepts any letter case and warns on an unknown value instead of silently reporting everything; an analysis file that does not hold a JSON object is skipped with a warning; a non-empty list or a number stopped the report with a traceback, and an unreadable file was skipped silently.
+- Datasheet verification reads pdftotext's output as UTF-8 whatever the system's code page, and falls back to the raw scan when pdftotext cannot be run; output the code page could not decode, or a pdftotext the system refused to run, used to fail the check.
+- `_smoke_v14_roundtrip.py --help` prints usage instead of running the test.
+- datasheet_verify's error for mixing a positional path with flag mode names `--self-consistency` too.
+- `diff_analysis.py --analysis-dir --type deep_review` explains that the deep review result is one file per project and how to compare two, instead of failing on a missing per-run file; with `--trend` it gives the same error instead of an empty trend.
 
 ## v3.0.3 — 2026-12-19
 

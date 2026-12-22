@@ -184,13 +184,14 @@ def _extract_pdf_text(pdf_path: str, max_pages: int = 3) -> str:
     tool = find_executable("pdftotext")
     if tool:
         try:
+            # UTF-8 is poppler's default, whatever the system's code page
             result = subprocess.run(
                 [tool, "-l", str(max_pages), pdf_path, "-"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             )
             if result.returncode == 0 and result.stdout.strip():
                 return result.stdout
-        except (FileNotFoundError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.SubprocessError):
             pass
 
     # Strategy 2: raw byte scanning (no dependencies needed)
@@ -263,7 +264,7 @@ def recheck_datasheet(pdf_path: str, mpn: str, description: str = "",
         if not text or len(text) < _MIN_TEXT or text == _raw_pdf_text(path):
             return None
         return _best_verdict(text, mpn, description, manufacturer)
-    except Exception:  # best effort: undecodable pdftotext output, an odd manifest entry
+    except Exception:  # best effort: an odd manifest entry must not end the run
         return None
 
 
