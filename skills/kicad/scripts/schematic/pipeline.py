@@ -44,6 +44,8 @@ from schematic.legacy_reader import (
     _project_schematics,
     _resolve_legacy_libs,
     _snap_pins_to_wires,
+    _stock_misfits,
+    _stock_symbol,
     apply_instance_reference,
     walk_legacy_sheets,
 )
@@ -1081,6 +1083,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     # Populate pin positions for each component using lib symbol data.
     # V2 format uses bare symbol names ("MIC5207-BM5"), V4 uses "Library:Symbol".
     # Cache libs use underscores ("Device_C") instead of colons ("Device:C").
+    stock_parts = []
+    without_pins = {}  # each stock part as it was read, by id()
     for comp in all_components:
         lib_id = comp.get("lib_id", "")
         sym_def = lib_symbols.get(lib_id)
@@ -1099,6 +1103,12 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
             if cache_key:
                 sym_def = lib_symbols.get(cache_key)
                 _pin_src = "suffix_match"
+        if not sym_def:
+            # no library of the project supplies it: the KiCad 5.1 stock symbol of that exact id
+            sym_def = _stock_symbol(lib_id)
+            if sym_def:
+                stock_parts.append(comp)
+                without_pins[id(comp)] = dict(comp)
         if sym_def:
             if sym_def.get("is_power") and comp.get("type") != "power_symbol":
                 comp["_global_power_part"] = True
@@ -1113,13 +1123,25 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
                 pin["x"] = _snap_mil(pin["x"])
                 pin["y"] = _snap_mil(pin["y"])
 
+    # a stock part whose wires do not meet the stock symbol's pins was drawn with another
+    # symbol of that id: it stays without pins, like any part no library supplies
+    for comp in _stock_misfits(stock_parts, all_components, all_wires,
+                               all_labels + all_no_connects, all_junctions):
+        comp.clear()
+        comp.update(without_pins[id(comp)])
+        missing_libs.append((comp["lib_id"].split(":", 1)[0],
+                             f"the wires at {comp.get('reference') or '?'} do not meet the "
+                             "pins of its KiCad 5.1 stock symbol"))
+
     _record_library_gaps(all_components, missing_libs, projects, parse_diagnostics)
 
     # built-in fallback pin offsets differ between KiCad library
     # versions, so a built-in pin that misses every connection moves to the
-    # nearest free wire end on its sheet.  Pins from parsed libraries never move.
+    # nearest free wire end on its sheet.  Pins from parsed libraries never move,
+    # and neither do the pins of a stock symbol the drawing fits, which are the
+    # library's own.
     _snap_pins_to_wires(all_components, all_wires, all_labels + all_no_connects,
-                        all_junctions)
+                        all_junctions, exact=stock_parts)
 
     # Extract power symbols (preserve _sheet so build_net_map keeps coordinate
     # spaces separate — without it, power symbols from sub-sheets all land in

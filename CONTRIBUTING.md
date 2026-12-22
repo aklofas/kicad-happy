@@ -32,6 +32,7 @@ Each skill has a `SKILL.md` with YAML frontmatter (name, description, triggers) 
 | `kicad/scripts/schematic/pipeline.py` | ~1,520 | The named analysis phases and the project-level orchestration (`analyze_schematic`, `run_analyses`, `finalize_for_cli`) |
 | `kicad/scripts/schematic/reader.py` | ~800 | `.kicad_sch` reader: symbols, pins, wires, labels, sheets → `SheetData` |
 | `kicad/scripts/schematic/legacy_reader.py` | ~790 | KiCad 5 `.sch` / `.lib` reader |
+| `kicad/scripts/schematic/legacy_stock_symbols.py` | ~2,580 | Pin table of the KiCad 5.1 stock regulator symbols, written by `tools/gen_legacy_stock_symbols.py` |
 | `kicad/scripts/schematic/hierarchy.py` | ~280 | Sheet traversal and top-level sheet merge |
 | `kicad/scripts/schematic/connectivity.py` | ~890 | `build_net_map`, bus pass, label output filter |
 | `kicad/scripts/schematic/ic_analysis.py` | ~520 | IC function classification, pinouts, subcircuits |

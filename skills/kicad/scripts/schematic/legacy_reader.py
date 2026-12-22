@@ -404,6 +404,27 @@ def _parse_legacy_lib(path: str) -> dict:
     return symbols
 
 
+def _stock_symbol(lib_id: str) -> dict | None:
+    """The KiCad 5.1 stock symbol with exactly this library id, as _parse_legacy_lib returns a
+    symbol and marked built-in, or None.
+
+    The whole id must match, nickname and name: the same name without a nickname or under
+    another nickname may be another symbol.
+    """
+    # loaded on first use: only a part that no library supplies gets here
+    from schematic.legacy_stock_symbols import STOCK_REGULATOR_PINS
+    rows = STOCK_REGULATOR_PINS.get(lib_id)
+    if rows is None:
+        return None
+    return {
+        "pins": [{"number": number, "name": name, "type": pin_type, "shape": "",
+                  "offset": [round(x * _MIL_MM, 4), round(y * _MIL_MM, 4)], "hidden": hidden}
+                 for number, name, pin_type, x, y, hidden in rows],
+        "unit_pins": None, "description": "", "keywords": "", "is_power": False,
+        "ki_fp_filters": "", "alternates": None, "_builtin": True,
+    }
+
+
 def _read_sym_lib_table(base_dir: Path, missing: list | None = None,
                         nicknames: set | None = None) -> list:
     """Legacy-type entries of the project sym-lib-table as (nickname, existing lib path).
@@ -788,7 +809,8 @@ def _wire_runs(segments: list[tuple], junctions: list[tuple[int, int]]) -> dict:
 
 
 def _snap_pins_to_wires(components: list[dict], wires: list[dict],
-                        occupied: list[dict], junctions: list[dict]) -> None:
+                        occupied: list[dict], junctions: list[dict],
+                        exact: list | tuple = ()) -> None:
     """Snap built-in fallback pins to nearby free wire endpoints.
 
     Legacy KiCad standard library pin offsets vary between versions (±100, ±150,
@@ -821,10 +843,19 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
     A pin nearer to an endpoint that went to a fitted part than to any free
     endpoint moves only to another endpoint of the same wire run, and otherwise
     stays.  Pins from parsed libraries are where KiCad puts them and never move.
+
+    The built-in components in ``exact`` have the pins of their own library symbol:
+    they are treated as parsed-library pins, which hold their points and never move.
     """
     _MAX_SNAP_DIST = 12.0  # mm (~470 mils) — covers all standard symbols
     def key(x, y):
         return (to_iu(x), to_iu(y))
+
+    exact_ids = {id(comp) for comp in exact}
+
+    def guessed(comp):
+        # pins whose offsets come from the built-in table of common positions
+        return comp.get("_pin_source") == "builtin" and id(comp) not in exact_ids
 
     wire_eps_by_sheet: dict[int, set[tuple[int, int]]] = {}
     for w in wires:
@@ -837,7 +868,7 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
         sheet = comp.get("_sheet", 0)
         if comp.get("type") in ("power_symbol", "power_flag", "flag"):
             held.setdefault(sheet, set()).add(key(comp["x"], comp["y"]))
-        elif comp.get("_pin_source") != "builtin":
+        elif not guessed(comp):
             for pin in comp.get("pins") or []:
                 held.setdefault(sheet, set()).add(key(pin["x"], pin["y"]))
         else:
@@ -875,7 +906,7 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
     claims: dict[tuple[int, tuple[int, int]], int] = {}
     for comp in components:
         pins = comp.get("pins") or []
-        if (comp.get("_pin_source") != "builtin" or len(pins) != 2
+        if (not guessed(comp) or len(pins) != 2
                 or comp.get("lib_id", "").split(":")[-1] not in _UNPOLARIZED_TWO_PIN):
             continue
         sheet = comp.get("_sheet", 0)
@@ -930,7 +961,7 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
     # pin sits on a connection and stays)
     wanted = []
     for ci, comp in enumerate(components):
-        if comp.get("_pin_source") != "builtin":
+        if not guessed(comp):
             continue
         if comp.get("type") in ("power_symbol", "power_flag", "flag"):
             continue
@@ -989,6 +1020,73 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
         pin["x"] = _snap_mil(wx)
         pin["y"] = _snap_mil(wy)
         comp["_pin_source"] = "snapped_to_wire"
+
+
+_STOCK_MISFIT_DIST = 7.62  # mm (300 mil); a wire end farther from the part is not taken for its own
+
+
+def _stock_misfits(stock_parts: list[dict], components: list[dict], wires: list[dict],
+                   occupied: list[dict], junctions: list[dict]) -> list[dict]:
+    """The components of ``stock_parts`` whose drawing was made with another symbol.
+
+    A library id names the stock symbol only as far as the drawing was made with it: an
+    older or an edited library may have had the pins elsewhere.  Such a drawing leaves a
+    stock pin on nothing and the wire that was drawn to the pin ending in the air beside
+    the part.  A part is a misfit when one of its visible pins that can connect has nothing
+    at its point while, on its sheet, a loose wire end lies within _STOCK_MISFIT_DIST of
+    the rectangle around its pins (the distances along the two axes added).
+
+    A pin has something at its point when a wire ends or passes there, or when a junction,
+    a label, a no-connect marker (the ``occupied`` points), a power symbol or a pin of
+    another component is there.  A wire end is loose when no second wire ends or passes
+    there and none of those, and no pin at all, is at it.
+    """
+    if not stock_parts:
+        return []
+
+    def key(x, y):
+        return (to_iu(x), to_iu(y))
+
+    segments: dict[int, list[tuple]] = {}
+    for w in wires:
+        segments.setdefault(w.get("_sheet", 0), []).append(
+            (key(w["x1"], w["y1"]), key(w["x2"], w["y2"])))
+    marked: dict[int, set[tuple[int, int]]] = {}
+    for pt in list(occupied) + list(junctions):
+        marked.setdefault(pt.get("_sheet", 0), set()).add(key(pt["x"], pt["y"]))
+    # the components with a pin at a point
+    pins_at: dict[int, dict[tuple[int, int], set[int]]] = {}
+    for comp in components:
+        sheet = comp.get("_sheet", 0)
+        if comp.get("type") in ("power_symbol", "power_flag", "flag"):
+            marked.setdefault(sheet, set()).add(key(comp["x"], comp["y"]))
+        for pin in comp.get("pins") or []:
+            pins_at.setdefault(sheet, {}).setdefault(key(pin["x"], pin["y"]), set()).add(id(comp))
+
+    def wires_at(sheet, pt):
+        return sum(1 for a, b in segments.get(sheet, ()) if segment_hit_iu(pt, a, b, 0))
+
+    reach = to_iu(_STOCK_MISFIT_DIST)
+    misfits = []
+    for comp in stock_parts:
+        sheet = comp.get("_sheet", 0)
+        points = [key(pin["x"], pin["y"]) for pin in comp["pins"]]
+        if not any(not pin.get("hidden") and pin.get("type") != "unconnected"
+                   and at not in marked.get(sheet, ())
+                   and not pins_at[sheet][at] - {id(comp)}
+                   and not wires_at(sheet, at)
+                   for pin, at in zip(comp["pins"], points)):
+            continue
+        left, right = min(x for x, _y in points), max(x for x, _y in points)
+        top, bottom = min(y for _x, y in points), max(y for _x, y in points)
+        for end in {end for segment in segments.get(sheet, ()) for end in segment}:
+            away = max(left - end[0], 0, end[0] - right) + max(top - end[1], 0, end[1] - bottom)
+            if (away <= reach
+                    and end not in marked.get(sheet, ()) and end not in pins_at[sheet]
+                    and wires_at(sheet, end) == 1):
+                misfits.append(comp)
+                break
+    return misfits
 
 
 _AR_LINE = re.compile(r'AR\s+Path="([^"]*)"\s+Ref="([^"]*)"\s+Part="([^"]*)"')

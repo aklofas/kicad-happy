@@ -335,7 +335,7 @@ What makes this project possible is KiCad's **open file format**. Every schemati
 
 ## 📜 License
 
-MIT — see [LICENSE](LICENSE). Release history is in the [CHANGELOG](CHANGELOG.md); development guidelines are in [CONTRIBUTING.md](CONTRIBUTING.md).
+MIT — see [LICENSE](LICENSE). One data file is derived from KiCad's symbol libraries and keeps their licence; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Release history is in the [CHANGELOG](CHANGELOG.md); development guidelines are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
