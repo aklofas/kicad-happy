@@ -303,8 +303,9 @@ def _point_on_segment(px, py, x1, y1, x2, y2, tol=0.05):
 class BusGraph:
     """Per-sheet bus connectivity graph (GH #25 phase 2).
 
-    Clusters bus wire segments (sharing an endpoint, or T-tapped mid-span)
-    via union-find, attaches bus labels (local/global/hier/pin) to the cluster
+    Clusters bus wire segments (sharing an endpoint, or joined on a mid-span
+    by a junction, a label or a sheet pin) via union-find, attaches bus labels
+    (local/global/hier/pin) to the cluster
     they touch, and resolves bus-entry taps to their wire-side endpoint.
     A bus-named item that lies on no bus wire can be attached as a cluster of
     its own point, and a plain-named sheet pin or hierarchical label on a bus
@@ -328,12 +329,8 @@ class BusGraph:
         self.last_label = None  # name of the label cluster_ordered() last used
 
         self._build_clusters(bus_wires)
-        # A junction joins every bus passing through it, interiors included.
         for j in junctions:
-            hit = [k1 for k1, _k2, x1, y1, x2, y2 in self._segments
-                   if _point_on_segment(j["x"], j["y"], x1, y1, x2, y2)]
-            for k in hit[1:]:
-                self._union(hit[0], k)
+            self.join_at(j["x"], j["y"])
 
     # -- union-find over rounded endpoint coordinates --
 
@@ -357,15 +354,38 @@ class BusGraph:
             self._union(k1, k2)
             self._segments.append((k1, k2, w["x1"], w["y1"], w["x2"], w["y2"]))
 
-        # T-taps: an endpoint landing mid-span on another segment joins
-        # that segment's cluster (electrically continuous, KiCad-style).
+        # An end joins another segment at that segment's end. On its mid-span the two are
+        # joined only where a junction, a label or a sheet pin sits (join_at).
+        at = self._at
         for i, (k1, k2, x1, y1, x2, y2) in enumerate(self._segments):
             for ex, ey, ek in ((x1, y1, k1), (x2, y2, k2)):
                 for j, (ok1, _ok2, ox1, oy1, ox2, oy2) in enumerate(self._segments):
                     if j == i:
                         continue
-                    if _point_on_segment(ex, ey, ox1, oy1, ox2, oy2):
+                    if (_point_on_segment(ex, ey, ox1, oy1, ox2, oy2)
+                            and (at(ex, ey, ox1, oy1) or at(ex, ey, ox2, oy2))):
                         self._union(ek, ok1)
+
+    @staticmethod
+    def _at(ax, ay, bx, by, tol=0.05):
+        return abs(ax - bx) <= tol and abs(ay - by) <= tol
+
+    def join_at(self, x, y, *, ends_only=False):
+        """Join the bus wires that pass through a point, interiors included.
+
+        Called for a junction, a label and a sheet pin. A sheet pin (``ends_only``) joins
+        only the wires that end on it, to the first wire it lies on; KiCad picks that
+        wire by its own ordering. The point has to be on the wire to 0.001 mm: KiCad does
+        not join through a point that is only near, so the 0.05 mm of the cluster is not
+        used here.
+        """
+        tol = 0.001
+        hit = [(k1, self._at(x, y, x1, y1, tol) or self._at(x, y, x2, y2, tol))
+               for k1, _k2, x1, y1, x2, y2 in self._segments
+               if _point_on_segment(x, y, x1, y1, x2, y2, tol)]
+        for k, is_end in hit[1:]:
+            if is_end or not ends_only:
+                self._union(hit[0][0], k)
 
     def _segment_touched(self, x, y):
         """Anchor key of the first bus segment (x,y) lies on, or None."""
@@ -394,6 +414,7 @@ class BusGraph:
         expansion = expand_bus_name(name, self._aliases)
         if expansion is None:
             return False
+        self.join_at(x, y, ends_only=role == "pin")
         self._attachments.append({
             "anchor": anchor, "name": name, "ns": ns,
             "role": role, "expansion": expansion, "shape": shape,
@@ -413,6 +434,7 @@ class BusGraph:
         anchor = self._segment_touched(x, y)
         if anchor is None:
             return False
+        self.join_at(x, y, ends_only=role == "pin")
         self._attachments.append({
             "anchor": anchor, "name": name, "ns": ns,
             "role": role, "expansion": [], "net_port": True, "at": (x, y),
@@ -925,6 +947,9 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 if g is not None and role in ("pin", "hier") and isinstance(bare, str) and bare:
                     g.add_net_port(bare, lbl["x"], lbl["y"],
                                    ns=lbl.get("_hier_ns", ""), role=role)
+                elif g is not None:
+                    # any other label still joins the bus wires through its point
+                    g.join_at(lbl["x"], lbl["y"])
                 continue
             if g is not None and g.add_bus_label(bare, lbl["x"], lbl["y"],
                                                  ns=lbl.get("_hier_ns", ""), role=role,

@@ -231,12 +231,33 @@ class NearMissAcrossBucketsTest(unittest.TestCase):
 
 
 class BusGraphToleranceTest(unittest.TestCase):
+    # a bus end 0.03 mm off the mid-span of another bus
+    WIRES = [{"x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 0.0},
+             {"x1": 5.0, "y1": 0.03, "x2": 5.0, "y2": 10.0}]
+
     def test_bus_tap_keeps_its_tolerance(self):
         from schematic.connectivity import BusGraph
-        g = BusGraph(0, [{"x1": 0.0, "y1": 0.0, "x2": 10.0, "y2": 0.0},
-                         {"x1": 5.0, "y1": 0.03, "x2": 5.0, "y2": 10.0}], [], {})
-        self.assertEqual(g.cluster_at(0.0, 0.0), g.cluster_at(5.0, 10.0))
+        g = BusGraph(0, self.WIRES, [], {})
+        self.assertIsNotNone(g.cluster_at(0.0, 0.0))
         self.assertEqual(g.cluster_at(9.996, 0.04), g.cluster_at(0.0, 0.0))
+
+    def test_bus_ends_within_tolerance_join(self):
+        # pins the code's end-to-end tolerance; KiCad joins two bus ends only on the same point
+        from schematic.connectivity import BusGraph
+        g = BusGraph(0, [self.WIRES[0], {"x1": 10.03, "y1": 0.0, "x2": 20.0, "y2": 0.0}], [], {})
+        self.assertEqual(g.cluster_at(0.0, 0.0), g.cluster_at(20.0, 0.0))
+
+    def test_bus_end_near_a_mid_span_stays_apart_without_a_junction(self):
+        from schematic.connectivity import BusGraph
+        g = BusGraph(0, self.WIRES, [], {})
+        self.assertNotEqual(g.cluster_at(0.0, 0.0), g.cluster_at(5.0, 10.0))
+
+    def test_junction_does_not_join_a_bus_end_that_stops_short_of_the_mid_span(self):
+        # KiCad keeps the two apart with the junction on the mid-span or on the end
+        from schematic.connectivity import BusGraph
+        for jy in (0.0, 0.03):
+            g = BusGraph(0, self.WIRES, [], {}, [{"x": 5.0, "y": jy}])
+            self.assertNotEqual(g.cluster_at(0.0, 0.0), g.cluster_at(5.0, 10.0), jy)
 
 
 if __name__ == "__main__":

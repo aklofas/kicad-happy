@@ -112,8 +112,8 @@ To find all units of a component: search for placed symbols with the same `lib_i
 
 ## Hierarchical buses
 
-Bus connectivity is resolved by a dedicated per-sheet bus graph,
-separate from the point-to-point tracing above.
+Bus connectivity is resolved by a per-sheet bus graph, separate from the tracing above. Bus wires join at shared ends; on a mid-span only where a
+junction or a label is on the point. A sheet pin joins the bus ends on it to the first bus wire in the file that it lies on (KiCad can pick another bus there).
 
 - **Expansion.** Vectors (`D[0..7]` -> D0..D7) and groups (`{TX RX}` -> TX,
   RX) expand to an ordered member list; group members may themselves be
@@ -127,10 +127,10 @@ separate from the point-to-point tracing above.
   member under a global bus on any sheet is one net, and a global label or
   power symbol with the member's name (`D3`) joins it. A local label of that
   name on another sheet does not.
-- **Bus drivers.** A bus-named label, hierarchical label or sheet pin off every bus
-  wire is a bus unless a plain-named label, power symbol or hidden power-input pin on
-  its net outranks it. A bus wire with no bus label takes the bus its sheet pins lead to
-  one sheet down; with plain-named ports only, and no bus below them, it is one net.
+- **Bus drivers.** A bus-named label, hierarchical label or sheet pin off every bus wire is a
+  bus unless a plain-named label, power symbol or hidden power-input pin on its net outranks it.
+  A bus wire with no bus label takes the bus its sheet pins lead to, but a plain-named hierarchical
+  label on it does not carry that bus up; with plain-named ports only, and no bus below, it is one net.
 - **Sheet pins.** A sheet pin links the parent's bus to the bus of every hierarchical
   label of its name in the child, per instance; a plain-named one on a bus wire only. Each
   side is the bus of the label KiCad picks to drive its wire: a global label, then a

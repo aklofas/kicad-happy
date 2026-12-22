@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from tools.tests import test_bus_conformance as base  # noqa: E402
 from tools.tests.test_bus_conformance import (  # noqa: E402
     CHILD_FILE_UUID, CHILD_PATH, CHILD_SHEET_UUID, FILE_B_UUID, FONT, ROOT_UUID, SHEET_B_UUID,
-    analyze, bus, doc, groups, label, pin1_groups, resistor, sheet_block, tap, wire)
+    analyze, bus, doc, groups, junction, label, pin1_groups, resistor, sheet_block, tap, wire)
 from schematic.connectivity import BusGraph, match_ports, pair_onto_driver  # noqa: E402
 
 SHEETS = {"cpu": (CHILD_SHEET_UUID, CHILD_FILE_UUID, 2), "io": (SHEET_B_UUID, FILE_B_UUID, 3)}
@@ -315,6 +315,175 @@ class PortsLinkByNameTest(Case):
             names = {lbl["name"].rsplit("/", 1)[-1] for lbl in net.get("labels", [])}
             self.assertFalse({"SIG", "OUT"} <= names, net["name"])
         self.assertEqual([f for f in result["findings"] if f.get("rule_id") == "LB-001"], [])
+
+
+class BusesMeetingMidSpanTest(Case):
+    """Two buses that touch away from their ends are joined by a junction, a label or a
+    sheet pin exactly on the point, not by a bare end or a bus entry.  Every case here is
+    KiCad's answer too.  Not followed: KiCad also joins at a net-class directive label,
+    does not join at a plain label that outranks the bus label, and picks the bus at a
+    sheet pin by its own ordering (the code takes the first bus wire in the file)."""
+
+    JOINED = groups({"R1", "R11"}, {"R2", "R12"})
+    APART = groups({"R1"}, {"R2"}, {"R11"}, {"R12"})
+
+    def stem(self, *extra, a_label_at=45, first=((40, 50, 140, 50),)):
+        """Bus A[0..1] along y = 50, tapped to R1 (A0) and R2 (A1); a second bus starts on it
+        at (100, 50) and runs to the child's pin D[0..1]; the child's D0, D1 end on R11, R12.
+        ``first`` are the segments of the A bus."""
+        base._n[0] = 0
+        p = [bus(*seg) for seg in first]
+        p += [bus(100, 50, 100, 120), bus(100, 120, 150, 120),
+              sheet_block("D[0..1]", 150, 110, 30, 30, 120)]
+        if a_label_at is not None:
+            p.append(label("label", "A[0..1]", a_label_at, 50))
+        p += tap(50, 50, "A0", "R1") + tap(60, 50, "A1", "R2")
+        c = child_bus([("hierarchical_label", "D[0..1]")], ["D0", "D1"], 11, CHILD_PATH)
+        return one_child(p + list(extra), c)
+
+    def test_bare_bus_end_on_a_mid_span_does_not_join(self):
+        """kicad-cli 10.0.8: {R1} {R2} {R11} {R12}."""
+        self.check(self.stem(), self.APART)
+
+    def test_junction_on_the_point_joins(self):
+        """Guard.  kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
+        self.check(self.stem(junction(100, 50)), self.JOINED)
+
+    def test_junction_just_off_the_point_does_not_join(self):
+        """The junction is 0.03 mm along the A bus from the point.
+        kicad-cli 10.0.8 and 10.0.9: {R1} {R2} {R11} {R12}."""
+        self.check(self.stem(junction(100.03, 50)), self.APART)
+
+    def test_three_bus_ends_on_one_point_join(self):
+        """Guard: the A bus is two segments that end on the point.
+        kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
+        self.check(self.stem(first=((40, 50, 100, 50), (100, 50, 140, 50))), self.JOINED)
+
+    def test_bus_label_on_the_point_joins(self):
+        """Guard: label A[0..1] sits on the point.  kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
+        self.check(self.stem(a_label_at=100), self.JOINED)
+
+    def test_plain_local_label_on_the_point_joins(self):
+        """Guard: local label FOO on the point.  kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
+        self.check(self.stem(label("label", "FOO", 100, 50)), self.JOINED)
+
+    def test_plain_hierarchical_label_on_the_point_joins(self):
+        """Guard: hierarchical label FOO on the point.
+        kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
+        self.check(self.stem(label("hierarchical_label", "FOO", 100, 50)), self.JOINED)
+
+    def test_bus_entry_on_the_point_does_not_join(self):
+        """A bus entry at the point taps A0 to R3.
+        kicad-cli 10.0.8: {R1, R3} {R2} {R11} {R12}."""
+        self.check(self.stem(*tap(100, 50, "A0", "R3")),
+                   groups({"R1", "R3"}, {"R2"}, {"R11"}, {"R12"}))
+
+    def test_two_ends_meeting_on_a_mid_span_join_each_other_only(self):
+        """A third bus, labelled E[0..1], also ends on the point; wires E0 (R3), E1 (R4).
+        kicad-cli 10.0.8: {R3, R11} {R4, R12} {R1} {R2}."""
+        extra = [bus(100, 50, 100, 30), bus(100, 30, 60, 30), label("label", "E[0..1]", 70, 30)]
+        extra += stub(40, 90, "E0", "R3") + stub(50, 90, "E1", "R4")
+        self.check(self.stem(*extra), groups({"R3", "R11"}, {"R4", "R12"}, {"R1"}, {"R2"}))
+
+    def crossing(self, *extra):
+        """The A bus crossed at (100, 50) by the bus that runs to the child's pin."""
+        base._n[0] = 0
+        p = [bus(40, 50, 140, 50), label("label", "A[0..1]", 45, 50), bus(100, 30, 100, 120),
+             bus(100, 120, 150, 120), sheet_block("D[0..1]", 150, 110, 30, 30, 120)]
+        p += tap(50, 50, "A0", "R1") + tap(60, 50, "A1", "R2")
+        c = child_bus([("hierarchical_label", "D[0..1]")], ["D0", "D1"], 11, CHILD_PATH)
+        return one_child(p + list(extra), c)
+
+    def test_bare_crossing_does_not_join(self):
+        """Guard.  kicad-cli 10.0.8: {R1} {R2} {R11} {R12}."""
+        self.check(self.crossing(), self.APART)
+
+    def test_label_on_a_crossing_joins(self):
+        """Local label B[0..1] on the crossing.  kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
+        self.check(self.crossing(label("label", "B[0..1]", 100, 50)), self.JOINED)
+
+    def test_label_just_off_a_crossing_does_not_join(self):
+        """Local label FOO on the A bus, 0.03 mm from the crossing.
+        kicad-cli 10.0.8 and 10.0.9: {R1} {R2} {R11} {R12}."""
+        self.check(self.crossing(label("label", "FOO", 100.03, 50)), self.APART)
+
+    def at_a_sheet_pin(self, buses):
+        """The child's pin D[0..1] at (150, 50) with the A bus running through it and a bus
+        labelled E[0..1]; wires E0 (R3), E1 (R4).  ``buses`` in file order."""
+        base._n[0] = 0
+        p = [bus(*seg) for seg in buses]
+        p += [label("label", "A[0..1]", 45, 50), label("label", "E[0..1]", 110, 20),
+              sheet_block("D[0..1]", 150, 40, 30, 30, 50)]
+        p += tap(50, 50, "A0", "R1") + tap(60, 50, "A1", "R2")
+        p += stub(40, 90, "E0", "R3") + stub(50, 90, "E1", "R4")
+        c = child_bus([("hierarchical_label", "D[0..1]")], ["D0", "D1"], 11, CHILD_PATH)
+        return one_child(p, c)
+
+    A_BUS, E_END, E_ARM = (40, 50, 200, 50), (150, 50, 150, 20), (150, 20, 100, 20)
+
+    def test_sheet_pin_joins_a_bus_end_to_the_bus_through_it(self):
+        """Guard: the E bus ends on the pin, the A bus comes first in the file.
+        kicad-cli 10.0.8: {R1, R3, R11} {R2, R4, R12}."""
+        self.check(self.at_a_sheet_pin([self.A_BUS, self.E_END, self.E_ARM]),
+                   groups({"R1", "R3", "R11"}, {"R2", "R4", "R12"}))
+
+    def test_sheet_pin_on_a_bus_end_leaves_a_later_bus_through_it_apart(self):
+        """The same with the E bus first in the file: the pin is on the E bus only.
+        kicad-cli 10.0.8: {R3, R11} {R4, R12} {R1} {R2}."""
+        self.check(self.at_a_sheet_pin([self.E_END, self.E_ARM, self.A_BUS]),
+                   groups({"R3", "R11"}, {"R4", "R12"}, {"R1"}, {"R2"}))
+
+    def test_sheet_pin_on_a_crossing_joins_one_bus_only(self):
+        """Guard: the E bus runs on through the pin's point; the pin is on the A bus.
+        kicad-cli 10.0.8: {R1, R11} {R2, R12} {R3} {R4}."""
+        self.check(self.at_a_sheet_pin([self.A_BUS, (150, 80, 150, 20), self.E_ARM]),
+                   groups({"R1", "R11"}, {"R2", "R12"}, {"R3"}, {"R4"}))
+
+    def test_sheet_pin_just_inside_a_bus_end_is_on_a_crossing(self):
+        """The E bus stops 0.03 mm past the pin's point, so it runs through the point and
+        does not end on it.  kicad-cli 10.0.8 and 10.0.9: {R1, R11} {R2, R12} {R3} {R4}."""
+        self.check(self.at_a_sheet_pin([self.A_BUS, (150, 50.03, 150, 20), self.E_ARM]),
+                   groups({"R1", "R11"}, {"R2", "R12"}, {"R3"}, {"R4"}))
+
+    def between_sheets(self, cpu_pin, io_pin, cpu_items, io_items):
+        """A root bus to sheet cpu's pin; a second bus starts on its mid-span and runs to
+        sheet io's pin.  No label, no junction."""
+        base._n[0] = 0
+        p = [bus(40, 50, 150, 50), bus(100, 50, 100, 120), bus(100, 120, 150, 120),
+             sheet_symbol("cpu", 40, [(cpu_pin, "bidirectional", 50)]),
+             sheet_symbol("io", 110, [(io_pin, "bidirectional", 120)])]
+        return two_children(p, cpu_items, io_items)
+
+    def test_plain_named_pins_across_a_bare_mid_span_end_are_not_one_net(self):
+        """Plain-named pins SIG and OUT, each child's label on a wire to a resistor.
+        kicad-cli 10.0.8: {R11} {R21}."""
+        files = self.between_sheets(
+            "SIG", "OUT", net_end("hierarchical_label", "SIG", "R11", sheet_path("cpu")),
+            net_end("hierarchical_label", "OUT", "R21", sheet_path("io")))
+        self.check(files, groups({"R11"}, {"R21"}))
+
+    def test_pin_driven_buses_across_a_bare_mid_span_end_stay_apart(self):
+        """Pins A[0..1] and B[0..1].  kicad-cli 10.0.8: {R11} {R12} {R21} {R22}."""
+        files = self.between_sheets(
+            "A[0..1]", "B[0..1]",
+            child_bus([("hierarchical_label", "A[0..1]")], ["A0", "A1"], 11, sheet_path("cpu")),
+            child_bus([("hierarchical_label", "B[0..1]")], ["B0", "B1"], 21, sheet_path("io")))
+        self.check(files, groups({"R11"}, {"R12"}, {"R21"}, {"R22"}))
+
+    def test_net_wire_end_on_a_net_wire_mid_span_is_not_a_bus_matter(self):
+        """Guard: the rule is about bus wires.  A net wire from R3 ends on the mid-span of
+        the net wire from R1 to R2.  kicad-cli 10.0.8: {R1, R2} {R3} bare, {R1, R2, R3}
+        with a junction or a label on the point."""
+        def net_t(*extra):
+            base._n[0] = 0
+            root = f"/{ROOT_UUID}"
+            p = [wire(100, 50, 160, 50), resistor("R1", 100, 53.81, root),
+                 resistor("R2", 160, 53.81, root), wire(130, 50, 130, 90),
+                 resistor("R3", 130, 93.81, root), bus(40, 20, 90, 20)]
+            return {"t.kicad_sch": doc(p + list(extra))}
+        self.check(net_t(), groups({"R1", "R2"}, {"R3"}))
+        self.check(net_t(junction(130, 50)), groups({"R1", "R2", "R3"}))
+        self.check(net_t(label("label", "N", 130, 50)), groups({"R1", "R2", "R3"}))
 
 
 class PinDrivenBusTest(Case):
