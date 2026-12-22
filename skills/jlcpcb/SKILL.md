@@ -128,9 +128,9 @@ If you have a JLCPCB `.kicad_dru` design rules file, import it in KiCad Board Ed
 
 ## Rotation Offsets
 
-JLCPCB's pick-and-place uses different rotation conventions than KiCad for some footprints. Common offsets:
+JLCPCB's pick-and-place uses different rotation conventions than KiCad for some footprints. The offsets below are an uncited rule of thumb, not a published JLCPCB reference: check every part, bottom-side parts above all, in JLCPCB's placement preview before you order.
 
-| Footprint Family | Typical Offset |
+| Footprint Family | Typical Offset (unverified) |
 |-----------------|----------------|
 | SOT-23, SOT-23-5, SOT-23-6 | +180° |
 | SOT-223 | +180° |

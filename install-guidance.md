@@ -674,7 +674,7 @@ the skill directories. Upgrades then require re-copying after `git pull`.
 
 ### Python version errors
 
-If you see `SyntaxError` on `str | None` or `dict[str, int]`:
+If a script stops with `TypeError: unsupported operand type(s) for |` (on `str | None`), `TypeError: 'type' object is not subscriptable` (on `dict[str, int]`) or a `SyntaxError`:
 
 - Your Python is below 3.10. Check with `python3 --version`.
 - Install Python 3.10+ for your OS (see table above).

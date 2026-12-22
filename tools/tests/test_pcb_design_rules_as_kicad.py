@@ -24,7 +24,7 @@
   variable."): KiCad resolves its own names (`${VCSHASH}` and `${VCSSHORTHASH}` too, empty
   outside a git repository; case-sensitive: `${title}` and `${projectname}` are refused), `X:Y` references, the .kicad_pro's text variables in the case they are
   defined in (`${foo}` loads when the project defines `foo`, and is refused when it defines
-  `FOO`) and the board's properties, and ignores comment lines and an escaped `\${FOO}`;
+  `FOO`) and the board's properties, and ignores comment lines and an escaped `\\${FOO}`;
 - a rule naming a layer by its other KiCad name (`F.Silkscreen` on a board whose file says
   `F.SilkS`) applies, with or without a user name;
 - a rule layer matches a copper layer by its canonical name or the board's name for it

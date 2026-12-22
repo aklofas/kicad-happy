@@ -10,6 +10,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 
 ### Changed
 
+- JLCPCB skill: the rotation offset table is marked as an unverified rule of thumb to check in JLCPCB's placement preview.
+
 ### Fixed
 
 - A malformed number in a board or schematic (`nan`, `inf`, `1e400`, `1.2.3`) in a point, width, size, clearance, angle or design-rule value is read as 0 with one diagnostic, instead of writing NaN or Infinity into the JSON or stopping with a traceback.
@@ -18,6 +20,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 10 counterbores and countersinks on pads and vias now cut the zone connections on the copper layers they reach, as KiCad does, so connectivity and RT-001 see the split.
 - ADC resolution: `AD7606C_18` and `AD7606C 18` read as 18-bit, and MAX11606 to MAX11609 as 10-bit.
 - LR-001 no longer reports a missing current-limiting resistor on the other LEDs of a string wired backwards across a rail.
+- Install guide: the Python-version section names the `TypeError` that Python 3.9 raises.
 
 ## v3.0.3 — 2026-12-19
 
