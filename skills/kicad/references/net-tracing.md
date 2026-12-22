@@ -127,10 +127,10 @@ junction or a label is on the point. A sheet pin joins the bus ends on it to the
   member under a global bus on any sheet is one net, and a global label or
   power symbol with the member's name (`D3`) joins it. A local label of that
   name on another sheet does not.
-- **Bus drivers.** A bus-named label, hierarchical label or sheet pin off every bus wire is a
-  bus unless a plain-named label, power symbol or hidden power-input pin on its net outranks it.
-  A bus wire with no bus label takes the bus its sheet pins lead to, but a plain-named hierarchical
-  label on it does not carry that bus up; with plain-named ports only, and no bus below, it is one net.
+- **Bus drivers.** A bus-named label, hierarchical label or sheet pin off every bus wire is a bus unless a plain-named label, power symbol or hidden
+  power-input pin on its net outranks it. A bus wire that a plain-named label drives (a global label, a local, a hierarchical one, a sheet pin last,
+  then the lower name; a bus-named and a plain-named sheet pin are not ranked against each other, the bus-named one keeps the wire a bus) is a net: no member joins it there, and its plain-named items are one net. A bus wire with no bus label takes the bus its sheet
+  pins lead to, but a plain-named hierarchical label on it does not carry that bus up; with plain-named ports only, and no bus below, it is one net.
 - **Sheet pins.** A sheet pin links the parent's bus to the bus of every hierarchical
   label of its name in the child, per instance; a plain-named one on a bus wire only. Each
   side is the bus of the label KiCad picks to drive its wire: a global label, then a

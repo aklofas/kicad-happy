@@ -1,8 +1,9 @@
 """A bus is where a bus driver is: bus-named labels, hierarchical labels and sheet pins on
-ordinary wires or on no wire, sheet pins and hierarchical labels linked by name, and bus wires
-with no bus label, as KiCad 10 resolves them (connection_graph.cpp ResolveDrivers,
-processSubGraphs, propagateToNeighbors, matchBusMember).  Every expected grouping is the
-kicad-cli 10.0.8 netlist of the same generated schematic; each test's docstring gives it."""
+ordinary wires or on no wire, sheet pins and hierarchical labels linked by name, bus wires
+with no bus label, and bus wires that a plain-named label drives, as KiCad 10 resolves them
+(connection_graph.cpp ResolveDrivers, processSubGraphs, propagateToNeighbors,
+matchBusMember).  Every expected grouping is the kicad-cli 10.0.8 netlist of the same
+generated schematic; each test's docstring gives it."""
 import sys
 import unittest
 from pathlib import Path
@@ -320,9 +321,9 @@ class PortsLinkByNameTest(Case):
 class BusesMeetingMidSpanTest(Case):
     """Two buses that touch away from their ends are joined by a junction, a label or a
     sheet pin exactly on the point, not by a bare end or a bus entry.  Every case here is
-    KiCad's answer too.  Not followed: KiCad also joins at a net-class directive label,
-    does not join at a plain label that outranks the bus label, and picks the bus at a
-    sheet pin by its own ordering (the code takes the first bus wire in the file)."""
+    KiCad's answer too.  Not followed: KiCad also joins at a net-class directive label, and
+    picks the bus at a sheet pin by its own ordering (the code takes the first bus wire in
+    the file)."""
 
     JOINED = groups({"R1", "R11"}, {"R2", "R12"})
     APART = groups({"R1"}, {"R2"}, {"R11"}, {"R12"})
@@ -367,6 +368,22 @@ class BusesMeetingMidSpanTest(Case):
         """Guard: local label FOO on the point.  kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
         self.check(self.stem(label("label", "FOO", 100, 50)), self.JOINED)
 
+    def test_plain_global_label_on_the_point_makes_the_buses_one_net(self):
+        """Global label FOO on the point: it joins the two buses and outranks A[0..1], so
+        neither bus has members.  kicad-cli 10.0.8: {R1} {R2} {R11} {R12}."""
+        self.check(self.stem(label("global_label", "FOO", 100, 50)), self.APART)
+
+    def test_local_label_of_a_lower_name_on_the_point_makes_the_buses_one_net(self):
+        """Local label A0 on the point: A0 sorts before A[0..1].
+        kicad-cli 10.0.8: {R1} {R2} {R11} {R12}."""
+        self.check(self.stem(label("label", "A0", 100, 50)), self.APART)
+
+    def test_plain_global_label_on_a_bus_joined_by_a_junction_makes_both_one_net(self):
+        """A junction on the point and global label FOO further down the second bus.
+        kicad-cli 10.0.8: {R1} {R2} {R11} {R12}."""
+        self.check(self.stem(junction(100, 50), label("global_label", "FOO", 100, 90)),
+                   self.APART)
+
     def test_plain_hierarchical_label_on_the_point_joins(self):
         """Guard: hierarchical label FOO on the point.
         kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
@@ -401,6 +418,10 @@ class BusesMeetingMidSpanTest(Case):
     def test_label_on_a_crossing_joins(self):
         """Local label B[0..1] on the crossing.  kicad-cli 10.0.8: {R1, R11} {R2, R12}."""
         self.check(self.crossing(label("label", "B[0..1]", 100, 50)), self.JOINED)
+
+    def test_plain_global_label_on_a_crossing_makes_the_buses_one_net(self):
+        """Global label FOO on the crossing.  kicad-cli 10.0.8: {R1} {R2} {R11} {R12}."""
+        self.check(self.crossing(label("global_label", "FOO", 100, 50)), self.APART)
 
     def test_label_just_off_a_crossing_does_not_join(self):
         """Local label FOO on the A bus, 0.03 mm from the crossing.
@@ -484,6 +505,332 @@ class BusesMeetingMidSpanTest(Case):
         self.check(net_t(), groups({"R1", "R2"}, {"R3"}))
         self.check(net_t(junction(130, 50)), groups({"R1", "R2", "R3"}))
         self.check(net_t(label("label", "N", 130, 50)), groups({"R1", "R2", "R3"}))
+
+
+def named(kind, name, ref, x, path=f"/{ROOT_UUID}", y=70):
+    """A wire from (x, y) down to ``ref`` pin 1 carrying label ``name`` of ``kind``."""
+    return [wire(x, y, x, y + 10), label(kind, name, x, y + 5), resistor(ref, x, y + 13.81, path)]
+
+
+class PlainLabelOnABusWireTest(Case):
+    """A bus wire is typed by its strongest driver, as an ordinary wire is: a global label,
+    a local label, a hierarchical label, then a sheet pin, and at equal rank the lower name.
+    Where a plain-named label drives, the wire is a net: no bus member joins it on its sheet,
+    by name or by bus entry, and the plain-named items on it are one net.  Not followed: the
+    buses that such a wire's sheet pins and hierarchical labels lead to still pass through
+    it, where KiCad makes the whole chain one net when the plain label also outranks them;
+    a component pin on the end of a bus wire, and a net wire that a junction or a pin joins
+    to it, are not part of the net; a bus-named sheet pin and a plain-named one are not
+    ranked against each other, so a bus wire with no label between two such pins stays a bus
+    where KiCad ranks the plain-named one first (an output-shaped pin, then the lower name)
+    and makes it a net."""
+
+    DEAD = groups({"R1"}, {"R2"}, {"R11"}, {"R12"})
+    LIVE = groups({"R1", "R11"}, {"R2", "R12"})
+
+    def probe(self, *extra, bus_label=("label", "D[0..1]")):
+        """A root bus wire from (100, 50) to the child's pin D[0..1], tapped to R1 (D0) and
+        R2 (D1), carrying ``bus_label`` (kind, name); the child's bus, hierarchical label
+        D[0..1], is tapped to R11 (D0) and R12 (D1)."""
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), sheet_block("D[0..1]", 150, 40, 30, 30, 50)]
+        if bus_label:
+            p.append(label(*bus_label, 105, 50))
+        p += tap(110, 50, "D0", "R1") + tap(120, 50, "D1", "R2")
+        c = child_bus([("hierarchical_label", "D[0..1]")], ["D0", "D1"], 11, CHILD_PATH)
+        return one_child(p + list(extra), c)
+
+    def test_local_label_of_a_lower_name_makes_the_wire_a_net(self):
+        """Local label A on the wire (and on a wire to R5): A sorts before D[0..1].
+        kicad-cli 10.0.8: {R1} {R2} {R11} {R12} {R5}."""
+        files = self.probe(label("label", "A", 135, 50), *named("label", "A", "R5", 40))
+        result = self.check(files, self.DEAD | groups({"R5"}))
+        self.assertEqual(unresolved(result), [])
+
+    def test_label_drives_the_wire_only_within_one_unit_of_it(self):
+        """Local label A beside the wire, not on it (and on a wire to R5).
+        kicad-cli 10.0.8 and 10.0.9: 0.0001 mm off, one internal unit, {R1} {R2} {R11} {R12}
+        {R5}; 0.0005 mm off and 0.002 mm off, {R1, R11} {R2, R12} {R5}."""
+        for y, expected in ((50.0001, self.DEAD), (50.0005, self.LIVE), (50.002, self.LIVE)):
+            with self.subTest(y=y):
+                files = self.probe(label("label", "A", 135, y),
+                                   *named("label", "A", "R5", 40))
+                self.check(files, expected | groups({"R5"}))
+
+    def test_local_label_of_a_higher_name_leaves_it_a_bus(self):
+        """Guard: local label Z instead.  kicad-cli 10.0.8: {R1, R11} {R2, R12} {R5}."""
+        files = self.probe(label("label", "Z", 135, 50), *named("label", "Z", "R5", 40))
+        self.check(files, self.LIVE | groups({"R5"}))
+
+    def test_global_label_outranks_a_local_bus_label(self):
+        """Global label Z on the wire.  kicad-cli 10.0.8: {R1} {R2} {R11} {R12} {R5}."""
+        files = self.probe(label("global_label", "Z", 135, 50),
+                           *named("global_label", "Z", "R5", 40))
+        self.check(files, self.DEAD | groups({"R5"}))
+
+    def test_hierarchical_label_does_not_outrank_a_local_bus_label(self):
+        """Guard: hierarchical label A on the wire.
+        kicad-cli 10.0.8: {R1, R11} {R2, R12} {R5}."""
+        files = self.probe(label("hierarchical_label", "A", 135, 50),
+                           *named("hierarchical_label", "A", "R5", 40))
+        self.check(files, self.LIVE | groups({"R5"}))
+
+    def test_hierarchical_labels_tie_on_the_name(self):
+        """The bus label is hierarchical: hierarchical label A sorts before D[0..1] and
+        drives, Z does not.  kicad-cli 10.0.8: {R1} {R2} {R11} {R12} {R5} with A,
+        {R1, R11} {R2, R12} {R5} with Z."""
+        for name, expected in (("A", self.DEAD), ("Z", self.LIVE)):
+            with self.subTest(name=name):
+                files = self.probe(label("hierarchical_label", name, 135, 50),
+                                   *named("hierarchical_label", name, "R5", 40),
+                                   bus_label=("hierarchical_label", "D[0..1]"))
+                self.check(files, expected | groups({"R5"}))
+
+    def test_a_label_outranks_a_bus_sheet_pin(self):
+        """No bus label on the wire, only the pin D[0..1]; hierarchical label Z on it.
+        kicad-cli 10.0.8: {R1} {R2} {R11} {R12} {R5}."""
+        files = self.probe(label("hierarchical_label", "Z", 135, 50),
+                           *named("hierarchical_label", "Z", "R5", 40), bus_label=None)
+        result = self.check(files, self.DEAD | groups({"R5"}))
+        self.assertEqual(unresolved(result), [])
+
+    def test_local_label_beside_the_hierarchical_bus_label_cuts_a_child_bus(self):
+        """Two children joined by a root bus with no label, pins {X} (alias X = X_A X_B).
+        Each child's bus carries hierarchical label {X} and, beside it, local label "{X",
+        a plain name: a local label outranks a hierarchical one, so neither child's wire
+        is a bus.  kicad-cli 10.0.8: {R11} {R12} {R21} {R22}."""
+        base._n[0] = 0
+
+        def child(first, path):
+            items = child_bus([("hierarchical_label", "{X}")], ["X_A", "X_B"], first, path)
+            return items + [label("label", "{X", 41.27, 50)]
+
+        files = two_children(root_bus_between_sheets(("{X}", "input"), ("{X}", "input")),
+                             child(11, sheet_path("cpu")), child(21, sheet_path("io")))
+        alias = '(bus_alias "X" (members "X_A" "X_B"))\n'
+        files = {name: text[:text.rstrip().rfind(")")] + alias + ")\n"
+                 for name, text in files.items()}
+        result = self.check(files, groups({"R11"}, {"R12"}, {"R21"}, {"R22"}))
+        self.assertEqual(unresolved(result), [])
+
+    def test_plain_labels_on_the_net_are_one_net(self):
+        """Local labels A and Y and global label Z on the wire, each on a wire of its own
+        too.  kicad-cli 10.0.8: {R1} {R2} {R11} {R12} {R5, R6, R7}."""
+        files = self.probe(
+            label("label", "A", 130, 50), label("label", "Y", 136, 50),
+            label("global_label", "Z", 142, 50), *named("label", "A", "R5", 40),
+            *named("label", "Y", "R6", 50), *named("global_label", "Z", "R7", 60))
+        self.check(files, self.DEAD | groups({"R5", "R6", "R7"}))
+
+    def test_plain_labels_beside_a_bus_label_that_drives_stay_apart(self):
+        """Guard: local labels Y and Z on the wire.
+        kicad-cli 10.0.8: {R1, R11} {R2, R12} {R5} {R6}."""
+        files = self.probe(label("label", "Y", 130, 50), label("label", "Z", 140, 50),
+                           *named("label", "Y", "R5", 40), *named("label", "Z", "R6", 50))
+        self.check(files, self.LIVE | groups({"R5"}, {"R6"}))
+
+    def test_two_plain_labels_on_a_bus_wire_with_no_bus_item_are_one_net(self):
+        """A bus wire that carries local labels A and B and nothing else.
+        kicad-cli 10.0.8: {R5, R6}."""
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), label("label", "A", 110, 50), label("label", "B", 130, 50)]
+        p += named("label", "A", "R5", 40) + named("label", "B", "R6", 50)
+        self.check({"t.kicad_sch": doc(p)}, groups({"R5", "R6"}))
+
+    def test_plain_label_on_a_wire_of_plain_named_pins_joins_their_net(self):
+        """A root bus wire from pin SIG (sheet cpu) to pin OUT (sheet io) with local label
+        NETX on it; each child's hierarchical label is on a plain wire.
+        kicad-cli 10.0.8: {R1, R11, R21}."""
+        base._n[0] = 0
+        p = root_bus_between_sheets(("SIG", "bidirectional"), ("OUT", "bidirectional"))
+        p += [label("label", "NETX", 100, 80)] + named("label", "NETX", "R1", 60)
+        files = two_children(p, net_end("hierarchical_label", "SIG", "R11", sheet_path("cpu")),
+                             net_end("hierarchical_label", "OUT", "R21", sheet_path("io")))
+        self.check(files, groups({"R1", "R11", "R21"}))
+
+    def test_bus_named_port_carries_the_net_between_two_such_wires(self):
+        """The root wire has no bus label and carries local label A; the child's bus carries
+        hierarchical label D[0..1] and local label B.  Both are nets, and the pin links
+        them by name.  kicad-cli 10.0.8: {R5, R15} {R11} {R12}."""
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), sheet_block("D[0..1]", 150, 40, 30, 30, 50),
+             label("label", "A", 130, 50)] + named("label", "A", "R5", 40)
+        c = child_bus([("hierarchical_label", "D[0..1]")], ["D0", "D1"], 11, CHILD_PATH)
+        c += [label("label", "B", 100, 50)] + named("label", "B", "R15", 30, CHILD_PATH, 80)
+        self.check(one_child(p, c), groups({"R5", "R15"}, {"R11"}, {"R12"}))
+
+    def test_bus_named_port_carries_the_net_to_an_ordinary_wire(self):
+        """The root wire as before; the child's hierarchical label D[0..1] is on a plain
+        wire to R15.  kicad-cli 10.0.8: {R5, R15}.  The other way round, a root plain wire
+        from R9 to the pin and a child bus with hierarchical label D[0..1] and local label
+        B: {R9, R15}."""
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), sheet_block("D[0..1]", 150, 40, 30, 30, 50),
+             label("label", "A", 130, 50)] + named("label", "A", "R5", 40)
+        c = net_end("hierarchical_label", "D[0..1]", "R15", CHILD_PATH)
+        self.check(one_child(p, c), groups({"R5", "R15"}))
+        base._n[0] = 0
+        p = [wire(130, 50, 150, 50), resistor("R9", 130, 53.81, f"/{ROOT_UUID}"),
+             sheet_block("D[0..1]", 150, 40, 30, 30, 50)]
+        c = [bus(40, 50, 140, 50), label("hierarchical_label", "D[0..1]", 40, 50),
+             label("label", "B", 100, 50)] + named("label", "B", "R15", 30, CHILD_PATH, 80)
+        self.check(one_child(p, c), groups({"R9", "R15"}))
+
+    def test_two_such_wires_with_one_port_name_are_one_net_in_a_child_only(self):
+        """Two bus wires, each with hierarchical label D[0..1] and a local label: A on one
+        (and on a wire to R15), B on the other (R16).  In the root sheet, where the label
+        has no pin: kicad-cli 10.0.8 {R15} {R16}.  In a child whose pin D[0..1] is on a root
+        bus labelled D[0..1], tapped to R1 and R2: {R1} {R2} {R15, R16}."""
+        def two(path):
+            items = []
+            for y, name, ref, x in ((50, "A", "R15", 30), (120, "B", "R16", 50)):
+                items += [bus(40, y, 140, y), label("hierarchical_label", "D[0..1]", 40, y),
+                          label("label", name, 100, y)] + named("label", name, ref, x, path, 160)
+            return items
+
+        base._n[0] = 0
+        self.check({"t.kicad_sch": doc(two(f"/{ROOT_UUID}"))}, groups({"R15"}, {"R16"}))
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), label("label", "D[0..1]", 105, 50),
+             sheet_block("D[0..1]", 150, 40, 30, 30, 50)]
+        p += tap(110, 50, "D0", "R1") + tap(120, 50, "D1", "R2")
+        self.check(one_child(p, two(CHILD_PATH)), groups({"R1"}, {"R2"}, {"R15", "R16"}))
+
+    def test_child_buses_still_pass_through_a_wire_a_hierarchical_label_drives(self):
+        """Guard: a root bus wire with no bus label between pins D[0..1] of cpu and io,
+        carrying hierarchical label H; each child's bus carries local label D[0..1], which
+        outranks H along the chain.  kicad-cli 10.0.8: {R11, R21} {R12, R22}."""
+        base._n[0] = 0
+        p = root_bus_between_sheets(("D[0..1]", "bidirectional"), ("D[0..1]", "bidirectional"))
+        p.append(label("hierarchical_label", "H", 100, 80))
+        kinds = [("hierarchical_label", "D[0..1]"), ("label", "D[0..1]")]
+        files = two_children(p, child_bus(kinds, ["D0", "D1"], 11, sheet_path("cpu")),
+                             child_bus(kinds, ["D0", "D1"], 21, sheet_path("io")))
+        self.check(files, groups({"R11", "R21"}, {"R12", "R22"}))
+
+
+class NetOnABusOfTheSameNameTest(Case):
+    """A net that carries a bus label it outranked becomes the first member of a bus on its
+    sheet that carries that name (KiCad records the net under the whole bus, and resolves
+    the whole bus to member 0), unless a global label or a global power pin drives the net."""
+
+    def sheet(self, plain=("label", "C7"), first="D[0..1]", second=("label", "D[0..1]"),
+              second_taps=("D0", "D1"), through_a_wire=False, extra=None, lib=""):
+        """Bus wire 1 carries local bus label ``first`` and the ``plain`` label, tapped to R1
+        (D0) and R2 (D1); R5 is on a wire of the plain name, (40, 70) to (40, 80), or on a
+        net wire that ends on the plain label's point.  Bus wire 2 carries ``second``,
+        tapped to R3 and R4.  ``extra()`` gives more items, ``lib`` their library symbol."""
+        base._n[0] = 0
+        kind, name = plain
+        p = [bus(100, 50, 150, 50), label("label", first, 105, 50), label(kind, name, 135, 50)]
+        p += tap(110, 50, "D0", "R1") + tap(120, 50, "D1", "R2")
+        if through_a_wire:
+            p += [wire(135, 50, 135, 40), resistor("R5", 135, 43.81, f"/{ROOT_UUID}")]
+        else:
+            p += named(kind, name, "R5", 40)
+        if second:
+            p += [bus(100, 120, 150, 120), label(*second, 105, 120)]
+            p += tap(110, 120, second_taps[0], "R3") + tap(120, 120, second_taps[1], "R4")
+        text = doc(p + (extra() if extra else []))
+        return {"t.kicad_sch": text.replace(base.R_LIB, base.R_LIB[:-1] + lib + ")")}
+
+    def name_of(self, result, ref):
+        return next(net["name"] for net in result["nets"].values()
+                    if any(pin["component"] == ref for pin in net.get("pins", [])))
+
+    def test_net_joins_the_first_member_of_the_other_bus(self):
+        """Local label C7 sorts before D[0..1]; a second bus wire carries D[0..1].
+        kicad-cli 10.0.8: {R1, R3, R5} {R2, R4}, the net named /D0."""
+        result = self.check(self.sheet(), groups({"R1", "R3", "R5"}, {"R2", "R4"}))
+        self.assertEqual(self.name_of(result, "R5"), "D0")
+
+    def test_plain_label_where_a_net_wire_ends_on_the_bus(self):
+        """The same with R5 on a net wire that ends on the bus at label C7.
+        kicad-cli 10.0.8: {R1, R3, R5} {R2, R4}, the net named /D0."""
+        result = self.check(self.sheet(through_a_wire=True),
+                            groups({"R1", "R3", "R5"}, {"R2", "R4"}))
+        self.assertEqual(self.name_of(result, "R5"), "D0")
+
+    def test_no_other_bus_of_the_name_no_member(self):
+        """Guard: no second bus wire.  kicad-cli 10.0.8: {R1} {R2} {R5}.  A second bus of
+        another name, E[0..1]: {R1} {R2} {R3} {R4} {R5}.  One of another width, D[0..3]:
+        {R1, R3} {R2, R4} {R5}."""
+        self.check(self.sheet(second=None), groups({"R1"}, {"R2"}, {"R5"}))
+        self.check(self.sheet(second=("label", "E[0..1]"), second_taps=("E0", "E1")),
+                   groups({"R1"}, {"R2"}, {"R3"}, {"R4"}, {"R5"}))
+        self.check(self.sheet(second=("label", "D[0..3]")),
+                   groups({"R1", "R3"}, {"R2", "R4"}, {"R5"}))
+
+    def test_net_a_global_label_drives_is_no_member(self):
+        """Guard: global label GZ instead of C7.  kicad-cli 10.0.8: {R1, R3} {R2, R4} {R5}."""
+        self.check(self.sheet(plain=("global_label", "GZ")),
+                   groups({"R1", "R3"}, {"R2", "R4"}, {"R5"}))
+
+    def test_net_with_a_global_driver_elsewhere_is_no_member(self):
+        """Guard: the wire that carries C7 to R5 also carries global label GZ, then a GND
+        power symbol, then U1's hidden power-input pin VCC.  kicad-cli 10.0.8:
+        {R1, R3} {R2, R4} {R5} with the label and with the symbol, {R1, R3} {R2, R4}
+        {R5, U1} with the pin."""
+        def symbol(lib_id, ref, pins):
+            return [f'(symbol (lib_id "{lib_id}") (at 40 80 0) (unit 1) (in_bom yes) (on_board yes)'
+                    f' (uuid "{base._uuid()}") (property "Reference" "{ref}" (at 40 80 0) {FONT})'
+                    f' (property "Value" "{lib_id.split(":")[1]}" (at 40 80 0) {FONT})'
+                    + "".join(f' (pin "{n}" (uuid "{base._uuid()}"))' for n in pins)
+                    + f' (instances (project "t" (path "/{ROOT_UUID}" (reference "{ref}")'
+                    ' (unit 1)))))']
+
+        apart = groups({"R1", "R3"}, {"R2", "R4"}, {"R5"})
+        self.check(self.sheet(extra=lambda: [label("global_label", "GZ", 40, 70)]), apart)
+        self.check(self.sheet(extra=lambda: symbol("power:GND", "#PWR01", "1"), lib=GND_LIB),
+                   apart)
+        self.check(self.sheet(extra=lambda: symbol("t:IC", "U1", "12"), lib=IC_LIB),
+                   groups({"R1", "R3"}, {"R2", "R4"}, {"R5", "U1"}))
+
+    def test_first_member_of_a_vector_that_starts_above_zero(self):
+        """Both bus labels are D[4..5]; the second wire's taps are D4 and D5.
+        kicad-cli 10.0.8: {R1} {R2} {R3, R5} {R4}.  With both taps D5, so that no wire is
+        labelled D4: {R1} {R2} {R3, R4} {R5}, R5's net named /D4."""
+        files = self.sheet(first="D[4..5]", second=("label", "D[4..5]"),
+                           second_taps=("D4", "D5"))
+        self.check(files, groups({"R1"}, {"R2"}, {"R3", "R5"}, {"R4"}))
+        files = self.sheet(first="D[4..5]", second=("label", "D[4..5]"),
+                           second_taps=("D5", "D5"))
+        result = self.check(files, groups({"R1"}, {"R2"}, {"R3", "R4"}, {"R5"}))
+        self.assertEqual(self.name_of(result, "R5"), "D4")
+
+    def test_sheet_pin_on_the_net_does_not_make_it_a_member(self):
+        """Bus wire 1 carries the pin D[0..1] of a child and local label C7 (R5), no bus
+        label; bus wire 2 carries local label D[0..1], tapped to R3 and R4; the child's
+        bus, hierarchical label D[0..1], is tapped to R11 and R12.
+        kicad-cli 10.0.8: {R3} {R4} {R5} {R11} {R12}."""
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), sheet_block("D[0..1]", 150, 40, 30, 30, 50),
+             label("label", "C7", 135, 50)] + named("label", "C7", "R5", 40)
+        p += [bus(100, 120, 150, 120), label("label", "D[0..1]", 105, 120)]
+        p += tap(110, 120, "D0", "R3") + tap(120, 120, "D1", "R4")
+        c = child_bus([("hierarchical_label", "D[0..1]")], ["D0", "D1"], 11, CHILD_PATH)
+        self.check(one_child(p, c), groups({"R3"}, {"R4"}, {"R5"}, {"R11"}, {"R12"}))
+
+    def test_other_bus_under_a_global_or_a_hierarchical_label(self):
+        """The second bus wire's label D[0..1] is global, then hierarchical.
+        kicad-cli 10.0.8: {R1, R3, R5} {R2, R4} both times."""
+        for kind in ("global_label", "hierarchical_label"):
+            with self.subTest(kind=kind):
+                self.check(self.sheet(second=(kind, "D[0..1]")),
+                           groups({"R1", "R3", "R5"}, {"R2", "R4"}))
+
+    def test_member_reaches_the_parent_sheet(self):
+        """In a child sheet: a bus wire with local labels D[0..1] and C7, C7 on a wire to
+        R15, and a second bus wire with hierarchical label D[0..1] and no tap.  The root
+        bus D[0..1] is tapped to R1 (D0) and R2 (D1).  kicad-cli 10.0.8: {R1, R15} {R2}."""
+        base._n[0] = 0
+        p = [bus(100, 50, 150, 50), label("label", "D[0..1]", 105, 50),
+             sheet_block("D[0..1]", 150, 40, 30, 30, 50)]
+        p += tap(110, 50, "D0", "R1") + tap(120, 50, "D1", "R2")
+        c = [bus(40, 50, 140, 50), label("hierarchical_label", "D[0..1]", 40, 50),
+             bus(40, 100, 140, 100), label("label", "D[0..1]", 45, 100),
+             label("label", "C7", 100, 100)] + named("label", "C7", "R15", 30, CHILD_PATH, 120)
+        self.check(one_child(p, c), groups({"R1", "R15"}, {"R2"}))
 
 
 class PinDrivenBusTest(Case):
@@ -692,6 +1039,93 @@ class PinDriverTest(unittest.TestCase):
         g.finalize()
         self.assertEqual(g.cluster_at(5, 5), g.cluster_at(9, 5))
         self.assertEqual(g.cluster_driver(g.cluster_at(5, 5))["name"], "D[0..1]")
+
+
+def _net(*items, aliases=None):
+    """A bus wire carrying ``items``: (kind, name), kind "bus" for a bus-named local label."""
+    g = BusGraph(0, [{"x1": 0, "y1": 0, "x2": 100, "y2": 0}], [], aliases or {})
+    for i, (kind, name) in enumerate(items):
+        x = 5 + 10 * i
+        if kind.startswith("bus"):
+            g.add_bus_label(name, x, 0, role=kind[4:] or "local")
+        elif kind in ("pin", "hier"):
+            g.add_net_port(name, x, 0, role=kind)
+        else:
+            g.add_net_label(name, x, 0, role=kind)
+    g.finalize()
+    return g, g.cluster_at(0, 0)
+
+
+class NetDriverTest(unittest.TestCase):
+    def test_kind_then_name(self):
+        for items, driver in (
+                ([("bus", "D[0..1]"), ("local", "A")], "A"),
+                ([("bus", "D[0..1]"), ("local", "Z")], None),
+                ([("bus", "D[0..1]"), ("hier", "A")], None),
+                ([("bus", "D[0..1]"), ("global", "Z")], "Z"),
+                ([("bus:global", "D[0..1]"), ("global", "Z")], None),
+                ([("bus:global", "D[0..1]"), ("local", "A")], None),
+                ([("bus:hier", "D[0..1]"), ("local", "Z")], "Z"),
+                ([("bus:hier", "D[0..1]"), ("hier", "A")], "A"),
+                ([("bus:hier", "D[0..1]"), ("hier", "Z")], None),
+                ([("bus:pin", "D[0..1]"), ("hier", "Z")], "Z"),
+                # KiCad ranks these two pins (an output-shaped one first, then the lower
+                # name) and can answer A; they are not ranked against each other here.
+                ([("bus:pin", "D[0..1]"), ("pin", "A")], None),
+                ([("bus", "D[0..1]"), ("local", "Z"), ("global", "Y")], "Y"),
+                ([("local", "B"), ("local", "A")], "A")):
+            with self.subTest(items=items):
+                g, cid = _net(*items)
+                got = g.net_driver(cid)
+                self.assertEqual(got and got["name"], driver)
+                has_bus = any(kind.startswith("bus") for kind, _name in items)
+                self.assertEqual(g.net_driven(cid), driver is not None and has_bus)
+
+    def test_bus_name_without_members_is_not_a_plain_label(self):
+        """G{AL} with an empty alias AL is a bus name with no members: KiCad does not take
+        it for a net label (kicad-cli 10.0.8: on a bus wire beside local label ZZ, the nets
+        of the two names stay apart)."""
+        g, cid = _net(("local", "G{AL}"), ("local", "ZZ"), aliases={"AL": []})
+        self.assertEqual(g.net_driver(cid)["name"], "ZZ")
+        self.assertEqual([points for _cid, _drv, points in g.net_wires()], [[(15, 0)]])
+
+    def test_label_within_one_unit_is_on_the_wire(self):
+        """On the wire means within one KiCad internal unit (0.0001 mm) of it; the drawings
+        and their kicad-cli partitions are in
+        PlainLabelOnABusWireTest.test_label_drives_the_wire_only_within_one_unit_of_it."""
+        for off, on_the_wire in ((0.0001, True), (0.0005, False), (0.002, False)):
+            with self.subTest(off=off):
+                g = BusGraph(0, [{"x1": 0, "y1": 0, "x2": 100, "y2": 0}], [], {})
+                g.add_bus_label("D[0..1]", 5, 0)
+                g.add_net_label("A", 15, off, role="local")
+                g.finalize()
+                got = g.net_driver(g.cluster_at(0, 0))
+                self.assertEqual(got and got["name"], "A" if on_the_wire else None)
+
+    def test_plain_named_ports_alone_are_left_to_the_port_rule(self):
+        g, cid = _net(("pin", "SIG"), ("hier", "OUT"))
+        self.assertEqual(g.net_wires(), [])
+        self.assertEqual(len(g.net_port_wires()), 1)
+
+    def test_same_named_bus_is_named_with_its_first_member(self):
+        def graph(*plain):
+            g = BusGraph(0, [{"x1": 0, "y1": 0, "x2": 100, "y2": 0},
+                             {"x1": 0, "y1": 50, "x2": 100, "y2": 50},
+                             {"x1": 0, "y1": 90, "x2": 100, "y2": 90}], [], {})
+            g.add_bus_label("D[4..5]", 5, 0)
+            for i, (name, role) in enumerate(plain):
+                g.add_net_label(name, 15 + 10 * i, 0, role=role)
+            g.add_bus_label("A[0..1]", 5, 50)
+            g.add_bus_label("D[4..5]", 15, 50)
+            g.add_bus_label("D[4..7]", 5, 90)
+            g.finalize()
+            return g
+
+        g = graph(("C7", "local"))
+        self.assertEqual(g.same_named_buses(g.cluster_at(0, 0)), [(g.cluster_at(0, 50), "A0")])
+        self.assertEqual(g.same_named_buses(g.cluster_at(0, 50)), [])
+        g = graph(("C7", "local"), ("GZ", "global"))
+        self.assertEqual(g.same_named_buses(g.cluster_at(0, 0)), [])
 
 
 if __name__ == "__main__":

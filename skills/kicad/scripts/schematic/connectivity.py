@@ -309,7 +309,8 @@ class BusGraph:
     they touch, and resolves bus-entry taps to their wire-side endpoint.
     A bus-named item that lies on no bus wire can be attached as a cluster of
     its own point, and a plain-named sheet pin or hierarchical label on a bus
-    wire as a port of that wire's cluster.
+    wire as a port of that wire's cluster. A plain-named label that outranks
+    every bus-named item of its cluster makes the cluster a net (net_driver).
     """
 
     def __init__(self, sheet, bus_wires, bus_entries, aliases, junctions=()):
@@ -322,6 +323,8 @@ class BusGraph:
         self._attachments = []
         self._cluster_labels = {}  # cid -> list of attachments, insertion order
         self._cluster_members = {}  # cid -> set of member names
+        self._net_labels = []  # plain-named local and global labels on a bus wire
+        self._cluster_net_labels = {}  # cid -> list of them, insertion order
 
         self.taps = []
         self.ports = []
@@ -441,6 +444,23 @@ class BusGraph:
         })
         return True
 
+    def add_net_label(self, name, x, y, *, role):
+        """Join the bus wires through the point of a label that is not bus-named, and keep
+        a plain-named local or global label that lies on a bus wire: it can drive that
+        wire (net_driver). KiCad takes a label for on a wire when it is within one of its
+        internal units (0.0001 mm) of it, so the 0.001 mm of join_at is not used here. On a
+        slanted wire KiCad takes a label up to nearly two units off; that is not followed.
+        """
+        self.join_at(x, y)
+        if role not in self._DRIVER_RANK or not isinstance(name, str) or not name:
+            return
+        if bus_kind(name) is not None:
+            return  # a bus name without members: not a net label in KiCad
+        anchor = next((k1 for k1, _k2, x1, y1, x2, y2 in self._segments
+                       if _point_on_segment(x, y, x1, y1, x2, y2, 0.00015)), None)
+        if anchor is not None:
+            self._net_labels.append({"anchor": anchor, "name": name, "role": role, "at": (x, y)})
+
     def finalize(self):
         for att in self._attachments:
             cid = att["cid"] = self._find(att["anchor"])
@@ -452,6 +472,8 @@ class BusGraph:
                     "name": att["name"], "members": list(att["expansion"]),
                     "net_port": bool(att.get("net_port")), "shape": att.get("shape", ""),
                 })
+        for lbl in self._net_labels:
+            self._cluster_net_labels.setdefault(self._find(lbl["anchor"]), []).append(lbl)
 
         for entry in self._bus_entries:
             x, y = entry["x"], entry["y"]
@@ -480,6 +502,80 @@ class BusGraph:
         """True when the cluster carries items and every one is a plain-named port."""
         atts = self._cluster_labels.get(cid, [])
         return bool(atts) and all(a.get("net_port") for a in atts)
+
+    def net_driver(self, cid):
+        """The plain-named label KiCad picks to drive the cluster, or None when a bus-named
+        item drives it.
+
+        ResolveDrivers types a subgraph by its strongest driver: a global label, a local
+        label, a hierarchical label, then a sheet pin, and at equal rank the lower name.
+        Sheet pins are not ranked here: a plain-named one never drives, where KiCad ranks
+        it against a bus-named sheet pin (an output-shaped pin first, then the lower name).
+        """
+        def order(a):
+            return (self._DRIVER_RANK[a["role"]], _driver_sort_name(a["name"]))
+
+        atts = self._cluster_labels.get(cid, [])
+        plain = self._cluster_net_labels.get(cid, []) + [
+            a for a in atts
+            if a.get("net_port") and a["role"] == "hier" and bus_kind(a["name"]) is None]
+        if not plain:
+            return None
+        best = min(plain, key=order)
+        buses = [a for a in atts if not a.get("net_port") and a["role"] in self._DRIVER_RANK]
+        if buses and min(map(order, buses)) < order(best):
+            return None
+        return best
+
+    def net_driven(self, cid):
+        """True when a plain-named label outranks the bus-named items the cluster carries.
+
+        The cluster is then a net: no member joins it on its sheet, by name or by bus entry.
+        """
+        return (any(not a.get("net_port") for a in self._cluster_labels.get(cid, []))
+                and self.net_driver(cid) is not None)
+
+    def net_wires(self):
+        """``(cluster, driving label, points)`` of each bus wire a plain-named label drives,
+        with the points of its plain-named labels, hierarchical labels and sheet pins.
+
+        A wire that carries plain-named ports only is left to net_port_wires.
+        """
+        out = []
+        for cid in sorted(set(self._cluster_labels) | set(self._cluster_net_labels)):
+            drv = self.net_driver(cid)
+            if drv is None or not (self._cluster_net_labels.get(cid) or self.net_driven(cid)):
+                continue
+            points = [a["at"] for a in self._cluster_net_labels.get(cid, [])]
+            points += [a["at"] for a in self._cluster_labels.get(cid, []) if a.get("net_port")]
+            out.append((cid, drv, points))
+        return out
+
+    def same_named_buses(self, cid):
+        """``(cluster, first member)`` of each bus on the sheet that carries the name of a
+        bus label on the net-driven cluster ``cid``.
+
+        KiCad makes the net the first member of such a bus (processSubGraphs records the
+        net under the whole bus, which matchBusMember resolves to member 0), unless a
+        global label or a global power pin drives the net (build_net_map checks the power
+        pin). A sheet pin's name does not count on the net's side.
+        """
+        drv = self.net_driver(cid)
+        if drv is None or drv["role"] == "global" or not self.net_driven(cid):
+            return []
+        names = {a["name"] for a in self._cluster_labels[cid]
+                 if not a.get("net_port") and a["role"] in self._DRIVER_RANK}
+        out = []
+        for other in self.labelled_clusters():
+            if other == cid or self.net_driven(other):
+                continue
+            if not any(not a.get("net_port") and a["name"] in names
+                       for a in self._cluster_labels[other]):
+                continue
+            bus = self.cluster_driver(other) or self.pin_driver(other)
+            if bus is not None and bus["expansion"]:
+                out.append((other, bus["expansion"][0]))
+        return out
 
     def label_member_set(self, cid):
         """Members named by the cluster's bus labels; a sheet pin's names are the child's."""
@@ -897,7 +993,9 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     bus_label_idx: set[int] = set()
     bus_named_labels: list[tuple] = []  # (sheet, bare, x, y, role), local/global/hier
     off_wire_bus_items: list[tuple] = []  # (sheet, bare, role, label): bus-named, on no bus wire
+    bus_wire_ports: list[tuple] = []  # (sheet, label): bus-named port that lies on a bus wire
     cluster_prio: dict[tuple, int] = {}  # (sheet, cluster) -> naming priority of its bus label
+    member_slots: set = set()  # bus member slots whose net KiCad names after the member
     bus_active = False
 
     def label_bare_name(lbl):
@@ -949,7 +1047,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                                    ns=lbl.get("_hier_ns", ""), role=role)
                 elif g is not None:
                     # any other label still joins the bus wires through its point
-                    g.join_at(lbl["x"], lbl["y"])
+                    g.add_net_label(bare, lbl["x"], lbl["y"], role=role)
                 continue
             if g is not None and g.add_bus_label(bare, lbl["x"], lbl["y"],
                                                  ns=lbl.get("_hier_ns", ""), role=role,
@@ -957,6 +1055,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 bus_label_idx.add(idx)
                 if role != "pin":
                     bus_named_labels.append((s, bare, lbl["x"], lbl["y"], role))
+                if role in ("pin", "hier"):
+                    bus_wire_ports.append((s, lbl))
             elif "${" in bare:
                 if g is not None:
                     g.note_unresolved("label_not_on_bus_wire", bare)
@@ -1184,11 +1284,52 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 for a in atts[1:]:
                     union(key(x0, y0, s), key(a["at"][0], a["at"][1], s))
 
+        # A bus wire that a plain-named label drives is a net too, whatever bus-named items it
+        # carries: its plain-named labels, hierarchical labels and sheet pins are joined, and
+        # a bus-named sheet pin or hierarchical label on it carries the net across the sheet
+        # boundary by name, as it does on an ordinary wire.
+        net_point: dict = {}  # (sheet, cluster) -> a point of the net
+        for s in sorted(bus_graphs):
+            for cid, drv, points in bus_graphs[s].net_wires():
+                k0 = net_point[(s, cid)] = key(drv["at"][0], drv["at"][1], s)
+                for x, y in points:
+                    union(k0, key(x, y, s))
+        carried: dict = {}  # port name -> a point of a net one of its ports carries
+        for s, lbl in bus_wire_ports:
+            k0 = net_point.get((s, bus_graphs[s].cluster_at(lbl["x"], lbl["y"])))
+            name = lbl["name"]
+            if (k0 is None or not isinstance(name, str)
+                    or not (lbl.get("_is_sheet_pin") or not is_root_sheet(s))):
+                continue
+            union(k0, carried.setdefault(name, k0))
+            if name in label_keys:
+                union(k0, label_keys[name][0])
+
         def bus_slot(sheet, cid, member):
             sk = ("bus", sheet, cid, member)
             if sk not in parent:
                 parent[sk] = sk
             return sk
+
+        # KiCad makes such a net the first member of a bus on its sheet that carries the name
+        # of a bus label on the wire, and names it after that member, unless a global label
+        # or a global power pin drives the net.
+        global_points = {pk for pk, _nm in global_power_pins}
+        for (s, cid), k0 in net_point.items():
+            buses = bus_graphs[s].same_named_buses(cid)
+            if not buses:
+                continue
+            root = find(k0)
+            points = [k for k in parent if find(k) == root]
+            if any(k in global_points
+                   or any(i.get("label_type") == "global_label"
+                          or (i["source"] == "power_symbol" and i.get("power_scope") != "local")
+                          for i in point_info.get(k, ()))
+                   for k in points):
+                continue
+            for other, member in buses:
+                member_slots.add(bus_slot(s, other, member))
+                union(k0, bus_slot(s, other, member))
 
         # (A) Name-based member joining for local/global/hier bus labels. Sheet-pin
         # ("pin") labels are excluded: their members name the child's nets,
@@ -1222,7 +1363,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             g = bus_graphs[s]
             cid = g.cluster_at(lx, ly)
             expansion = expand_bus_name(bare, bus_aliases)
-            if not expansion:
+            if not expansion or g.net_driven(cid):
                 continue
             if role in ("local", "global"):
                 pr = 0 if role == "global" else 2  # global_label / label naming priority
@@ -1271,6 +1412,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         for s in sorted(bus_graphs):
             g = bus_graphs[s]
             for cid in g.labelled_clusters():
+                if g.net_driven(cid):
+                    continue
                 drv = g.cluster_driver(cid)
                 if drv is not None:
                     for member in drv["expansion"]:
@@ -1337,7 +1480,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         tap_names = [root_names.get(find(tk), set()) for _s, tk, _tap in tap_points]
         for (s, tk, tap), names in zip(tap_points, tap_names):
             g = bus_graphs[s]
-            if g.net_named_only(tap["cluster"]):
+            if g.net_named_only(tap["cluster"]) or g.net_driven(tap["cluster"]):
                 continue  # the wire is a net: it has no members for an entry to pick
             mset = g.cluster_member_set(tap["cluster"])
             if mset is not None:
@@ -1523,11 +1666,15 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         has_pins = any(i["source"] == "pin" for i in all_info)
         label_sheets = {m[0] for m in members if m[0] != "bus" and any(
             i["source"] in ("label", "power_symbol") for i in point_info.get(m, ()))}
+        # A net that KiCad made a bus member takes the member's name: among sheet-scoped
+        # names only that one counts, and the member's slot offers it on any sheet.
+        forced = {m[3] for m in members if m in member_slots}
+        rest = None
         for m in members:
             m_sheet = m[0]
             slot_info = ()
             if (has_pins and m[0] == "bus" and (m[1], m[2]) in cluster_prio
-                    and m[1] not in label_sheets):
+                    and (m[1] not in label_sheets or m in member_slots)):
                 m_sheet = m[1]
                 slot_info = ({"source": "bus_member", "name": m[3],
                               "prio": cluster_prio[(m[1], m[2])]},)
@@ -1579,8 +1726,12 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                     else:
                         tie = (m_sheet, _driver_sort_name(tie_name))
                     cand = (p, *tie, cand_name, is_local, m_sheet)
-                    if best is None or cand[:3] < best[:3]:
+                    if forced and sheet_scoped and tie_name not in forced:
+                        if rest is None or cand[:3] < rest[:3]:
+                            rest = cand
+                    elif best is None or cand[:3] < best[:3]:
                         best = cand
+        best = best or rest
         net_name = best[3] if best else None
 
         # Check if any member of this group is a no-connect marker OR a
