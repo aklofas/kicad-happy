@@ -176,22 +176,9 @@ def _lead_weeks(lead_time) -> int | None:
 
 
 # ---------------------------------------------------------------------------
-# MPN filtering (same pattern as sync_datasheets_digikey.py)
-# Twin of distributor_core.inputs (_GENERIC_VALUE_RE / _SKIP_TYPES); the value-code and
-# value-combination filter (4k7, 100nF 50V) is in distributor_core only.
+# MPN filtering: the datasheet sync's part-number test (distributor_core.inputs)
+# Twin of distributor_core.inputs _SKIP_TYPES.
 # ---------------------------------------------------------------------------
-
-_GENERIC_VALUE_RE = re.compile(
-    r"^[\d.]+\s*[pnuμmkMGR]?[FHΩRfhω]?$"
-    r"|^[\d.]+\s*[kKmM]?[Ωω]?$"
-    r"|^[\d.]+\s*[pnuμm]?[Ff]$"
-    r"|^[\d.]+\s*[pnuμm]?[Hh]$"
-    r"|^[\d.]+%$"
-    r"|^[\d.]+\s*[kK]?V(?:DC|AC)?$"
-    r"|^(?:X[5-8][PRSTUV]|Y5V|Z5U|C0G|COG|NP0|NPO)$"
-    r"|^DNP$|^NC$|^N/?A$",
-    re.IGNORECASE,
-)
 
 _SKIP_TYPES = {
     "test_point", "mounting_hole", "fiducial", "graphic",
@@ -224,12 +211,22 @@ def _no_answer_reason(source: str) -> str:
     return "every request failed (network error or rejected credentials)"
 
 
-def _verify_helpers():
+def _add_datasheets_path() -> None:
     ds_pkg = str(Path(__file__).resolve().parents[2] / "datasheets")
     if ds_pkg not in sys.path:
         sys.path.insert(0, ds_pkg)
+
+
+def _verify_helpers():
+    _add_datasheets_path()
     from distributor_core.verify import other_part, same_part
     return other_part, same_part
+
+
+def _inputs():
+    _add_datasheets_path()
+    from distributor_core import inputs
+    return inputs
 
 
 def _requested_results(mpn: str, items, mpn_of) -> list:
@@ -257,34 +254,19 @@ def _lcsc_mpn(comp: dict):
 
 
 def _is_real_mpn(mpn: str) -> bool:
-    if not mpn or len(mpn) < 3:
-        return False
-    if _GENERIC_VALUE_RE.match(mpn.strip()):
-        return False
-    has_letter = any(c.isalpha() for c in mpn)
-    has_digit = any(c.isdigit() for c in mpn)
-    return has_letter and has_digit
+    return _inputs().is_real_mpn(mpn)
+
+
+def _letters_only_mpn(mpn: str) -> bool:
+    """A part number spelled without digits (USB-A-S-RA-TSMT). Most such fields are
+    placeholders (TBD, any), so it counts only beside the part's distributor number."""
+    return (len(mpn) >= 3 and any(c.isalpha() for c in mpn)
+            and not any(c.isdigit() for c in mpn)
+            and not _inputs()._GENERIC_VALUE_RE.match(mpn))
 
 
 def _mpn_alternatives(field: str) -> list[str]:
-    """The part numbers an MPN field lists as alternatives ("1012, 1012C",
-    "LM358 / LM2904"), or [field] when it names one part. A slash inside a part
-    number ("BAV99/215") is not a separator."""
-    pieces = []
-    for piece in re.split(r"\s*[,;]\s*|\s+/\s+", field):
-        piece = piece.strip()
-        if piece and piece not in pieces:
-            pieces.append(piece)
-    # A bare number ("1012") is a part number only when a sibling extends it ("1012C").
-    # A field with any other piece that is no part number is a list of values.
-    for piece in pieces:
-        if piece.isdigit() and len(piece) >= 3:
-            ok = any(a != piece and a.upper().startswith(piece.upper()) for a in pieces)
-        else:
-            ok = _is_real_mpn(piece)
-        if not ok:
-            return [field]
-    return pieces if len(pieces) >= 2 else [field]
+    return _inputs().mpn_alternatives(field)
 
 
 def _audit_mpn_field(field: str, alts: list[str], sources, project_dir, delay,
@@ -341,11 +323,13 @@ def _get_digikey_token() -> tuple[str, str] | None:
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             token_data = json_loads(resp.read())
-        token = token_data["access_token"]
-        token_cache.store_token("digikey_token", client_id, token, 540)
-        return token, client_id
-    except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError):
+    except (urllib.error.URLError, OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return None
+    token = token_data.get("access_token") if isinstance(token_data, dict) else None
+    if not isinstance(token, str) or not token:
+        return None
+    token_cache.store_token("digikey_token", client_id, token, 540)
+    return token, client_id
 
 
 def _digikey_search(keywords: str) -> dict | None:
@@ -452,10 +436,27 @@ def query_lifecycle_digikey_pn(pn: str, mpn: str) -> dict | None:
 # Mouser API
 # ---------------------------------------------------------------------------
 
+# Mouser's Search API allows 30 requests a minute.
+_MOUSER_INTERVAL_S = 2.0
+_mouser_lock = threading.Lock()
+_mouser_ready_at = 0.0
+
+
+def _mouser_wait() -> None:
+    """Wait until the interval since the last Mouser request, from any thread, has passed."""
+    global _mouser_ready_at
+    with _mouser_lock:
+        wait = _mouser_ready_at - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _mouser_ready_at = time.monotonic() + _MOUSER_INTERVAL_S
+
+
 def _mouser_search(query: str) -> dict | None:
     api_key = os.environ.get("MOUSER_SEARCH_API_KEY") or os.environ.get("MOUSER_PART_API_KEY")
     if not api_key:
         return None
+    _mouser_wait()
     try:
         body = json.dumps({
             "SearchByPartRequest": {
@@ -849,6 +850,7 @@ def find_alternatives(mpn: str,
         if api_key:
             try:
                 time.sleep(delay)
+                _mouser_wait()
                 body = json.dumps({
                     "SearchByPartRequest": {
                         "mouserPartNumber": mpn,
@@ -964,20 +966,26 @@ def audit_bom(analysis_json: dict, project_dir: str | None = None,
     mpn_map = {}  # mpn -> list of references
     pn_map = {}  # mpn -> {source: that distributor's own part number}
     skipped = 0
+    unrecognised = []  # references whose MPN field is not recognised as a part number
     for entry in bom:
         if entry.get("dnp"):
             continue
         if entry.get("type", "") in _SKIP_TYPES:
             continue
         mpn = entry.get("mpn", "").strip()
-        if not _is_real_mpn(mpn):
+        pns = {src: entry[src].strip() for src in ("digikey", "mouser")
+               if isinstance(entry.get(src), str) and entry[src].strip()}
+        if not (_is_real_mpn(mpn) or (pns and _letters_only_mpn(mpn))):
             skipped += 1
+            if mpn:
+                unrecognised.extend(entry.get("references", []))
             continue
         mpn_map.setdefault(mpn, []).extend(entry.get("references", []))
-        for src in ("digikey", "mouser"):
-            pn = entry.get(src)
-            if isinstance(pn, str) and pn.strip():
-                pn_map.setdefault(mpn, {}).setdefault(src, pn.strip())
+        for src, pn in pns.items():
+            pn_map.setdefault(mpn, {}).setdefault(src, pn)
+    if unrecognised:
+        print(f"Note: not checked, the MPN field is not recognised as a part number: "
+              f"{', '.join(sorted(unrecognised))}", file=sys.stderr)
 
     # LCSC/jlcsearch exposes no lifecycle/obsolescence data — an
     # LCSC-only audit can only ever return 'unknown'. Flag the capability
@@ -1111,6 +1119,13 @@ def audit_bom(analysis_json: dict, project_dir: str | None = None,
                     f"or element14 credentials for a real lifecycle audit.")
             else:
                 finding['summary'] = f"{mpn}: active ({len(refs)} ref(s))"
+                active_srcs = sorted(s for s, st in data.get('per_source_status', {}).items()
+                                     if st == 'active')
+                finding['description'] = (
+                    f"{mpn} is active per {', '.join(active_srcs)}." if active_srcs
+                    else f"No distributor reported {mpn} as end-of-life.")
+                if len(alts) > 1:
+                    finding['description'] += f" (checked as {', '.join(alts)})"
             finding['components'] = sorted(refs)
             finding['nets'] = []
             finding['pins'] = []
@@ -1253,6 +1268,8 @@ def audit_bom(analysis_json: dict, project_dir: str | None = None,
                     # not be downgraded to api_lookup; "api:<distributor>" is a lookup.
                     "evidence_source": _temp_evidence_source(temp.get("source")),
                     "summary": f"{mpn}: rated {comp_grade} ({comp_min}C to {comp_max}C), design needs {design_min}C to {design_max}C",
+                    "description": (f"{mpn} is rated {comp_min} to {comp_max}°C ({comp_grade}); "
+                                    f"the design needs {design_min} to {design_max}°C."),
                     "components": sorted(refs),
                     "nets": [],
                     "pins": [],

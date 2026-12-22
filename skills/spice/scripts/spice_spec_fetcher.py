@@ -273,13 +273,14 @@ def _get_digikey_token():
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             token_data = json_loads(resp.read())
-
-        access_token = token_data["access_token"]
-        # Cache with 9-minute TTL (token valid for 10 min)
-        token_cache.store_token("digikey_token", client_id, access_token, 540)
-        return access_token
-    except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError):
+    except (urllib.error.URLError, OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return None
+    access_token = token_data.get("access_token") if isinstance(token_data, dict) else None
+    if not isinstance(access_token, str) or not access_token:
+        return None
+    # Cache with 9-minute TTL (token valid for 10 min)
+    token_cache.store_token("digikey_token", client_id, access_token, 540)
+    return access_token
 
 
 def fetch_specs_digikey(mpn):

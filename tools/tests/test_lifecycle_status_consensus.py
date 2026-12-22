@@ -1,6 +1,6 @@
 """Lifecycle status takes the worst status any distributor reports, whatever the
 query order; discontinuation flags and DigiKey's own labels are read."""
-import itertools, sys, unittest
+import io, itertools, sys, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -189,15 +189,113 @@ class MpnFieldAlternativesTest(unittest.TestCase):
                       "100nF,50V", "10k,1%"):
             self.assertEqual(lifecycle_engine._mpn_alternatives(field), [field], field)
 
-    def test_dielectric_and_voltage_field_is_one_lookup(self):
-        calls, _ = self.run_field("X7R, 50V", {})
-        self.assertEqual(calls, ["X7R, 50V"])
+    def test_dielectric_and_voltage_field_is_not_looked_up(self):
+        calls, findings = self.run_field("X7R, 50V", {})
+        self.assertEqual((calls, findings), ([], []))
 
     def test_dielectric_and_voltage_tokens_are_not_part_numbers(self):
         for s, ok in (("X7R", False), ("C0G", False), ("NP0", False), ("50V", False),
                       ("6.3V", False), ("1kV", False), ("X5R-0402", True),
                       ("NP0402", True), ("LM358", True)):
             self.assertEqual(lifecycle_engine._is_real_mpn(s), ok, s)
+
+
+class PartNumberFieldTest(unittest.TestCase):
+    """Which MPN fields the audit asks the distributors about."""
+
+    def run_bom(self, *rows):
+        calls = []
+
+        def ask(mpn, *_):
+            calls.append(mpn)
+
+        def ask_pn(pn, mpn):
+            calls.append((pn, mpn))
+        none = lambda *a: None
+        err = io.StringIO()
+        with mock.patch.object(lifecycle_engine, "query_lifecycle_lcsc", none), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_digikey", ask), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_digikey_pn", ask_pn), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_element14", none), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_mouser", none), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_mouser_pn", ask_pn), \
+                mock.patch.object(sys, "stderr", err):
+            out = lifecycle_engine.audit_bom({"bom": list(rows)}, delay=0)
+        notes = [ln for ln in err.getvalue().splitlines() if ln.startswith("Note: not checked")]
+        return out, calls, notes
+
+    def test_value_fields_are_skipped_and_named_in_one_note(self):
+        out, calls, notes = self.run_bom(
+            {"mpn": "100nF 50V", "references": ["C2", "C1"]},
+            {"mpn": "4k7", "references": ["R1"]},
+            {"mpn": "", "references": ["R9"]})
+        self.assertEqual((calls, out["findings"]), ([], []))
+        self.assertEqual(out["components_without_mpn"], 3)
+        self.assertEqual(notes, [
+            "Note: not checked, the MPN field is not recognised as a part number: C1, C2, R1"])
+
+    def test_no_note_when_nothing_is_left_unchecked(self):
+        _, calls, notes = self.run_bom({"mpn": "LM358DR", "references": ["U1"]},
+                                       {"mpn": "", "references": ["R9"]})
+        self.assertEqual((calls, notes), (["LM358DR"], []))
+
+    def test_number_without_digits_is_checked_beside_a_distributor_number(self):
+        for src in ("digikey", "mouser"):
+            with self.subTest(src):
+                out, calls, notes = self.run_bom(
+                    {"mpn": "USB-A-S-RA-TSMT", src: "2057-USB-ND", "references": ["J1"]})
+                self.assertIn(("2057-USB-ND", "USB-A-S-RA-TSMT"), calls)
+                self.assertEqual(out["components_without_mpn"], 0)
+                self.assertEqual([f["references"] for f in out["findings"]], [["J1"]])
+                self.assertEqual(notes, [])
+
+    def test_number_without_digits_alone_or_with_only_a_maker_is_named(self):
+        out, calls, notes = self.run_bom(
+            {"mpn": "USB-A-S-RA-TSMT", "references": ["J2"]},
+            {"mpn": "TBD", "manufacturer": "Acme", "digikey": " ", "references": ["J3"]})
+        self.assertEqual((calls, out["findings"]), ([], []))
+        self.assertEqual(out["components_without_mpn"], 2)
+        self.assertEqual(notes, [
+            "Note: not checked, the MPN field is not recognised as a part number: J2, J3"])
+
+    def test_a_value_word_or_code_beside_a_distributor_number_stays_skipped(self):
+        for mpn in ("DNP", "NC", "N/A", "C0G", "COG", "NPO", "100nF 50V", "1234"):
+            with self.subTest(mpn):
+                _, calls, notes = self.run_bom(
+                    {"mpn": mpn, "digikey": "2057-USB-ND", "references": ["J1"]})
+                self.assertEqual((calls, len(notes)), ([], 1))
+
+
+class DescriptionTest(unittest.TestCase):
+    def rows(self, mpn, replies, temp_range=None):
+        fns = {n: (lambda m, r=replies.get(n): dict(r) if r is not None else None)
+               for n in NAMES}
+        with mock.patch.object(lifecycle_engine, "query_lifecycle_lcsc", fns["lcsc"]), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_digikey", fns["digikey"]), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_element14", fns["element14"]), \
+                mock.patch.object(lifecycle_engine, "query_lifecycle_mouser", fns["mouser"]), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            out = lifecycle_engine.audit_bom(
+                {"bom": [{"mpn": mpn, "references": ["U1"]}]}, delay=0, temp_range=temp_range)
+        return {f["rule_id"]: f for f in out["findings"]}
+
+    def test_active_row_names_the_distributors_that_say_so(self):
+        f = self.rows("LM358DR", {"mouser": {"status": "Active"}, "digikey": {"status": "Active"},
+                                  "element14": {"status": None}})["LC-ACT"]
+        self.assertEqual(f["description"], "LM358DR is active per digikey, mouser.")
+
+    def test_active_row_of_a_field_with_alternatives(self):
+        f = self.rows("1012, 1012C", {"digikey": {"status": "Active"}})["LC-ACT"]
+        self.assertEqual(f["description"],
+                         "1012, 1012C is active per digikey. (checked as 1012, 1012C)")
+
+    def test_temperature_row_has_a_description_and_keeps_its_alert(self):
+        f = self.rows("LM358DR", {"digikey": {"status": "Active", "temp_min_c": 0,
+                                              "temp_max_c": 70}}, (-40, 85))["LT-001"]
+        self.assertEqual(f["description"], "LM358DR is rated 0 to 70°C (commercial); "
+                                           "the design needs -40 to 85°C.")
+        self.assertEqual(f["alert"], "Commercial (0 to 70°C) component in industrial "
+                                     "(-40 to 85°C) design")
 
 
 if __name__ == "__main__":

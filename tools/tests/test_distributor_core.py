@@ -31,6 +31,15 @@ class Inputs(unittest.TestCase):
                   "78M05", "78M09", "79M12", "78M05CDT", "L78M05ABDT-TR", "78M05 5V"):
             self.assertTrue(is_real_mpn(s), s)
 
+    def test_mpn_alternatives(self):
+        from distributor_core.inputs import mpn_alternatives
+        for field, want in (("1012, 1012C", ["1012", "1012C"]),
+                            ("LM358 / LM2904; TL072", ["LM358", "LM2904", "TL072"]),
+                            ("LM358, LM358", ["LM358, LM358"]), ("BAV99/215", ["BAV99/215"]),
+                            ("1012, LM358", ["1012, LM358"]), ("LM358, 10k", ["LM358, 10k"]),
+                            ("LM358, 4k7", ["LM358, 4k7"])):
+            self.assertEqual(mpn_alternatives(field), want, field)
+
     def test_mpn_list_skips_value_codes(self):
         import contextlib, io
         from distributor_core.inputs import load_mpn_list

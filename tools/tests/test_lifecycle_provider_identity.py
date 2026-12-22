@@ -4,7 +4,7 @@ current jlcsearch shape (top-level ``mfr``, no ``extra`` block).
 
 Canned bodies follow the distributor SKILL.md response shapes and go through
 the real query parsers; urlopen is replaced and sockets are refused."""
-import io, json, os, socket, sys, unittest
+import io, json, os, socket, sys, threading, unittest, urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -14,6 +14,21 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import lifecycle_engine  # noqa: E402
+
+
+class _Clock:
+    """Stands in for the time module: a sleep only moves the clock and is recorded."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.slept = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
 
 
 def _no_net(*a, **k):
@@ -56,11 +71,15 @@ class ProviderIdentityBase(unittest.TestCase):
     def setUp(self):
         self.bodies = {}
         self.requests = []
+        self.sent_at = []
+        self.clock = _Clock()
         env = {k: v for k, v in os.environ.items()
                if k not in ("DIGIKEY_CLIENT_ID", "DIGIKEY_CLIENT_SECRET",
                             "MOUSER_SEARCH_API_KEY", "MOUSER_PART_API_KEY", "ELEMENT14_API_KEY")}
         env.update(MOUSER_SEARCH_API_KEY="offline", ELEMENT14_API_KEY="offline")
         for p in (mock.patch.dict(os.environ, env, clear=True),
+                  mock.patch.object(lifecycle_engine, "time", self.clock),
+                  mock.patch.object(lifecycle_engine, "_mouser_ready_at", 0.0),
                   mock.patch.object(socket, "create_connection", _no_net),
                   mock.patch.object(socket.socket, "connect", _no_net),
                   mock.patch.object(lifecycle_engine, "_get_digikey_token",
@@ -71,6 +90,7 @@ class ProviderIdentityBase(unittest.TestCase):
 
     def _urlopen(self, req, timeout=None):
         self.requests.append(req)
+        self.sent_at.append((urllib.parse.urlsplit(req.full_url).hostname, self.clock.now))
         for key in ("digikey", "mouser", "element14", "jlcsearch"):
             if key in req.full_url:
                 if key not in self.bodies:
@@ -430,6 +450,89 @@ class NoAnswerTest(ProviderIdentityBase):
         self.assertIn("LCSC returns no lifecycle status", f["summary"])
         self.assertEqual(f["confidence"], "deterministic")
 
+
+
+class MouserIntervalTest(ProviderIdentityBase):
+    """Mouser allows 30 requests a minute, whatever delay the caller asked for."""
+
+    def setUp(self):
+        super().setUp()
+        lifecycle_engine._mouser_wait()  # an earlier request, just now
+        self.clock.slept.clear()
+
+    def gaps(self, host):
+        at = [t for h, t in self.sent_at if h == host]
+        return [b - a for a, b in zip(at, at[1:])]
+
+    def test_every_request_path_waits(self):
+        self.bodies["mouser"] = mo("LM358DR")
+        lifecycle_engine.query_lifecycle_mouser("LM358DR")
+        lifecycle_engine.query_lifecycle_mouser_pn("595-LM358DR", "LM358DR")
+        lifecycle_engine.find_alternatives("LM358DR", ["mouser"], delay=0)
+        self.assertEqual([s for s in self.clock.slept if s], [2.0, 2.0, 2.0])
+        self.assertEqual(self.gaps("api.mouser.com"), [2.0, 2.0])
+
+    def test_time_already_passed_counts(self):
+        self.clock.now += 1.5
+        lifecycle_engine.query_lifecycle_mouser("LM358DR")
+        self.clock.now += 5
+        lifecycle_engine.query_lifecycle_mouser("LM358DR")
+        self.assertEqual(self.clock.slept, [0.5])
+
+    def test_a_longer_delay_is_kept_and_adds_no_wait(self):
+        lifecycle_engine.audit_component("LM358DR", ["mouser"], delay=3.0)
+        self.assertEqual(self.clock.slept, [3.0])
+
+    def test_other_distributors_are_not_slowed(self):
+        self.bodies.update(digikey=dk("LM358DR"), element14=e14("LM358DR"),
+                           jlcsearch=lcsc("LM358DR"))
+        for _ in range(3):
+            lifecycle_engine.audit_component("LM358DR", ["digikey", "element14", "lcsc"], delay=0)
+        self.assertEqual(len(self.sent_at), 9)
+        self.assertEqual(sum(self.clock.slept), 0)
+
+    def test_no_key_means_no_wait(self):
+        os.environ.pop("MOUSER_SEARCH_API_KEY")
+        lifecycle_engine.query_lifecycle_mouser("LM358DR")
+        lifecycle_engine.find_alternatives("LM358DR", ["mouser"], delay=0)
+        self.assertEqual((self.clock.slept, self.sent_at), ([], []))
+
+    def test_two_threads_do_not_share_one_interval(self):
+        # The first thread is held inside its sleep until the second has reached the lock,
+        # or, were there no lock, its own sleep. A sleeper wakes at its own start + seconds.
+        clock, real_lock = self.clock, lifecycle_engine._mouser_lock
+        sleeping, second_arrived = threading.Event(), threading.Event()
+
+        class Lock:
+            def __enter__(self):
+                if sleeping.is_set():
+                    second_arrived.set()
+                real_lock.acquire()
+
+            def __exit__(self, *a):
+                real_lock.release()
+
+        def sleep(seconds):
+            wake = clock.now + seconds
+            if sleeping.is_set():
+                second_arrived.set()
+            else:
+                sleeping.set()
+                self.assertTrue(second_arrived.wait(10))
+            clock.now = max(clock.now, wake)
+
+        start = clock.now
+        with mock.patch.object(lifecycle_engine, "_mouser_lock", Lock()), \
+                mock.patch.object(clock, "sleep", sleep):
+            first = threading.Thread(target=lifecycle_engine._mouser_wait, daemon=True)
+            second = threading.Thread(target=lifecycle_engine._mouser_wait, daemon=True)
+            first.start()
+            self.assertTrue(sleeping.wait(10))
+            second.start()
+            first.join(10)
+            second.join(10)
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(clock.now - start, 4.0)
 
 
 class SuggestedAlternativesTest(ProviderIdentityBase):

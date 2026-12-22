@@ -147,6 +147,21 @@ class CallersTest(_Env):
     def test_spice_spec_fetcher(self):
         self._check(spice_spec_fetcher._get_digikey_token, lambda r: r)
 
+    def _check_malformed(self, get):
+        for body in (b"[]", b'""', b"5", b"null", b"not json", b'"\xff"', b"{}",
+                     b'{"access_token": ""}', b'{"access_token": 5}',
+                     b'{"access_token": null}', b'{"access_token": ["T1"]}'):
+            with self.subTest(body), \
+                    mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _Resp(body)):
+                self.assertIsNone(get())
+                self.assertFalse(os.path.exists(self.file), "cached")
+
+    def test_lifecycle_audit_malformed_response(self):
+        self._check_malformed(lifecycle_engine._get_digikey_token)
+
+    def test_spice_spec_fetcher_malformed_response(self):
+        self._check_malformed(spice_spec_fetcher._get_digikey_token)
+
 
 if __name__ == "__main__":
     unittest.main()

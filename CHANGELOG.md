@@ -37,6 +37,10 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - BOM manager: the LCSC order summary counts one board's parts; the JLCPCB BOM it writes lists designators, not quantities.
 - `edit_properties` and `sync_datasheet_urls` find Value, Footprint, Datasheet and Description in any letter case, as the BOM reader does, instead of adding a second property.
 - BOM manager: a multi-unit part is listed DNP when any of its units is DNP, as in KiCad's BOM.
+- Lifecycle audit: uses the datasheet sync's part-number test, so values such as `100nF 50V` are not queried; a part number without digits is checked when the part has a DigiKey or Mouser number, and parts left unchecked are named.
+- Lifecycle audit: Mouser requests are spaced at least 2 s apart (Mouser allows 30 a minute), whatever `--delay` is.
+- Lifecycle audit: active (LC-ACT) and temperature (LT-001) findings carry a description.
+- Lifecycle audit and the SPICE spec fetcher: a malformed DigiKey token response no longer crashes them or passes an empty token on.
 
 ## v3.0.3 — 2026-12-19
 
