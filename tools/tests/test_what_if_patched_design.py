@@ -4,7 +4,7 @@ patched findings without touching others that share their detection_id.
 Expected values are hand arithmetic (RC cutoff 1/(2*pi*R*C), divider Vin*Rb/(Rt+Rb) at the
 testbench's 3.3 V) or counted by hand from recorded analyzer output (dangrie158/AmpStation
 AmplifierBoard; celeritous STM32F745VE_Module REV1.0 -> REV1.1 EMC)."""
-import copy, json, math, os, shutil, subprocess, sys, tempfile, types, unittest
+import copy, io, json, math, os, shutil, subprocess, sys, tempfile, types, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -123,6 +123,40 @@ class SpiceSeesThePatchedDetection(unittest.TestCase):
         self.assertTrue(all(kw["model_options"].offline for _, kw in seen))
         self.assertEqual(res[("rc_filters", 0)]["r_ohms"], {"before": 1000.0, "after": 2000.0,
                                                            "delta_pct": 100.0})
+
+
+class SpiceNeedsNgspice(unittest.TestCase):
+    """--spice with another simulator says so once and simulates nothing."""
+
+    def _compare(self, backend):
+        calls = []
+        fake = types.ModuleType("simulate_subcircuits")
+        fake.simulate_subcircuits = lambda mini, **kw: calls.append(mini) or {}
+        stub_sim = types.ModuleType("spice_simulator")
+        stub_sim.detect_simulator = lambda name: backend
+        affected = [("rc_filters", 0, RC_R49, {}), ("voltage_dividers", 0, VD_R10, {})]
+        with mock.patch.dict(sys.modules, {"simulate_subcircuits": fake, "spice_simulator": stub_sim}), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            res = what_if._run_spice_comparison(affected, [RC_R49, VD_R10], {"findings": []})
+        return res, calls, err.getvalue()
+
+    def test_one_warning_and_no_run(self):
+        for name in ("ltspice", "xyce"):
+            with self.subTest(name):
+                res, calls, err = self._compare(types.SimpleNamespace(name=name))
+                self.assertEqual((res, calls), ({}, []))
+                self.assertEqual(err, "Warning: --spice runs its generated testbenches on ngspice only and "
+                                      f"{name} was selected; skipping --spice. Install ngspice or set "
+                                      "SPICE_SIMULATOR=ngspice.\n")
+
+    def test_ngspice_runs_each_detection_before_and_after(self):
+        _, calls, err = self._compare(types.SimpleNamespace(name="ngspice"))
+        self.assertEqual((len(calls), err), (4, ""))
+
+    def test_no_simulator_keeps_its_own_warning(self):
+        res, calls, err = self._compare(None)
+        self.assertEqual((res, calls), ({}, []))
+        self.assertEqual(err, "Warning: no SPICE simulator found, skipping --spice\n")
 
 
 @unittest.skipUnless(shutil.which("ngspice"), "ngspice not installed")

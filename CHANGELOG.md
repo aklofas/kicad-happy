@@ -57,6 +57,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A datasheet extraction scored below 60, or not scored, is named once in `diagnostics` when the lookup checks skip it.
 - `cross_verify`: a decoupling cap with no measured pad distance to an IC on its rail is measured against a fitted connector on that rail when the connector is nearer.
 - `what_if --suggest-fixes` proposes the feedback-divider fix for an inverting regulator's negative rail. It proposes none when the rail's name and the computed output have opposite signs.
+- `what_if.py --spice` with LTspice or Xyce selected says once that it needs ngspice, and how to select it, instead of repeating an internal warning per subcircuit.
 
 ## v3.0.3 — 2026-12-19
 

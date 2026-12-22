@@ -406,6 +406,12 @@ def _run_spice_comparison(affected: list, patched_dets: list,
         print("Warning: no SPICE simulator found, skipping --spice",
               file=sys.stderr)
         return {}
+    name = getattr(backend, "name", "ngspice")
+    if name != "ngspice":
+        print(f"Warning: --spice runs its generated testbenches on ngspice only and "
+              f"{name} was selected; skipping --spice. Install ngspice or set "
+              f"SPICE_SIMULATOR=ngspice.", file=sys.stderr)
+        return {}
 
     model_options = None
     if offline:
