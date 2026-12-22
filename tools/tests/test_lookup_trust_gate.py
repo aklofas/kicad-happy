@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "datasheets"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "datasheets" / "scripts"))
 
+import datasheet_verify  # noqa: E402
 import lookup_detectors  # noqa: E402
 from datasheet_types import Evidence, SpecValue  # noqa: E402
 from datasheet_types.trust_gating import best_for_design  # noqa: E402
@@ -200,6 +202,31 @@ class LimitRowTest(unittest.TestCase):
         """Datasheet reading: a pulse rating and a 125 C rating; the lower one is safe."""
         rows = [_sv(max=7.0, condition="t < 10 ms"), _sv(max=6.5, condition="TA = 125 °C")]
         self.assertEqual(self._am(rows, 6.8), [6.5])
+
+    def test_a_current_rating_among_the_pin_rows_is_no_voltage_limit(self):
+        """Datasheet reading: a pin's table gives 4.0 V and 25 mA; 3.3 V is inside it, 5 V is not."""
+        for rows in ([_sv(max=4.0, condition="TJ = 125°C"), _sv(unit="A", max=0.025)],
+                     [_sv(max=4.0, condition="DC, or t < 1 s overshoot"),
+                      _sv(unit="A", max=0.025, condition="peak")],
+                     [_sv(unit="A", max=0.025), _sv(max=4.0)]):
+            with self.subTest(rows=[(r.unit, r.condition) for r in rows]):
+                self.assertEqual(self._am([], 3.3, pin_rows=rows), [])
+                self.assertEqual(self._am([], 5.0, pin_rows=rows), [4.0])
+
+    def test_a_pin_with_only_a_current_rating_has_no_voltage_limit(self):
+        """Datasheet reading: 25 mA into the pin says nothing about its voltage; the part's
+        supply rating still does."""
+        rows = [_sv(unit="A", max=0.025)]
+        self.assertEqual(self._am([], 3.3, pin_rows=rows), [])
+        self.assertEqual(self._am([_sv(max=4.0)], 5.0, pin_rows=rows), [4.0])
+
+    def test_a_pin_rating_without_a_unit_is_read_as_volts(self):
+        """Oracle: datasheet_verify, which reads the same list in the same run."""
+        for unit, expect in ((None, [3.0]), ("", [3.0]), ("V", [3.0]), ("A", []), ("v", []), ("Volts", [])):
+            with self.subTest(unit=unit):
+                self.assertEqual(self._am([], 3.3, pin_rows=[_sv(unit=unit, max=3.0)]), expect)
+                picked = datasheet_verify._pick_spec_max([{"unit": unit, "max": 3.0}], voltage_only=True)
+                self.assertEqual([] if picked is None else [picked], expect)
 
     def test_a_row_without_a_maximum_does_not_hide_the_limit(self):
         """Datasheet reading: 9 V is above the only maximum given; -0.3 V is the minimum."""

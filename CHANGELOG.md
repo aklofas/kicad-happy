@@ -59,6 +59,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - `what_if --suggest-fixes` proposes the feedback-divider fix for an inverting regulator's negative rail. It proposes none when the rail's name and the computed output have opposite signs.
 - `what_if.py --spice` with LTspice or Xyce selected says once that it needs ngspice, and how to select it, instead of repeating an internal warning per subcircuit.
 - Datasheet sync (DigiKey, Mouser): a datasheet renamed to its descriptive file name is recorded in the manifest at once; a run that then stopped on an authentication error left the manifest naming the old file.
+- AM-001 no longer compares a pin's voltage with a current rating listed among the pin's absolute maximum ratings.
 
 ## v3.0.3 — 2026-12-19
 

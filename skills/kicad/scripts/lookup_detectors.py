@@ -138,8 +138,10 @@ def detect_absolute_max_violations(ctx, rail_voltages: dict) -> list[dict]:
             limits = [sv.max] if sv is not None and sv.max is not None else []
 
             # A per-pin absolute_max applies with or without a domain limit; the
-            # stricter of the two wins.
-            pin_specs = getattr(pin, "absolute_max", None)
+            # stricter of the two wins. The list may hold current ratings too; the unit
+            # test is datasheet_verify._pick_spec_max's.
+            pin_specs = [s for s in getattr(pin, "absolute_max", None) or []
+                         if s.unit in (None, "", "V")]
             if has_data(pin_specs):
                 pin_sv = best_for_design(pin_specs, min_confidence="medium", worst="max")
                 if pin_sv is not None and pin_sv.max is not None:
