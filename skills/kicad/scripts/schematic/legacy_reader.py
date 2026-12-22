@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from kicad_core.sexp import find_all, net_name_escape, parse_file
-from kicad_core.coords import to_iu
+from kicad_core.coords import segment_hit_iu, to_iu
 from kicad_core.values import _MIL_MM, snap_to_mil_grid as _snap_mil
 from kicad_core.classify import classify_component
 from kicad_core.diagnostics import record
@@ -715,8 +715,39 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
     return symbols, resolution_info
 
 
+# Built-in two-pin symbols with no polarity: either pin may take either end.
+_UNPOLARIZED_TWO_PIN = frozenset({
+    "R", "C", "L", "INDUCTOR", "R_Small", "C_Small", "L_Small", "INDUCTOR_SMALL",
+    "CRYSTAL", "Crystal", "SW_PUSH", "SW_Push",
+})
+# Half pin spans of the stock two-pin symbols across KiCad 4/5 libraries, in mils.
+_TWO_PIN_HALF_SPANS = (100, 150, 200, 250, 300)
+
+
+def _wire_runs(segments: list[tuple], junctions: list[tuple[int, int]]) -> dict:
+    """Map each wire endpoint to one endpoint that stands for its wire run.
+
+    Wires that meet end to end, or at a junction lying on one of them, are one
+    run.  ``segments`` are (end, end) pairs and ``junctions`` points, in IU.
+    """
+    lead: dict[tuple[int, int], tuple[int, int]] = {}
+
+    def find(k):
+        while lead.setdefault(k, k) != k:
+            k = lead[k]
+        return k
+
+    for a, b in segments:
+        lead[find(a)] = find(b)
+    for j in junctions:
+        on = [a for a, b in segments if segment_hit_iu(j, a, b, 0)]
+        for a in on[1:]:
+            lead[find(a)] = find(on[0])
+    return {k: find(k) for k in lead}
+
+
 def _snap_pins_to_wires(components: list[dict], wires: list[dict],
-                        occupied: list[dict]) -> None:
+                        occupied: list[dict], junctions: list[dict]) -> None:
     """Snap built-in fallback pins to nearby free wire endpoints.
 
     Legacy KiCad standard library pin offsets vary between versions (±100, ±150,
@@ -726,12 +757,29 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
     those within _MAX_SNAP_DIST of the component center, roughly in the pin's
     direction.
 
+    A built-in pin that already sits on a power symbol, a parsed-library pin, a
+    label, a no-connect marker (the ``occupied`` points: dicts with x, y, _sheet)
+    or a junction is where the drawing connects it, and stays.  That holds for
+    a junction with no wire under it too: it marks the pin of a part that has
+    no pins here.  Another built-in pin at the same point does not count:
+    built-in offsets are wrong often enough that such a meeting is an accident.
+
+    An unpolarized two-pin symbol with both pins off every connection is first
+    fitted whole: along the horizontal and the vertical through its centre, at
+    each stock half span, both pins must land exactly on two free wire endpoints.
+    The fit is used only when exactly one such placement exists, its two
+    endpoints are not on one wire run (which would short the part to itself)
+    and no other component's fit wants either endpoint.
+
     A wire endpoint held by a parsed-library pin, a built-in pin that sits on
-    it, a power symbol or one of the ``occupied`` points (labels and no-connect
-    markers: dicts with x, y, _sheet) is never a target.  Each free endpoint
-    takes at most one pin: when several pins want the same endpoint the nearest
-    pin wins (ties in component order) and the others stay where they are.
-    Pins from parsed libraries are where KiCad puts them and never move.
+    it, a power symbol or one of the ``occupied`` points is never a target.  Each
+    free endpoint takes at most one pin: when several pins want the same endpoint
+    the nearest pin wins (ties in component order) and the others stay where they
+    are.  A pin that stays on its connection takes part with the endpoint it
+    would otherwise have moved to and, when it wins, keeps that endpoint empty.
+    A pin nearer to an endpoint that went to a fitted part than to any free
+    endpoint moves only to another endpoint of the same wire run, and otherwise
+    stays.  Pins from parsed libraries are where KiCad puts them and never move.
     """
     _MAX_SNAP_DIST = 12.0  # mm (~470 mils) — covers all standard symbols
     def key(x, y):
@@ -759,6 +807,75 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
                     held.setdefault(sheet, set()).add(sk)
     for pt in occupied:
         held.setdefault(pt.get("_sheet", 0), set()).add(key(pt["x"], pt["y"]))
+    junction_pts = {(pt.get("_sheet", 0), key(pt["x"], pt["y"])) for pt in junctions}
+
+    def connected(sheet, pin):
+        # off a wire end, a held point is a power symbol, a library pin, a label or a marker
+        sk = key(pin["x"], pin["y"])
+        return (sk in wire_eps_by_sheet.get(sheet, ()) or sk in held.get(sheet, ())
+                or (sheet, sk) in junction_pts)
+
+    def sq_dist(a, b):
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+
+    runs: dict[int, dict] = {}
+
+    def run_of(sheet, x, y):
+        # the wire run of a wire endpoint, worked out for a sheet when first asked
+        if sheet not in runs:
+            runs[sheet] = _wire_runs(
+                [(key(w["x1"], w["y1"]), key(w["x2"], w["y2"]))
+                 for w in wires if w.get("_sheet", 0) == sheet],
+                [k for s, k in junction_pts if s == sheet])
+        return runs[sheet][key(x, y)]
+
+    # whole-symbol fits: (component, sheet, the endpoints of its first and second pin)
+    fits = []
+    claims: dict[tuple[int, tuple[int, int]], int] = {}
+    for comp in components:
+        pins = comp.get("pins") or []
+        if (comp.get("_pin_source") != "builtin" or len(pins) != 2
+                or comp.get("lib_id", "").split(":")[-1] not in _UNPOLARIZED_TWO_PIN):
+            continue
+        sheet = comp.get("_sheet", 0)
+        if connected(sheet, pins[0]) or connected(sheet, pins[1]):
+            continue
+        cx, cy = comp["x"], comp["y"]
+        wire_set = wire_eps_by_sheet.get(sheet, ())
+        blocked = held.get(sheet, ())
+        found = []
+        for ax, ay in ((1, 0), (0, 1)):
+            for half in _TWO_PIN_HALF_SPANS:
+                low, high = ((_snap_mil(cx + sign * ax * half * _M),
+                              _snap_mil(cy + sign * ay * half * _M)) for sign in (-1, 1))
+                if all(key(*e) in wire_set and key(*e) not in blocked for e in (low, high)):
+                    found.append(((ax, ay), low, high))
+        if len(found) != 1:
+            continue
+        (ax, ay), low, high = found[0]
+        if run_of(sheet, *low) == run_of(sheet, *high):
+            # both pins on one wire run would short the part to itself
+            continue
+        # Along the symbol's own axis the first pin keeps its side.  Across it, a symbol
+        # drawn with its first pin on top has that pin on the left, one drawn with it on
+        # the left has it at the bottom, and so on round: measured against board pad
+        # nets, this turn is right far more often than the opposite one.
+        centre, first = key(cx, cy), key(pins[0]["x"], pins[0]["y"])
+        ox, oy = first[0] - centre[0], first[1] - centre[1]
+        side = ox * ax + oy * ay or oy * ax - ox * ay
+        ends = (high, low) if side > 0 else (low, high)
+        fits.append((comp, sheet, ends))
+        for e in ends:
+            claims[(sheet, key(*e))] = claims.get((sheet, key(*e)), 0) + 1
+    fitted: set[tuple[int, tuple[int, int]]] = set()
+    for comp, sheet, ends in fits:
+        if any(claims[(sheet, key(*e))] != 1 for e in ends):
+            continue
+        for pin, (ex, ey) in zip(comp["pins"], ends):
+            pin["x"] = ex
+            pin["y"] = ey
+            fitted.add((sheet, key(ex, ey)))
+        comp["_pin_source"] = "snapped_to_wire"
 
     free_pts_by_sheet: dict[int, list[tuple[float, float]]] = {}
     for w in wires:
@@ -767,8 +884,9 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
             if key(x, y) not in held.get(sheet, ()):
                 free_pts_by_sheet.setdefault(sheet, []).append((x, y))
 
-    # each unmatched built-in pin's nearest acceptable endpoint:
-    # (distance from the pin, comp index, pin index, sheet, endpoint)
+    # each built-in pin off every wire end and its nearest acceptable endpoint:
+    # (distance from the pin, comp index, pin index, sheet, endpoint, whether the
+    # pin sits on a connection and stays)
     wanted = []
     for ci, comp in enumerate(components):
         if comp.get("_pin_source") != "builtin":
@@ -776,14 +894,16 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
         if comp.get("type") in ("power_symbol", "power_flag", "flag"):
             continue
         sheet = comp.get("_sheet", 0)
-        wire_set = wire_eps_by_sheet.get(sheet, set())
         free_list = free_pts_by_sheet.get(sheet, [])
         cx, cy = comp["x"], comp["y"]
         for pi, pin in enumerate(comp.get("pins") or []):
-            if key(pin["x"], pin["y"]) in wire_set:
+            at = key(pin["x"], pin["y"])
+            if at in wire_eps_by_sheet.get(sheet, ()):
                 continue
             opx, opy = pin["x"] - cx, pin["y"] - cy
             best = None
+            # acceptable endpoints a fitted part took: (squared distance, wire run)
+            gone = []
             for wx, wy in free_list:
                 dx = wx - cx
                 dy = wy - cy
@@ -792,20 +912,37 @@ def _snap_pins_to_wires(components: list[dict], wires: list[dict],
                 # only endpoints roughly in the direction of the computed pin
                 if not (dx * opx + dy * opy > 0 or (opx == 0 and opy == 0)):
                     continue
+                if (sheet, key(wx, wy)) in fitted:
+                    gone.append((sq_dist(at, key(wx, wy)), run_of(sheet, wx, wy)))
+                    continue
                 d = ((wx - pin["x"]) ** 2 + (wy - pin["y"]) ** 2) ** 0.5
                 if best is None or d < best[0]:
                     best = (d, (wx, wy))
-            if best is not None:
-                wanted.append((best[0], ci, pi, sheet, best[1]))
+            if best is None:
+                continue
+            if gone:
+                # When an endpoint that went to a fitted part is nearer than every free
+                # one, the pin may go on only to an endpoint of that same wire run, which
+                # is the same net; one on another run would join it to something else,
+                # so there it stays.
+                near = min(d2 for d2, _run in gone)
+                if (near < sq_dist(at, key(*best[1]))
+                        and run_of(sheet, *best[1]) not in {run for d2, run in gone if d2 == near}):
+                    continue
+            wanted.append((best[0], ci, pi, sheet, best[1], connected(sheet, pin)))
 
     # A pin that loses its endpoint does not fall back to a farther one: the
     # winner is the likelier owner and the loser's offset is likely wrong.
+    # A pin that stays on its connection takes part and wins like any other,
+    # without moving, so that its endpoint is not left for a farther pin.
     taken: set[tuple[int, tuple[int, int]]] = set()
-    for _d, ci, pi, sheet, (wx, wy) in sorted(wanted, key=lambda w: w[:3]):
+    for _d, ci, pi, sheet, (wx, wy), stays in sorted(wanted, key=lambda w: w[:3]):
         end = (sheet, key(wx, wy))
         if end in taken:
             continue
         taken.add(end)
+        if stays:
+            continue
         comp = components[ci]
         pin = comp["pins"][pi]
         pin["x"] = _snap_mil(wx)

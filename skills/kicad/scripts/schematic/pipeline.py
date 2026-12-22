@@ -1114,9 +1114,10 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     _record_library_gaps(all_components, missing_libs, projects, parse_diagnostics)
 
     # built-in fallback pin offsets differ between KiCad library
-    # versions, so a built-in pin that misses every wire end moves to the
-    # nearest free one on its sheet.  Pins from parsed libraries never move.
-    _snap_pins_to_wires(all_components, all_wires, all_labels + all_no_connects)
+    # versions, so a built-in pin that misses every connection moves to the
+    # nearest free wire end on its sheet.  Pins from parsed libraries never move.
+    _snap_pins_to_wires(all_components, all_wires, all_labels + all_no_connects,
+                        all_junctions)
 
     # Extract power symbols (preserve _sheet so build_net_map keeps coordinate
     # spaces separate — without it, power symbols from sub-sheets all land in
