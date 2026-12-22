@@ -387,7 +387,8 @@ def generate_bom(symbols: list[dict], convention: dict,
 
         # KiCad's BOM marks a part DNP when any unit it lists is
         # (FIELDS_EDITOR_GRID_DATA_MODEL::GetValue). A reference two parts share (a unit placed
-        # twice, units of different symbols) keeps its first symbol's flag
+        # twice, units of different symbols) keeps its first symbol's flag; KiCad marks it DNP
+        # when either is
         dnp = bool(sym["dnp"])
         if (multi_unit and len({u.get("unit", 1) for u in units}) == len(units)
                 and len({u.get("lib_id") for u in units}) == 1):

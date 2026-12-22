@@ -149,10 +149,18 @@ BOARDS = {
     # KiCad holds a length within INT_MAX - 10 nm (about 2.1 m): this one reaches through
     # the board
     "back counterbore 1e305": (_board(_cb("back", "1e305")), 2),
+    # that limit, not a lower one: at 179.8 degrees the cut is 1590 mm narrower at In1.Cu,
+    # 1.3875 mm from the back face, so 1600 mm is still open there and 1500 mm is not
+    "back countersink 1600, depth 1.5, angle 179.8, In1 link": (
+        _board("(back_post_machining countersink (size 1600) (depth 1.5) (angle 179.8))",
+               link="In1.Cu"), 1),
+    "back countersink 1500, depth 1.5, angle 179.8, In1 link": (
+        _board("(back_post_machining countersink (size 1500) (depth 1.5) (angle 179.8))",
+               link="In1.Cu"), 0),
     # an angle beyond the int range is held at INT_MAX tenths of a degree
     "back countersink 0.5, angle 1e12": (
         _board("(back_post_machining countersink (size 0.5) (angle 1e12))"), 1),
-    # KiCad's int arithmetic leaves its range and it cuts nothing: the depth derived from a
+    # KiCad 10's int arithmetic leaves its range and it cuts nothing: the depth derived from a
     # 2.1 m countersink at 0.1 degree, and an angle whose tenths do not fit a long long
     "back countersink 1e305, angle 0.1": (
         _board("(back_post_machining countersink (size 1e305) (angle 0.1))"), 0),
@@ -259,6 +267,10 @@ class PostMachiningKnockouts(unittest.TestCase):
                     "back counterbore 0.1525004", "back counterbore 0.1525005",
                     "back countersink 0.5, angle 0.05", "back counterbore 1e305",
                     "back countersink 0.5, angle 1e12")
+
+    def test_length_limit_is_kicads(self):
+        self._check("back countersink 1600, depth 1.5, angle 179.8, In1 link",
+                    "back countersink 1500, depth 1.5, angle 179.8, In1 link")
 
     def test_arithmetic_beyond_the_int_range_cuts_nothing(self):
         self._check("back countersink 1e305, angle 0.1", "back countersink 0.5, angle 1e305",

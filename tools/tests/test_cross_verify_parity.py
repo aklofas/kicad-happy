@@ -190,22 +190,28 @@ class DecouplingPlacementTest(unittest.TestCase):
         return [(r["ic_ref"], r["distance_mm"], r["status"]) for r in res]
 
     def test_cap_beside_a_connector_on_its_rail_is_measured_to_it(self):
+        """Analytic: the centres are 1 mm apart, U1's 41 mm."""
         self.assertEqual(self._with_connector(40), [("J1", 1.0, "pass")])
 
     def test_farther_connector_does_not_replace_the_ic(self):
+        """Analytic: J1's centre is 49 mm away, U1's 41 mm."""
         self.assertEqual(self._with_connector(90), [("U1", 41.0, "info")])
 
     def test_connector_that_is_no_load_is_not_measured(self):
+        """Analytic: a connector not fitted, not on the board or on another rail draws nothing
+        from this one."""
         for conn in ({"dnp": True}, {"on_board": False}, {"rail": "+5V"}):
             with self.subTest(**conn):
                 self.assertEqual(self._with_connector(40, **conn), [("U1", 41.0, "info")])
 
     def test_pad_distance_to_an_ic_wins_over_a_connector(self):
+        """Oracle: the PCB analysis's pad distance, 7 mm, which a centre distance does not replace."""
         near = [{"ic": "U1", "nearby_caps": [{"cap": "C1", "distance_mm": 7.0}]}]
         self.assertEqual(self._with_connector(40, near), [("U1", 7.0, "warning")])
 
     def test_connector_is_not_measured_when_another_ic_is_nearer_than_the_pad_distance(self):
-        # U1 has a pad distance to C3; FLASH1's centre is nearer and names the row, not J1.
+        """Analytic: C3's pad distance to U1 is 7 mm and FLASH1's centre is 2 mm away, so FLASH1
+        names the row, not J1."""
         sch = _decoupling_sch()
         sch["components"] += [_c("FLASH1", "/F1", ctype="ic", pin_nets={"8": "+3V3"}),
                               _c("J1", "/J1", ctype="connector", pin_nets={"1": "+3V3"})]

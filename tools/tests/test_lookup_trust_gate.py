@@ -254,6 +254,7 @@ class LimitRowTest(unittest.TestCase):
         self.assertEqual(self._ov([_sv(min=2.7, condition="pulse"), _sv(min=0, max=5.5)], 0.0), [])
 
     def test_unconditioned_rows_keep_the_datasheet_order(self):
+        """Datasheet reading: with no condition to tell two rows apart, the table's first."""
         self.assertEqual(self._am([_sv(max=4.0), _sv(max=3.6)], 5.0), [4.0])
 
     def test_recommended_range_reads_the_25c_row(self):
@@ -309,6 +310,9 @@ class LimitRowTest(unittest.TestCase):
 
 
 class BestForDesignTest(unittest.TestCase):
+    """Oracle: best_for_design's documented choice: the 25 C DC row, else the worst case, the
+    first of equals, among trusted rows that give the bound as a finite number."""
+
     def _row(self, confidence, **values):
         return SpecValue(unit="V", evidence=Evidence(page=1, confidence=confidence, method="table"),
                          **values)

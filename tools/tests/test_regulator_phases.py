@@ -250,6 +250,7 @@ class RegulatorPhases(unittest.TestCase):
         self.assertIn("pdf_missing", entries[0]["message"])
 
     def test_low_or_missing_score_is_named_once_in_diagnostics(self):
+        """Oracle: trust_gating.FACTS_MIN_SCORE, 60; one entry a part however often it is read."""
         for quality, why in ((40, "quality 40 below 60"), (59, "quality 59 below 60"), (None, "not scored")):
             sink = []
             facts = SimpleNamespace(quality=quality, stale=False, _cache_context=None)
@@ -263,6 +264,7 @@ class RegulatorPhases(unittest.TestCase):
                                   ("LowScoreExtraction", f"TPS2: extraction {why}")])
 
     def test_score_of_60_adds_no_diagnostic(self):
+        """Oracle: trust_gating.FACTS_MIN_SCORE, 60, is itself trusted."""
         sink = []
         facts = SimpleNamespace(quality=60, stale=False, _cache_context=None)
         with patch("datasheet_types.lookup", return_value=facts):

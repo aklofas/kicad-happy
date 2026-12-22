@@ -15,13 +15,13 @@ PTS = ('(pts (arc (start 0 5) (mid 1.4645 1.4645) (end 5 0)) (xy 45 0) '
 
 
 def _board(body):
-    d = tempfile.mkdtemp()
-    p = os.path.join(d, "b.kicad_pcb")
-    with open(p, "w", encoding="utf-8") as f:
-        f.write('(kicad_pcb (version 20240108) (generator "pcbnew")\n'
-                '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
-                '(net 0 "")\n' + body + ')\n')
-    return p
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "b.kicad_pcb")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write('(kicad_pcb (version 20240108) (generator "pcbnew")\n'
+                    '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
+                    '(net 0 "")\n' + body + ')\n')
+        return read_board(p)
 
 
 class TestPolygonArcs(unittest.TestCase):
@@ -45,7 +45,7 @@ class TestPolygonArcs(unittest.TestCase):
 
     def test_outline_gr_poly_with_arcs(self):
         body = '(gr_poly %s (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))\n' % PTS
-        o = read_board(_board(body)).outline
+        o = _board(body).outline
         self.assertTrue(o["edges"])
         bb = o["bounding_box"]
         self.assertAlmostEqual(bb["max_x"] - bb["min_x"], 50.0, places=2)
@@ -59,7 +59,7 @@ class TestPolygonArcs(unittest.TestCase):
         body = ('(zone (net 0) (net_name "") (layer "F.Cu") (hatch edge 0.5)\n'
                 '(polygon (pts (xy 0 0) (xy 6 0) (arc (start 6 0) (mid %.6f %.6f) (end 10 4)) '
                 '(xy 10 10) (xy 0 10))))\n' % (mx, my))
-        z = read_board(_board(body)).zones[0]
+        z = _board(body).zones[0]
         expected = 100.0 - r * r * (1 - math.pi / 4)
         self.assertAlmostEqual(z["outline_area_mm2"], expected, delta=0.01)
 
@@ -67,7 +67,7 @@ class TestPolygonArcs(unittest.TestCase):
     def _courtyard(pts):
         body = ('(footprint "X" (layer "F.Cu") (at 100 100) (property "Reference" "U1")\n'
                 '(fp_poly %s (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd")))\n' % pts)
-        return read_board(_board(body)).footprints[0]
+        return _board(body).footprints[0]
 
     def test_courtyard_fp_poly_with_an_arc(self):
         # a semicircle of radius 1 about the footprint origin closes the right side
@@ -134,7 +134,7 @@ class TestIncompletePolygonArcs(unittest.TestCase):
         """(board, its geometry, what reading it printed on stderr)"""
         printed = io.StringIO()
         with contextlib.redirect_stderr(printed):
-            b = read_board(_board(SHAPES[shape].format(pts=SQUARE % arc)))
+            b = _board(SHAPES[shape].format(pts=SQUARE % arc))
         with contextlib.redirect_stderr(io.StringIO()):
             rule_areas = extract_footprint_rule_areas(b.root)
         return b, (b.zones, b.zone_fills._fills, b.outline, b.footprints, b.graphics,

@@ -214,6 +214,8 @@ def detect(tmp, files, schematic="", pcb=""):
 
 @unittest.skipIf(os.name == "nt" or not shutil.which("bash"), "runs the bash entrypoint")
 class DetectProjectTest(unittest.TestCase):
+    """Oracle: the selection order documented in github-action.md, "Which files are reviewed"."""
+
     def _picks(self, files, want_sch, want_pcb, **inputs):
         with tempfile.TemporaryDirectory() as tmp:
             r, got_sch, got_pcb = detect(tmp, files, **inputs)

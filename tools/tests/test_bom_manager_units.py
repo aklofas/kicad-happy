@@ -137,8 +137,9 @@ class PopulateField(unittest.TestCase):
 
 
 class AnyUnitDnp(unittest.TestCase):
-    """A part is DNP when any unit KiCad's BOM lists is; a shared reference keeps its first
-    symbol's flag.  The part cases (U1, U4, U5) are kicad-cli 10.0.8 BOM results."""
+    """Oracle: `kicad-cli sch export bom` 10.0.8 and 10.0.9, which mark a multi-unit part DNP
+    when any unit in the BOM is.  KiCad also marks a reference used twice DNP when either copy
+    is; there bom_manager differs on purpose and keeps the first symbol's flag."""
     bom = UnitsAndDnp.bom
 
     def dnp(self, *symbols, ref="U1"):

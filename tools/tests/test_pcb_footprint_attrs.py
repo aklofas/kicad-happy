@@ -148,6 +148,9 @@ class PadPropertyAndFootprintVersion(unittest.TestCase):
 
 
 class CornerRatio(unittest.TestCase):
+    """Oracle: KiCad's default corner ratio, 0.25, for a pad that gives none. KiCad refuses a
+    file whose ratio is not a number, so there the pad reads as one that gives none."""
+
     def _read(self, extra):
         pad = f'(pad "1" smd roundrect (at 0 0) (size 1 1) (layers "F.Cu"){extra})'
         diagnostics = []

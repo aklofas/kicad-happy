@@ -22,6 +22,9 @@ def _targets(rail, vout, **fb):
 
 
 class NegativeRailTest(unittest.TestCase):
+    """Analytic: |Vout| = Vref / ratio with Vref 1.2 V, so 30k / 10k (0.25) gives 4.8 V and 5 V
+    needs 0.24, or 1 - 0.24 = 0.76 where the reference sits across the upper resistor."""
+
     def test_negative_rail_mismatch_is_fixable(self):
         self.assertEqual(_targets("-5V", -4.8), [0.24])
         self.assertIn("error 4.0%", _scan_fixable(_signal("-5V", -4.8))[0]["issue"])

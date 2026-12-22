@@ -168,6 +168,8 @@ class CliSnapshotTest(unittest.TestCase):
         self.assertIn("gerber.json dropped", r.stderr)
 
     def test_absolute_gerber_folder_is_recorded_as_given(self):
+        """Oracle: the path on the command line; it already names the files from any folder, and
+        collapsing its ".." as text could name another one."""
         proj, ad, rid = self._base()
         os.mkdir(os.path.join(proj, "sub"))
         given = os.path.join(proj, "sub", "..", "gerbers")
