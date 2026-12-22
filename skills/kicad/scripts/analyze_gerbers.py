@@ -34,7 +34,7 @@ from envelopes.gerber import GerberEnvelope  # noqa: E402
 from schema_codec import emit_schema  # noqa: E402
 from inputs_builder import build_inputs, build_compat  # noqa: E402
 from capability_mode import get_capability_mode_ref, project_cache_dir  # noqa: E402
-from kicad_core.fileio import atomic_write_text, json_loads  # noqa: E402
+from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_loads  # noqa: E402
 from kicad_core.diagnostics import record as record_diagnostic  # noqa: E402
 from kicad_core.cli import (add_compact_arg, add_only_deterministic_arg, add_output_arg,  # noqa: E402
                             add_schema_arg, add_stage_audience_args, add_text_arg, utf8_text_stdout)
@@ -2226,12 +2226,7 @@ def main(argv: list[str] | None = None) -> int:
             elif p.suffix.lower() == ".txt" and _is_excellon_file(p):
                 _gerber_files.append(p)
     # Resolve canonical analysis_dir ONCE.
-    if args.analysis_dir:
-        _analysis_dir = Path(args.analysis_dir)
-    elif args.output:
-        _analysis_dir = Path(args.output).parent
-    else:
-        _analysis_dir = Path("analysis")
+    _analysis_dir = analysis_dir_for(args.analysis_dir, args.output, "analysis")
 
     # Resolve capability_mode_ref BEFORE build_inputs.
     # Gerbers run from the project folder itself hold datasheets/ there, not one level up.

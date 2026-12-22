@@ -21,6 +21,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - ADC resolution: `AD7606C_18` and `AD7606C 18` read as 18-bit, and MAX11606 to MAX11609 as 10-bit.
 - LR-001 no longer reports a missing current-limiting resistor on the other LEDs of a string wired backwards across a rail.
 - Install guide: the Python-version section names the `TypeError` that Python 3.9 raises.
+- With `-o /dev/stdout` the analyzers keep their analysis folder in `./analysis`, as without `-o`, instead of trying to write into `/dev`.
 
 ## v3.0.3 — 2026-12-19
 

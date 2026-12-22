@@ -13,7 +13,7 @@ from envelopes.pcb import PCBEnvelope
 from schema_codec import emit_schema
 from inputs_builder import build_inputs, build_compat
 from capability_mode import get_capability_mode_ref, project_cache_dir
-from kicad_core.fileio import atomic_write_text, json_load, json_output
+from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_load, json_output
 from kicad_core.cli import (add_compact_arg, add_config_arg, add_only_deterministic_arg,
                             add_output_arg, add_schema_arg, add_stage_audience_args, add_text_arg,
                             utf8_text_stdout)
@@ -81,12 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     # Build inputs provenance block.
     # Resolve canonical analysis_dir ONCE (used for capability_mode_ref);
     # --analysis-dir takes precedence over the output file's directory.
-    if args.analysis_dir:
-        _analysis_dir = Path(args.analysis_dir)
-    elif args.output:
-        _analysis_dir = Path(args.output).parent
-    else:
-        _analysis_dir = Path(analysis_cfg.get("output_dir") or "analysis")
+    _analysis_dir = analysis_dir_for(args.analysis_dir, args.output,
+                                     analysis_cfg.get("output_dir") or "analysis")
 
     # Resolve capability_mode_ref BEFORE build_inputs so inputs.run_id ==
     # capability_mode_ref.run_id.

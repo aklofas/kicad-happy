@@ -116,6 +116,53 @@ class WriteDerivedOutput(unittest.TestCase):
             self.assertEqual(os.path.basename(out), "gerber.json")
 
 
+class AnalysisFolder(unittest.TestCase):
+    """Where a CLI keeps its analysis folder: --analysis-dir, else beside the --output file, else
+    the default, also when --output names something with no folder of its own."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.d = td.name
+
+    def _dir(self, output, analysis_dir=None):
+        from kicad_core.fileio import analysis_dir_for
+        return analysis_dir_for(analysis_dir, output, "analysis")
+
+    def test_output_file_uses_its_folder(self):
+        existing = os.path.join(self.d, "old.json")
+        Path(existing).write_text("{}", encoding="utf-8")
+        for output in (existing, os.path.join(self.d, "new.json")):
+            with self.subTest(output=output):
+                self.assertEqual(self._dir(output), Path(self.d))
+        missing_folder = os.path.join(self.d, "a", "..", "b", "new.json")
+        self.assertEqual(self._dir(missing_folder), Path(missing_folder).parent)
+        self.assertEqual(self._dir("new.json"), Path("."))
+
+    def test_existing_directory_uses_the_default(self):
+        self.assertEqual(self._dir(self.d), Path("analysis"))
+        self.assertEqual(self._dir(self.d + os.sep), Path("analysis"))
+
+    def test_no_output_uses_the_default(self):
+        self.assertEqual(self._dir(None), Path("analysis"))
+
+    def test_analysis_dir_wins(self):
+        self.assertEqual(self._dir(self.d, os.path.join(self.d, "A")), Path(self.d, "A"))
+
+    @unittest.skipIf(os.name == "nt", "/dev names, FIFOs and symlinks")
+    def test_stream_names_and_fifos_use_the_default(self):
+        fifo = os.path.join(self.d, "fifo")
+        os.mkfifo(fifo)
+        for output in ("/dev/stdout", "/dev/stderr", "/dev/null", "/dev/fd/1",
+                       "/proc/self/fd/1", fifo):
+            with self.subTest(output=output):
+                self.assertEqual(self._dir(output), Path("analysis"))
+        # A link is replaced by a regular file, so the output lands beside it
+        link = os.path.join(self.d, "link.json")
+        os.symlink(fifo, link)
+        self.assertEqual(self._dir(link), Path(self.d))
+
+
 @unittest.skipIf(os.name == "nt", "symlinks")
 class RefusedPrimaryOverwrite(unittest.TestCase):
     def test_refused_current_run_copy_is_not_reported_as_updated(self):

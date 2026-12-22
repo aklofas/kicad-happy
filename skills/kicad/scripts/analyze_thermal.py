@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from envelopes.thermal import ThermalEnvelope  # noqa: E402
 from schema_codec import emit_schema
 from inputs_builder import build_inputs, build_upstream_artifact, build_compat
-from kicad_core.fileio import atomic_write_text, json_load, json_output
+from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_load, json_output
 from kicad_core.render import summary_or_title, wrap_lines
 from capability_mode import get_capability_mode_ref, analysis_cache_dir
 from kicad_core.cli import (add_config_arg, add_only_deterministic_arg, add_output_arg, add_schema_arg,
@@ -1117,12 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
     # Resolve the canonical analysis_dir once, including the --analysis-dir
     # branch, so capability mode lands with the outputs, not in the
     # ./analysis fallback.
-    if hasattr(args, "analysis_dir") and args.analysis_dir:
-        _analysis_dir = _Path(args.analysis_dir)
-    elif args.output:
-        _analysis_dir = _Path(args.output).parent
-    else:
-        _analysis_dir = _Path("analysis")
+    _analysis_dir = analysis_dir_for(args.analysis_dir, args.output, "analysis")
 
     # Resolve capability_mode_ref BEFORE build_inputs so inputs.run_id ==
     # capability_mode_ref.run_id.

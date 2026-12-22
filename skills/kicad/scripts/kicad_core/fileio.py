@@ -61,6 +61,29 @@ def _is_stream_node(path) -> bool:
     return p in _STREAM_NODES or bool(_STREAM_FD.match(p))
 
 
+def has_own_folder(path) -> bool:
+    """False for an output with no folder to keep other files in: a stream name (see
+    _is_stream_node) or an existing FIFO, device, socket or directory. A link has one, since
+    an output writer replaces the link by a regular file."""
+    if _is_stream_node(path):
+        return False
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return True    # not there yet: a file to be created
+    return stat.S_ISREG(mode) or stat.S_ISLNK(mode)
+
+
+def analysis_dir_for(analysis_dir, output, default) -> Path:
+    """The analysis folder of a CLI run: *analysis_dir* (--analysis-dir) when given, else the
+    folder of the *output* file, else *default*, also when *output* has no folder of its own."""
+    if analysis_dir:
+        return Path(analysis_dir)
+    if output and has_own_folder(output):
+        return Path(output).parent
+    return Path(default)
+
+
 def _put(f: TextIO, text) -> None:
     if callable(text):
         text(f)

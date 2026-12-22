@@ -143,7 +143,7 @@ Controls analysis script behavior and output.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `output_dir` | string | `"analysis"` | Directory name (a relative path without `..`, resolved against the current directory) that receives the `capability_mode.json` sidecar when neither `--analysis-dir` nor `--output` is given; the analysis JSON itself then goes to stdout |
+| `output_dir` | string | `"analysis"` | Directory name (a relative path without `..`, resolved against the current directory) that receives the `capability_mode.json` sidecar when `--analysis-dir` is not given and `--output` is not given either or names a stream (`/dev/stdout`), device or directory; without both options the analysis JSON itself goes to stdout |
 | `retention` | integer | `0` | 0 = keep every run (default); N keeps the N newest unpinned runs |
 | `auto_diff` | boolean | `true` | Tells the review to include a diff against the previous run (instructions only; no script reads it) |
 | `track_in_git` | boolean | `false` | Include analysis output in git tracking |

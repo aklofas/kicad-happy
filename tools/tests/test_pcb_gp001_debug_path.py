@@ -44,6 +44,13 @@ class TestGp001DebugPath(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.d, "proj", "gp001_debug.json")))
 
+    @unittest.skipIf(os.name == "nt", "no /dev/stdout")
+    def test_output_to_a_stream_stays_beside_board(self):
+        r = _run(self.d, "proj/b.kicad_pcb", "--full", "--gp001-debug", "--output", "/dev/stdout")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("write failed", r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.d, "proj", "gp001_debug.json")))
+
     def test_output_wins_over_analysis_dir(self):
         os.makedirs(os.path.join(self.d, "O"))
         r = _run(self.d, "proj/b.kicad_pcb", "--full", "--gp001-debug",

@@ -16,6 +16,7 @@ from capability_mode import get_capability_mode_ref, project_cache_dir
 from kicad_core.cli import (add_compact_arg, add_config_arg, add_only_deterministic_arg,
                             add_output_arg, add_schema_arg, add_stage_audience_args, add_text_arg,
                             utf8_text_stdout)
+from kicad_core.fileio import analysis_dir_for
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,12 +85,8 @@ def main(argv: list[str] | None = None) -> int:
     # (its datasheet cache dir) and capability_mode_ref. This must
     # be the same path so `--analysis-dir X` writes outputs AND capability
     # mode to the same X, not to ./analysis.
-    if args.analysis_dir:
-        _analysis_dir_for_ctx = Path(args.analysis_dir)
-    elif args.output:
-        _analysis_dir_for_ctx = Path(args.output).parent
-    else:
-        _analysis_dir_for_ctx = Path(analysis_cfg.get("output_dir") or "analysis")
+    _analysis_dir_for_ctx = analysis_dir_for(args.analysis_dir, args.output,
+                                             analysis_cfg.get("output_dir") or "analysis")
 
     # Resolve capability_mode_ref BEFORE build_inputs so inputs.run_id ==
     # capability_mode_ref.run_id.

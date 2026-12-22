@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from detector_helpers import is_fitted, part_label
 from finding_schema import make_finding, compute_trust_summary, assign_finding_ids, show_decoded_names
-from kicad_core.fileio import atomic_write_text, json_load
+from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_load
 from kicad_core.fields import merge_unit_fields
 from kicad_core.netnames import (RAIL_SIGNAL_SUFFIXES, _VOLTAGE_SIGNAL_SUFFIXES,
                                  _clean_hierarchical_name, is_ground_name,
@@ -1431,12 +1431,7 @@ def main(argv: list[str] | None = None) -> int:
         _source_files.append(_Path(args.pcb))
 
     # Resolve the canonical analysis_dir once.
-    if args.analysis_dir:
-        _analysis_dir = _Path(args.analysis_dir)
-    elif args.output:
-        _analysis_dir = _Path(args.output).parent
-    else:
-        _analysis_dir = _Path("analysis")
+    _analysis_dir = analysis_dir_for(args.analysis_dir, args.output, "analysis")
 
     # Resolve capability_mode_ref BEFORE build_inputs so inputs.run_id matches it.
     _capability_mode_ref = get_capability_mode_ref(_analysis_dir, cache_dir=analysis_cache_dir(schematic, pcb))

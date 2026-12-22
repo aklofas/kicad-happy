@@ -28,7 +28,7 @@ from emc_rules import (run_all_checks, filter_by_severity, generate_test_plan,
                        analyze_regulatory_coverage)
 from emc_formulas import STANDARDS, MARKET_STANDARDS
 from finding_schema import compute_trust_summary, show_decoded_names
-from kicad_core.fileio import atomic_write_text, json_load, json_output
+from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_load, json_output
 from kicad_core.render import summary_or_title
 from emc_envelope import EMCEnvelope
 from schema_codec import emit_schema
@@ -464,12 +464,8 @@ def main(argv: list[str] | None = None) -> int:
         _upstream_artifacts["pcb"] = build_upstream_artifact(_pcb_path, pcb)
         _source_files.append(_pcb_path)
     # Resolve the canonical analysis_dir once.
-    if args.analysis_dir:
-        _analysis_dir = _Path(args.analysis_dir)
-    elif args.output:
-        _analysis_dir = _Path(args.output).parent
-    else:
-        _analysis_dir = _Path(analysis_cfg.get('output_dir') or 'analysis')
+    _analysis_dir = analysis_dir_for(args.analysis_dir, args.output,
+                                     analysis_cfg.get('output_dir') or 'analysis')
 
     # Resolve capability_mode_ref before build_inputs.
     _capability_mode_ref = get_capability_mode_ref(_analysis_dir, cache_dir=analysis_cache_dir(schematic, pcb))

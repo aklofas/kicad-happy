@@ -798,19 +798,14 @@ def finalize_for_cli(result: dict, config: dict, *, pcb_path: str, analysis_dir_
     gp001_debug_data = result.pop("_gp001_debug_samples", None)
     if gp001_debug_data is not None:
         # The analysis dir when given (as for every other file), else beside --output,
-        # else the board's directory
-        if analysis_dir_arg:
-            debug_dir = analysis_dir_arg
-        elif output_arg:
-            debug_dir = str(Path(output_arg).parent)
-        else:
-            debug_dir = str(Path(pcb_path).parent)
+        # else (no --output, or a stream) the board's directory
+        from kicad_core.fileio import analysis_dir_for, atomic_write_text
+        debug_dir = str(analysis_dir_for(analysis_dir_arg, output_arg, Path(pcb_path).parent))
         debug_path = os.path.join(debug_dir, "gp001_debug.json")
         try:
             if os.path.islink(debug_path):
                 raise OSError("target is a symlink")
             os.makedirs(debug_dir, exist_ok=True)
-            from kicad_core.fileio import atomic_write_text
             atomic_write_text(debug_path, json.dumps({
                 "description": "GP-001 return-path per-sample diagnostics",
                 "radius_mm": return_path_radius_mm,

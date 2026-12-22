@@ -460,6 +460,38 @@ _OUTPUT_WRITERS = [
 ]
 
 
+@unittest.skipIf(os.name == "nt", "no /dev/stdout")
+class CliOutputStream(_Tmp):
+    def test_dev_stdout_keeps_the_default_analysis_folder(self):
+        """-o /dev/stdout: the JSON on stdout, the analysis folder in ./analysis, no attempt on /dev."""
+        (self.d / "t.kicad_sch").write_text(SHEET, encoding="utf-8")
+        (self.d / "t.kicad_pcb").write_text(
+            '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (net 0 ""))', encoding="utf-8")
+        (self.d / "g").mkdir()
+        (self.d / "sch.json").write_text('{"analyzer_type": "schematic", "components": []}', encoding="utf-8")
+        (self.d / "pcb.json").write_text('{"analyzer_type": "pcb", "footprints": []}', encoding="utf-8")
+        pair = ["--schematic", str(self.d / "sch.json"), "--pcb", str(self.d / "pcb.json")]
+        emc = ROOT / "skills" / "emc" / "scripts" / "analyze_emc.py"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        for script, *args in ((SCRIPTS / "analyze_schematic.py", str(self.d / "t.kicad_sch")),
+                              (SCRIPTS / "analyze_pcb.py", str(self.d / "t.kicad_pcb")),
+                              (SCRIPTS / "analyze_gerbers.py", str(self.d / "g")),
+                              (SCRIPTS / "analyze_thermal.py", *pair),
+                              (SCRIPTS / "cross_analysis.py", *pair),
+                              (emc, *pair)):
+            with self.subTest(script=script.name):
+                cwd = self.d / ("cwd_" + script.stem)
+                cwd.mkdir()
+                r = subprocess.run([sys.executable, str(script), *args, "--output", "/dev/stdout"],
+                                   capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                json.loads(r.stdout)
+                self.assertNotIn("capability_mode", r.stderr)
+                self.assertEqual([p.relative_to(cwd) for p in cwd.rglob("*") if p.is_file()],
+                                 [Path("analysis", "capability_mode.json")])
+
+
 def _calls(src, name):
     """The argument text of every call to *name* in *src* (parentheses balanced)."""
     out, i = [], src.find(name + "(")
