@@ -434,9 +434,10 @@ def check_decoupling_placement(sch: dict, pcb: dict) -> list[dict]:
     Reads each decoupling rail as DA-001 does: the rail's ICs are the fitted ICs with a
     pin on it. Each fitted cap is measured against the nearest of them, by the PCB
     decoupling_placement pad distance where the PCB analysis has one, otherwise by
-    footprint centres. Only a pad distance over 5 mm warns; a centre distance cannot show
-    which load the cap serves, and a bulk cap (1 uF or more) need not sit at the pins, so
-    both are info.
+    footprint centres. A cap without a pad distance to any of them is also measured against
+    the fitted connectors with a pin on the rail, and the nearest load names the row. Only a
+    pad distance over 5 mm warns; a centre distance cannot show which load the cap serves,
+    and a bulk cap (1 uF or more) need not sit at the pins, so both are info.
     """
     sch_decoupling = [f for f in sch.get("findings", [])
                       if f.get("detector") == "detect_decoupling"]
@@ -463,6 +464,8 @@ def check_decoupling_placement(sch: dict, pcb: dict) -> list[dict]:
                 if c.get("dnp") or c.get("on_board") is False}
     ics = [c for c in comps if c.get("type") == "ic"
            and not c.get("dnp") and c.get("on_board") is not False]
+    connectors = [c for c in comps if c.get("type") == "connector"
+                  and not c.get("dnp") and c.get("on_board") is not False]
 
     results = []
     for group in sch_decoupling:
@@ -474,6 +477,8 @@ def check_decoupling_placement(sch: dict, pcb: dict) -> list[dict]:
                            if rail in set((c.get("pin_nets") or {}).values())} - {""})
         if not rail_ics or not caps:
             continue
+        rail_connectors = sorted({c.get("reference", "") for c in connectors
+                                  if rail in set((c.get("pin_nets") or {}).values())} - {""})
 
         for cap in caps:
             if not isinstance(cap, dict):
@@ -491,6 +496,12 @@ def check_decoupling_placement(sch: dict, pcb: dict) -> list[dict]:
                     d, pads = math.dist(fp_positions[ic], fp_positions[cap_ref]), False
                 if d is not None and (nearest is None or d < nearest[0]):
                     nearest = (d, ic, pads)
+            if nearest is not None and not any((ic, cap_ref) in pcb_decoup_lookup for ic in rail_ics):
+                for conn in rail_connectors:
+                    if conn in fp_positions:
+                        d = math.dist(fp_positions[conn], fp_positions[cap_ref])
+                        if d < nearest[0]:
+                            nearest = (d, conn, False)
             ic_ref = nearest[1] if nearest else rail_ics[0]
             measured = bool(nearest and nearest[2])
 

@@ -181,6 +181,39 @@ class DecouplingPlacementTest(unittest.TestCase):
         c3 = [r for r in res if r["cap_ref"] == "C3"][0]
         self.assertEqual((c3["ic_ref"], c3["status"], c3["distance_mm"]), ("FLASH1", "pass", 2.0))
 
+    def _with_connector(self, conn_x, decoupling=(), rail="+3V3", **conn):
+        """C1 sits 41 mm from U1's centre; J1 is at *conn_x*."""
+        sch = _decoupling_sch(caps=(("C1", "100n", 1e-7),), unfit=())
+        sch["components"].append(_c("J1", "/J1", ctype="connector", pin_nets={"1": rail}, **conn))
+        fps = [_fp("U1", "/U1", x=0, y=0), _fp("C1", x=41, y=0), _fp("J1", "/J1", x=conn_x, y=0)]
+        res = cv.check_decoupling_placement(sch, _pcb(fps, decoupling_placement=list(decoupling)))
+        return [(r["ic_ref"], r["distance_mm"], r["status"]) for r in res]
+
+    def test_cap_beside_a_connector_on_its_rail_is_measured_to_it(self):
+        self.assertEqual(self._with_connector(40), [("J1", 1.0, "pass")])
+
+    def test_farther_connector_does_not_replace_the_ic(self):
+        self.assertEqual(self._with_connector(90), [("U1", 41.0, "info")])
+
+    def test_connector_that_is_no_load_is_not_measured(self):
+        for conn in ({"dnp": True}, {"on_board": False}, {"rail": "+5V"}):
+            with self.subTest(**conn):
+                self.assertEqual(self._with_connector(40, **conn), [("U1", 41.0, "info")])
+
+    def test_pad_distance_to_an_ic_wins_over_a_connector(self):
+        near = [{"ic": "U1", "nearby_caps": [{"cap": "C1", "distance_mm": 7.0}]}]
+        self.assertEqual(self._with_connector(40, near), [("U1", 7.0, "warning")])
+
+    def test_connector_is_not_measured_when_another_ic_is_nearer_than_the_pad_distance(self):
+        # U1 has a pad distance to C3; FLASH1's centre is nearer and names the row, not J1.
+        sch = _decoupling_sch()
+        sch["components"] += [_c("FLASH1", "/F1", ctype="ic", pin_nets={"8": "+3V3"}),
+                              _c("J1", "/J1", ctype="connector", pin_nets={"1": "+3V3"})]
+        fps = self.FPS + [_fp("FLASH1", "/F1", x=14, y=0), _fp("J1", "/J1", x=13, y=0)]
+        res = cv.check_decoupling_placement(sch, _pcb(fps, decoupling_placement=[
+            {"ic": "U1", "nearby_caps": [{"cap": "C3", "distance_mm": 7.0}]}]))
+        self.assertIn(("FLASH1", "C3", "pass"), _rows(res))
+
     def test_rail_without_fitted_ic_gives_no_rows(self):
         res = cv.check_decoupling_placement(_decoupling_sch(u1_dnp=True), _pcb(self.FPS))
         self.assertEqual(res, [])
