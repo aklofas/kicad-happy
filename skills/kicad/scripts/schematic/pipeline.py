@@ -1051,8 +1051,10 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     root_path = str(Path(path).resolve())
     missing_libs: list = []
     projects = _project_schematics(root_path)
+    used_nicks = {c["lib_id"].split(":", 1)[0] for c in all_components
+                  if ":" in c.get("lib_id", "")}
     lib_symbols, legacy_resolution = _resolve_legacy_libs(root_path, all_sch_lines, missing_libs,
-                                                          projects)
+                                                          projects, used_nicks)
 
     # Build a reverse lookup for cache lib names: bare_symbol -> full cache name.
     # Cache libs store "Library_Symbol" while schematics reference bare "Symbol"

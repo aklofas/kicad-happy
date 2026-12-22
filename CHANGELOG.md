@@ -65,6 +65,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - AM-001 no longer compares a pin's voltage with a current rating listed among the pin's absolute maximum ratings.
 - `fab_release_gate.py` reports an `--output` path it cannot write in one line instead of a traceback.
 - KiCad 5 schematics without their libraries: a built-in pin that already sits on a power symbol, a library part's pin, a label, a no-connect marker or a junction is no longer moved to a nearby wire end, and the wire end it would have been moved to is not given to a farther pin unless a fitted part takes it; a resistor, unpolarized capacitor, inductor, crystal or push button with neither pin on a connection is placed by fitting both pins to free wire ends, along or across its built-in direction, when exactly one such placement exists, no wire run joins its two ends and no other part's fit wants either end; a pin nearer to a wire end that went to a fitted part than to any free end moves only to another end of the same wire run.
+- KiCad 5 schematics: a library that lies beside the project as `<nickname>.lib` is read when the project's library table has no entry for that nickname; a symbol the project's symbol cache holds under that nickname keeps the cache's definition.
 
 ## v3.0.3 — 2026-12-19
 

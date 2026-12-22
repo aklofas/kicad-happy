@@ -404,12 +404,15 @@ def _parse_legacy_lib(path: str) -> dict:
     return symbols
 
 
-def _read_sym_lib_table(base_dir: Path, missing: list | None = None) -> list:
+def _read_sym_lib_table(base_dir: Path, missing: list | None = None,
+                        nicknames: set | None = None) -> list:
     """Legacy-type entries of the project sym-lib-table as (nickname, existing lib path).
 
     ${KIPRJMOD} / $(KIPRJMOD) is the project directory and relative paths start there; any
     other variable leaves the entry out.  A missing or malformed table, or an unreadable
     library, yields nothing.  Each skipped entry adds a (nickname, reason) pair to *missing*.
+    *nicknames*, when a set, receives the nickname of every row, whatever its type and
+    whether or not its library can be read.
     """
     table = base_dir / "sym-lib-table"
     if not table.exists():
@@ -431,6 +434,8 @@ def _read_sym_lib_table(base_dir: Path, missing: list | None = None) -> list:
                         lib_type = str(child[1])
                     elif child[0] == "uri":
                         lib_uri = str(child[1])
+            if nicknames is not None and nick:
+                nicknames.add(nick)
             if lib_type != "Legacy" or not lib_uri:
                 continue
             # KiCad expands ${VAR} and $(VAR) alike (ExpandEnvVarSubstitutions)
@@ -519,6 +524,32 @@ def _pins_conflict(cache_keys: set, lib_keys: set) -> bool:
     return not cache_keys <= lib_keys
 
 
+def _add_folder_libs(symbols: dict, folder: Path, nicknames) -> int:
+    """Add the symbols of `<nickname>.lib` in *folder* to *symbols* as nick:name, for each of
+    *nicknames*; returns how many were added.
+
+    For the library nicknames the schematic uses and the project's sym-lib-table has no row
+    for.  KiCad 5 can find such a nickname only in the user's global table, which is not
+    part of the project; a library of that name beside the project is taken to be the one
+    meant.  A symbol *symbols* already holds under that nickname, as the cache names it
+    (`nick_name`, or `nick:name` in early KiCad 5 caches), is not added, so the cache copy
+    stays the one the part is read from.  A nickname ending in `-cache` names a project's
+    symbol cache, which is read as a cache or not at all.
+    """
+    added = 0
+    for nick in sorted(nicknames):
+        if "/" in nick or "\\" in nick or nick.endswith("-cache"):
+            continue
+        lib_path = folder / f"{nick}.lib"
+        if not lib_path.is_file():
+            continue
+        for name, sym_def in _parse_legacy_lib(str(lib_path)).items():
+            if f"{nick}_{name}" not in symbols and f"{nick}:{name}" not in symbols:
+                symbols[f"{nick}:{name}"] = sym_def
+                added += 1
+    return added
+
+
 def _project_schematics(sch_path: str) -> list[Path]:
     """The schematics whose project files serve *sch_path*: the file itself when it has its
     own `<stem>-cache.lib`, else the roots of the projects that use it as a sheet."""
@@ -562,7 +593,7 @@ def _cache_conflicts(projects: list[Path], lib_ids) -> tuple[list[str], list[str
 
 
 def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | None,
-                         projects: list[Path]) -> tuple:
+                         projects: list[Path], nicknames: set) -> tuple:
     """Find and parse .lib files for legacy schematics.
 
     Args:
@@ -571,6 +602,7 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
         missing: when a list, receives one (library nickname, reason) pair per library
             that is named but cannot be loaded.
         projects: :func:`_project_schematics`' answer for *sch_path*.
+        nicknames: the library nicknames of the placed symbols (`nick` of `nick:name`).
 
     Strategy:
     1. Look for *-cache.lib alongside the root .sch file (self-contained, preferred); a
@@ -578,6 +610,9 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
        sheet, and of several such projects only the symbols their caches define alike
     2. Parse LIBS: directives, search for each .lib in project directory tree
     3. Fall back to built-in defaults for standard KiCad symbols
+
+    In each case a nickname of *nicknames* that the sym-lib-table has no row for is read from
+    `<nickname>.lib` in the folder the table is read from (:func:`_add_folder_libs`).
 
     Returns:
         (symbols, resolution_info) where resolution_info describes which strategy
@@ -603,9 +638,11 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
             symbols = {name: sym_def for name, sym_def in symbols.items()
                        if theirs.get(name) == sym_def}
         # Project libraries the cache does not hold, addressed as nick:name
-        for nick, lib_path in _read_sym_lib_table(project_dir, missing):
+        table_nicks: set = set()
+        for nick, lib_path in _read_sym_lib_table(project_dir, missing, table_nicks):
             for name, sym_def in _parse_legacy_lib(str(lib_path)).items():
                 symbols.setdefault(f"{nick}:{name}", sym_def)
+        _add_folder_libs(symbols, project_dir, nicknames - table_nicks)
         # Also add standard library fallbacks for anything missing
         for name, pins in _STANDARD_LIB_PINS.items():
             if name not in symbols:
@@ -621,7 +658,8 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
 
     # Strategy 2.5: Parse sym-lib-table for legacy library paths
     # KiCad 5 file version 4 uses sym-lib-table instead of LIBS: header directives
-    slt_entries = _read_sym_lib_table(base_dir, missing)
+    table_nicks = set()
+    slt_entries = _read_sym_lib_table(base_dir, missing, table_nicks)
     if slt_entries:
         # nick:name resolves through its own table row; a bare name takes the first row
         parsed = [(nick, _parse_legacy_lib(str(lib_path))) for nick, lib_path in slt_entries]
@@ -634,6 +672,7 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
             for name, sym_def in lib.items():
                 slt_symbols[f"{nick}:{name}"] = sym_def
         if slt_symbols:
+            parsed_count += _add_folder_libs(slt_symbols, base_dir, nicknames - table_nicks)
             # Add standard library fallbacks
             for name, pins in _STANDARD_LIB_PINS.items():
                 if name not in slt_symbols:
@@ -699,6 +738,8 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
             if missing is not None:
                 # LIBS: libraries serve unqualified names
                 missing.append(("", f"{lib_file} not found"))
+
+    _add_folder_libs(symbols, base_dir, nicknames - table_nicks)
 
     # Add standard library fallbacks
     for name, pins in _STANDARD_LIB_PINS.items():
