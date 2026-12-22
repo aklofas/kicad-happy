@@ -14,6 +14,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - The fab release gate's text report lists the checks that did not run and says that hole clearance and most other KiCad DRC rules are not checked; a PASS now reads 'every check that ran passed'.
 - The fab release gate warns when fewer than 90 % of annotated footprints show their reference designator on silkscreen (a failure with `--strict`).
 - With LTspice as the selected simulator, `analyze_emc.py --spice-enhanced` now gets its PDN impedance sweep from LTspice instead of silently using the analytical model.
+- Datasheet sync and `fetch_datasheet_* --search`: a part name ending in a digit no longer matches a longer number that continues it with digits (LM3580 for LM358, LM7805 for LM78) unless two or more digits are followed by a letter (LM7805CT); such a name is reported as not found.
 
 ### Fixed
 

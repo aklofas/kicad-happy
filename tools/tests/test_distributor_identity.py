@@ -27,6 +27,7 @@ PAIRS = (
     ("BAT54S", "BAT54S-TR", True, True),
     ("TPS61023DRLR", "TPS61023DRLT", False, False),
     ("TPS61023", "TPS61023DRLR", True, True),
+    ("LM358", "LM3580", False, False),
     ("BSS138", "BSS138LT1G", False, True),
     ("1N4148W", "1N4148W-7-F", False, True),
     ("AP2112K-3.3TRG1", "AP2112K-1.8TRG1", False, False),
@@ -45,6 +46,8 @@ PAIRS = (
     ("TPS799", "TPS79933DDCR", False, True),
     ("MCP1700", "MCP17003302E", False, True),
     ("LM1117", "LM1117-3.3", False, True),
+    ("TLV1117", "TLV1117-33CDCYR", False, True),
+    ("RT9013", "RT9013-33GB", False, True),
 )
 
 
@@ -151,6 +154,41 @@ class SamePart(unittest.TestCase):
         self.assertEqual(other_part("296-1-ND", "LM358DRG4", [], by_pn=True, part_mpn="LM358DR"), "")
         self.assertEqual(other_part("296-1-ND", "REALMPN123", [], by_pn=True, part_mpn=""), "")
         self.assertEqual(other_part("296-1-ND", "TPS61023DRLR", ["296-1-ND"], by_pn=True, part_mpn="LM358DR"), "")
+
+    def test_digits_after_a_family_name_ending_in_a_digit_name_another_part(self):
+        """Rows follow the family rule (a name ending in a digit, then one more digit), not ordering information."""
+        from distributor_core.verify import fetch_mismatch, pick_requested, same_part
+        for a, b in (("LM358", "LM3580"), ("LM358", "lm3580"), ("LM358", "LM35-80"), ("LM35", "LM358DR"),
+                     ("IRF520", "IRF5205PBF"), ("MAX323", "MAX3232ECUE+"), ("SMBJ15", "SMBJ150A"),
+                     ("PIC16F87", "PIC16F877A-I/P"), ("ATMEGA32", "ATMEGA328P-AU"), ("LM2575-1", "LM2575-12"),
+                     ("TLV755", "TLV7553")):
+            with self.subTest(a=a, b=b):
+                self.assertFalse(same_part(a, b, allow_family=True))
+                self.assertFalse(same_part(a, b, allow_family=True, ordering_suffixes=False))
+        self.assertEqual(fetch_mismatch("LM358", "LM3580"), "LM3580")
+        self.assertEqual(pick_requested(["LM3580", "LM358DR"], "LM358", str, allow_family=True), "LM358DR")
+
+    def test_two_digits_after_a_family_name_count_only_before_a_letter(self):
+        """Rows follow the family rule (digits to the end, or then a separator), not ordering information."""
+        from distributor_core.verify import same_part
+        for a, b, same in (("TLV755", "TLV75533PDBVR", True), ("TLV755", "TLV75533", False),
+                           ("HT73", "HT7333A", True), ("HT73", "HT7333-A", False),
+                           ("LM78", "LM7805CT", True), ("LM78", "LM7805", False)):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(same_part(a, b, allow_family=True), same)
+
+    def test_family_member_starts_with_a_separator_a_letter_or_a_voltage_code(self):
+        """Rows follow the family rule (how the hit goes on after the name), not ordering information."""
+        from distributor_core.verify import same_part
+        for a, b in (("LM358", "LM358-N"), ("LM358", "LM358 DR"), ("LM1117", "LM1117MPX-3.3/NOPB"),
+                     ("TLV1117", "TLV111733CDCYR"), ("RT9013", "RT901333GB"), ("MCP1700", "MCP1700T-3302E/TT"),
+                     ("MCP1700", "MCP1700-3302E/TO"), ("LP2985", "LP2985-33DBVR"), ("TPS799", "TPS79901DDCR"),
+                     ("STM32F1", "STM32F103C8T6"), ("ESP32", "ESP32-C3"), ("DS18B20", "DS18B20+"),
+                     ("MPU6050", "MPU-6050"), ("SMBJ5", "SMBJ5.0A"), ("LM78", "LM7805CT"),
+                     # a name that ends in a letter takes any tail
+                     ("AT24C", "AT24C256C-SSHL-T"), ("STM32F", "STM32F103C8T6"), ("2N7002", "2N7002V")):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(same_part(a, b, allow_family=True))
 
     def test_family_needs_the_request_as_prefix(self):
         from distributor_core.verify import same_part

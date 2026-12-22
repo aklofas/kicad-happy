@@ -76,7 +76,8 @@ def same_part(requested: str, hit: str, *, allow_family: bool = False,
     only case, whitespace and ``-_/,()`` are ignored (lifecycle status belongs to one
     orderable number: a ``G4`` or ``+`` variant can be obsolete while the base is active).
     With ``allow_family`` a hit that extends the requested string
-    also counts (``LM358`` -> ``LM358DR``); use it only when the request is a generic name,
+    also counts (``LM358`` -> ``LM358DR``, but not ``LM3580``: see ``_continues_family``);
+    use it only when the request is a generic name,
     such as an MPN read from a symbol's Value field. Distributor part numbers are compared
     exactly by the caller, never here.
     """
@@ -92,7 +93,26 @@ def same_part(requested: str, hit: str, *, allow_family: bool = False,
         return False
     # The family name keeps its tail: G4 in STM32G4 is part of the name, not a finish code.
     name = _MPN_PUNCT_RE.sub("", (requested or "").upper())
-    return len(name) >= 4 and _MPN_PUNCT_RE.sub("", hit.upper()).startswith(name)
+    if len(name) < 4 or not _MPN_PUNCT_RE.sub("", hit.upper()).startswith(name):
+        return False
+    return _continues_family(name, hit.upper())
+
+
+def _continues_family(name: str, hit: str) -> bool:
+    """Whether *hit*, which starts with the family *name* (punctuation aside), goes on as a
+    member of that family: with a separator, with a letter or, after a name that ends in a
+    digit, with a code of two or more digits and then a letter (TLV755 -> TLV75533PDBVR).
+    Fewer digits, or digits alone, name another part (LM358 -> LM3580)."""
+    i = seen = 0
+    while seen < len(name):  # step over the name in the hit as written
+        if not _MPN_PUNCT_RE.match(hit[i]):
+            seen += 1
+        i += 1
+    rest = hit[i:]
+    if not rest or not rest[0].isdigit() or not name[-1].isdigit():
+        return True
+    digits = len(rest) - len(rest.lstrip("0123456789"))
+    return digits >= 2 and rest[digits:digits + 1].isalpha()
 
 
 def pick_requested(results, requested: str, mpn_of, *, allow_family: bool = False):
