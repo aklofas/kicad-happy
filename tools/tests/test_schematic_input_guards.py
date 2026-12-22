@@ -208,6 +208,11 @@ def _strict_json(text):
     return json.loads(text, parse_constant=refuse)
 
 
+def _parse_diagnostics(d):
+    """The records about the input's values; the board's zone is also saved unfilled."""
+    return [x for x in d["diagnostics"] if x["exception"] != "ZonesNotFilled"]
+
+
 @unittest.skipUnless(have(FX), "harness fixtures not present")
 class NonFiniteCoordinateTest(unittest.TestCase):
     def _run_one(self, script, name, text, source, effect="points read as 0"):
@@ -272,7 +277,7 @@ class NonFiniteCoordinateTest(unittest.TestCase):
                                 base.replace(rratio, "(roundrect_rratio abc)", 1),
                                 "pcb.reader.extract_footprints", effect="corner ratio read as 0.25")
         self.assertEqual(diag["message"], "R1 pad 1: roundrect_rratio 'abc' is not a number")
-        self.assertEqual(len(d["diagnostics"]), 1)
+        self.assertEqual(len(_parse_diagnostics(d)), 1)
 
     def test_non_finite_corner_ratio_is_reported_by_the_parser_only(self):
         base = (FX / "simple.kicad_pcb").read_text(encoding="utf-8")
@@ -282,7 +287,7 @@ class NonFiniteCoordinateTest(unittest.TestCase):
                                          base.replace("(roundrect_rratio 0.25)",
                                                       f"(roundrect_rratio {bad})", 1),
                                          "pcb.pipeline.read_board", effect="values read as 0")
-                self.assertEqual(len(d["diagnostics"]), 1)
+                self.assertEqual(len(_parse_diagnostics(d)), 1)
 
 
 if __name__ == "__main__":

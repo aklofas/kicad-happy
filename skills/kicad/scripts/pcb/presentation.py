@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from pcb.pipeline import BoardData, PcbAnalyses
 
 
+class ZonesNotFilled(Exception):
+    """A board whose zones carry no fill: copper presence at pads cannot be checked."""
+
+
 def group_components(footprints: list[dict]) -> dict:
     """Group components by reference prefix for cross-referencing with schematic."""
     groups: dict[str, list[str]] = {}
@@ -534,6 +538,12 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
 
     copper = result.pop('copper_presence', None)
     if copper:
+        if copper.get('warning') and any(not z.get('is_keepout') for z in zones):
+            record(diagnostics, "pcb.copper.analyze_copper_presence",
+                   ZonesNotFilled("the board has zones but no filled polygon data; fill all "
+                                  "zones in KiCad and save the board (a zone that KiCad fills "
+                                  "with no copper also reads this way)"),
+                   "checks that need zone fill skipped")
         findings.extend(copper.get('same_layer_foreign_zones', []))
         findings.extend(copper.get('no_opposite_layer_copper_findings', []))
         findings.extend(copper.get('touch_pad_gnd_clearance', []))

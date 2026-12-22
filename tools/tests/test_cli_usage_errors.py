@@ -187,7 +187,7 @@ class PcbSchematicInputTest(unittest.TestCase):
     def test_schematic_json_object_gives_no_warning(self):
         r, written = self._analyze(b'{"findings": []}')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("Warning", r.stderr)
+        self.assertNotIn("Warning: cannot load schematic analysis", r.stderr)
         self.assertTrue(written)
 
 
