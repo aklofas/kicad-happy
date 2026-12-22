@@ -41,6 +41,7 @@ from schematic.reader import (
 )
 from schematic.legacy_reader import (
     _cache_conflicts,
+    _project_schematics,
     _resolve_legacy_libs,
     _snap_pins_to_wires,
     apply_instance_reference,
@@ -940,7 +941,7 @@ _LEGACY_SOURCE = "schematic.pipeline.analyze_legacy_schematic"
 _LIBRARY_RECORD_CAP = 20
 
 
-def _record_library_gaps(components: list[dict], missing: list, root_path: str,
+def _record_library_gaps(components: list[dict], missing: list, projects: list,
                          diagnostics: list) -> None:
     """One diagnostics record per library whose placed symbols got no library pins, and one
     when cache copies differ from the project's `.pro` libraries."""
@@ -981,7 +982,7 @@ def _record_library_gaps(components: list[dict], missing: list, root_path: str,
                "built-in pin table used or the parts left unconnected")
 
     conflict_libs, conflict_names = _cache_conflicts(
-        root_path, {c.get("lib_id", "") for c in components})
+        projects, {c.get("lib_id", "") for c in components})
     if conflict_names:
         placed = sum(1 for c in components if c.get("lib_id") in conflict_names)
         shown = ", ".join(conflict_names[:5]) + (", …" if len(conflict_names) > 5 else "")
@@ -1049,7 +1050,9 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     # Resolve .lib files and parse pin data
     root_path = str(Path(path).resolve())
     missing_libs: list = []
-    lib_symbols, legacy_resolution = _resolve_legacy_libs(root_path, all_sch_lines, missing_libs)
+    projects = _project_schematics(root_path)
+    lib_symbols, legacy_resolution = _resolve_legacy_libs(root_path, all_sch_lines, missing_libs,
+                                                          projects)
 
     # Build a reverse lookup for cache lib names: bare_symbol -> full cache name.
     # Cache libs store "Library_Symbol" while schematics reference bare "Symbol"
@@ -1108,7 +1111,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
                 pin["x"] = _snap_mil(pin["x"])
                 pin["y"] = _snap_mil(pin["y"])
 
-    _record_library_gaps(all_components, missing_libs, root_path, parse_diagnostics)
+    _record_library_gaps(all_components, missing_libs, projects, parse_diagnostics)
 
     # built-in fallback pin offsets differ between KiCad library
     # versions, so a built-in pin that misses every wire end moves to the

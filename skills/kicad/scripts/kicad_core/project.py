@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from kicad_core.fields import MANDATORY_STRIP
 from kicad_core.fileio import json_loads
 from kicad_core.textvars import expand_text_vars, resolve_text_vars
 from kicad_core import sexp as _sexp
@@ -355,11 +356,44 @@ def is_referenced_as_child(file_path: str) -> bool:
 _SHEETFILE_ANY = re.compile(r'\(property\s+"Sheet ?file"\s+"([^"]*)"', re.IGNORECASE)
 
 
+# `F1 "name"` in a KiCad 5 `$Sheet` block; a backslash escapes a quote or a backslash
+_LEGACY_SHEET_FILE = re.compile(r'F1[ \t]+"((?:\\["\\]|[^"])*)')
+
+
+def _legacy_sheet_file_names(content: str) -> list[str]:
+    """The sheet file name of each `$Sheet` block of a KiCad 5 schematic: its last `F1` field
+    that ends in `.sch`, as the legacy reader takes it."""
+    names = []
+    name = None
+    in_sheet = False
+    for line in content.split("\n"):
+        line = line.strip()
+        if not in_sheet:
+            in_sheet, name = line == "$Sheet", None
+        elif line == "$EndSheet":
+            in_sheet = False
+            if name:
+                names.append(name)
+        else:
+            m = _LEGACY_SHEET_FILE.match(line)
+            value = re.sub(r'\\(["\\])', r"\1", m.group(1)).strip(MANDATORY_STRIP) if m else ""
+            if value.endswith(".sch"):
+                name = value
+    if in_sheet and name:
+        names.append(name)
+    return names
+
+
 def _sheet_file_refs(sch_path: str, content: str) -> set[str]:
     """Normalised absolute path of every sheet file *content* (the text of *sch_path*) names,
-    with project text variables expanded; a value that stays unresolved is dropped."""
+    with project text variables expanded; a value that stays unresolved is dropped.  A KiCad 5
+    file names its sheets in `$Sheet` blocks."""
     base = os.path.dirname(os.path.abspath(sch_path))
     refs = set()
+    if content.startswith("EESchema"):
+        for name in _legacy_sheet_file_names(content):
+            refs.add(os.path.normcase(os.path.abspath(os.path.join(base, name.replace("\\", "/")))))
+        return refs
     for m in _SHEETFILE_ANY.finditer(content):
         value = m.group(1)
         if "${" in value:
@@ -392,6 +426,31 @@ def _root_references_target(root_sch: str, target: str) -> bool:
             return True
         todo.extend(r for r in refs if r not in seen)
     return False
+
+
+def legacy_project_roots(sheet_path: str) -> list[str]:
+    """The root schematics of the KiCad 5 projects that use *sheet_path* as a sheet: every
+    `.sch` with a `<stem>-cache.lib` beside it, in the sheet's folder or up to five folders
+    above, whose sheet tree reaches *sheet_path*.  KiCad 5 names a project's cache library
+    after its root schematic.  Absolute paths, nearest folder first, sorted within a folder."""
+    target = os.path.abspath(sheet_path)
+    roots = []
+    folder = os.path.dirname(target)
+    for _ in range(6):
+        try:
+            caches = sorted(f for f in os.listdir(folder) if f.endswith("-cache.lib"))
+        except OSError:
+            caches = []
+        for fname in caches:
+            candidate = os.path.join(folder, fname[:-len("-cache.lib")] + ".sch")
+            if (os.path.normcase(candidate) != os.path.normcase(target)
+                    and _root_references_target(candidate, target)):
+                roots.append(candidate)
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return roots
 
 
 def _project_roots(pro_path: str) -> list[str]:

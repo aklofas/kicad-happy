@@ -4,7 +4,8 @@ A project's sym-lib-table is read even when a <stem>-cache.lib exists: a compone
 takes its pins from the project library, not from the built-in table.  Without a cache the table
 is searched by nickname; `~` in an `L` record reads as a space; a `DEF … P` symbol's power-input
 pins join by name; libraries the analyzer cannot load, and cache copies that differ from a `.pro`
-library, are reported in `diagnostics`."""
+library, are reported in `diagnostics`.  A sheet without a cache of its own reads the cache of the
+project whose root schematic uses it."""
 import os, sys, tempfile, unittest
 from contextlib import redirect_stderr
 from io import StringIO
@@ -14,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 from schematic.pipeline import analyze_legacy_schematic  # noqa: E402
+from schematic import legacy_reader  # noqa: E402
+from kicad_core import project  # noqa: E402
 
 MIL = 0.0254
 HEAD = "EESchema Schematic File Version 4\nEELAYER 30 0\nEELAYER END\n$Descr A4 11693 8268\n$EndDescr\n"
@@ -275,6 +278,273 @@ class CacheAgainstProjectLibrary(unittest.TestCase):
 
     def test_identical_copy_has_no_diagnostic(self):
         self.assertEqual(lib_diagnostics(self.build("200")), [])
+
+
+def sheet_block(file_name, stamp="5F0A0001"):
+    return ("$Sheet\nS 1000 1000 500 500\n" + f"U {stamp}\n"
+            + 'F0 "Sub" 50\n' + f'F1 "{file_name}" 50\n' + "$EndSheet\n")
+
+
+def sch(*records):
+    return HEAD + "".join(records) + "$EndSCHEMATC\n"
+
+
+def lib(*symbols):
+    return LIB_HEAD + "".join(symbols) + "#End Library\n"
+
+
+def write_tree(top, files):
+    """Write *files* ({path below *top* with `/` separators: text})."""
+    for name, text in files.items():
+        path = os.path.join(top, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def analyze_tree(files, target):
+    with tempfile.TemporaryDirectory() as tmp:
+        write_tree(tmp, files)
+        with redirect_stderr(StringIO()):
+            return analyze_legacy_schematic(os.path.join(tmp, *target.split("/")))
+
+
+def part(result, ref):
+    return next(c for c in result["components"] if c["reference"] == ref)
+
+
+def pin_xy(result, ref):
+    return {p["number"]: (round(p["x"], 4), round(p["y"], 4)) for p in part(result, ref)["pins"]}
+
+
+def resolution(result):
+    return result["legacy_analysis_quality"]["library_resolution"]
+
+
+class SheetReadAloneUsesProjectCache(unittest.TestCase):
+    """KiCad 5 writes one `<root>-cache.lib` per project, named after the root schematic, with
+    the symbols of every sheet (format-derived).  A sheet read on its own takes it from the
+    root(s) whose sheet tree reaches the sheet."""
+
+    PRO = "update=0\n[eeschema]\nversion=1\nLibDir=\n"
+    # PART is in no built-in table: without a library it has no pins
+    SUB = sch(comp_rec("PART", "U1"))
+    CACHE = lib(PIN_NAMED.format(name="PART", pin1="A"))
+    AT_300 = {"1": (round(3700 * MIL, 4), round(3000 * MIL, 4)),
+              "2": (round(4300 * MIL, 4), round(3000 * MIL, 4))}
+
+    def test_sub_sheet_gets_root_cache(self):
+        files = {"root.sch": sch(sheet_block("sub.sch")), "root-cache.lib": self.CACHE,
+                 "root.pro": self.PRO, "sub.sch": self.SUB}
+        alone = analyze_tree(files, "sub.sch")
+        self.assertEqual(part(alone, "U1").get("_pin_source"), "parsed_lib")
+        self.assertEqual(pin_xy(alone, "U1"), self.AT_300)
+        self.assertEqual(pin_xy(alone, "U1"), pin_xy(analyze_tree(files, "root.sch"), "U1"))
+        self.assertTrue(resolution(alone)["cache_lib_found"])
+
+    def test_sheet_below_another_sheet_gets_root_cache(self):
+        files = {"root.sch": sch(sheet_block("mid.sch")), "root-cache.lib": self.CACHE,
+                 "mid.sch": sch(sheet_block("sub.sch", "5F0A0002")), "sub.sch": self.SUB}
+        self.assertEqual(pin_xy(analyze_tree(files, "sub.sch"), "U1"), self.AT_300)
+
+    def test_own_cache_wins(self):
+        own = lib(PIN_NAMED.format(name="PART", pin1="A").replace("300", "200"))
+        files = {"root.sch": sch(sheet_block("sub.sch")), "root-cache.lib": self.CACHE,
+                 "sub.sch": self.SUB, "sub-cache.lib": own}
+        got = pin_xy(analyze_tree(files, "sub.sch"), "U1")
+        self.assertEqual(got["1"], (round(3800 * MIL, 4), round(3000 * MIL, 4)))
+
+    def test_unreferenced_sheet_unchanged(self):
+        # a cache in the folder whose root names another sheet is not this sheet's
+        files = {"root.sch": sch(sheet_block("other.sch")), "root-cache.lib": self.CACHE,
+                 "other.sch": sch(), "sub.sch": self.SUB}
+        with_project = analyze_tree(files, "sub.sch")
+        self.assertEqual(part(with_project, "U1")["pins"], [])
+        alone = analyze_tree({"sub.sch": self.SUB}, "sub.sch")
+        self.assertFalse(resolution(with_project)["cache_lib_found"])
+        self.assertEqual(resolution(with_project), resolution(alone))
+        self.assertEqual([d["message"] for d in with_project["diagnostics"]],
+                         [d["message"] for d in alone["diagnostics"]])
+
+    def test_same_named_sheet_elsewhere_is_not_the_projects(self):
+        # the root uses sheets/sub.sch; the sub.sch beside the root is another file
+        files = {"root.sch": sch(sheet_block("sheets/sub.sch")), "root-cache.lib": self.CACHE,
+                 "sheets/sub.sch": self.SUB, "sub.sch": self.SUB}
+        self.assertEqual(part(analyze_tree(files, "sub.sch"), "U1")["pins"], [])
+        self.assertEqual(pin_xy(analyze_tree(files, "sheets/sub.sch"), "U1"), self.AT_300)
+
+    def test_root_in_parent_folder(self):
+        files = {"root.sch": sch(sheet_block("sheets/sub.sch")), "root-cache.lib": self.CACHE,
+                 "root.pro": self.PRO, "sheets/sub.sch": self.SUB}
+        self.assertEqual(pin_xy(analyze_tree(files, "sheets/sub.sch"), "U1"), self.AT_300)
+
+    def test_root_five_folders_above_is_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            write_tree(tmp, {"root.sch": sch(sheet_block("1/2/3/4/5/sub.sch"),
+                                             sheet_block("1/2/3/4/5/6/deep.sch", "5F0A0002")),
+                             "root-cache.lib": self.CACHE,
+                             "1/2/3/4/5/sub.sch": self.SUB, "1/2/3/4/5/6/deep.sch": self.SUB})
+            five = os.path.join(tmp, "1", "2", "3", "4", "5")
+            self.assertEqual(project.legacy_project_roots(os.path.join(five, "sub.sch")),
+                             [os.path.join(tmp, "root.sch")])
+            self.assertEqual(project.legacy_project_roots(os.path.join(five, "6", "deep.sch")), [])
+
+    def test_root_without_pro(self):
+        files = {"root.sch": sch(sheet_block("sub.sch")), "root-cache.lib": self.CACHE,
+                 "sub.sch": self.SUB}
+        alone = analyze_tree(files, "sub.sch")
+        self.assertEqual(part(alone, "U1").get("_pin_source"), "parsed_lib")
+        self.assertEqual(pin_xy(alone, "U1"), self.AT_300)
+
+    def test_cache_without_its_schematic_is_no_project(self):
+        files = {"gone-cache.lib": self.CACHE, "sub.sch": self.SUB}
+        self.assertEqual(part(analyze_tree(files, "sub.sch"), "U1")["pins"], [])
+
+    def test_two_roots_keep_only_agreeing_symbols(self):
+        same = PIN_NAMED.format(name="PART", pin1="A")
+        differs = PIN_NAMED.format(name="OTHER", pin1="A")
+        files = {"a.sch": sch(sheet_block("sub.sch")), "b.sch": sch(sheet_block("sub.sch")),
+                 "a-cache.lib": lib(same, differs),
+                 "b-cache.lib": lib(same, differs.replace("300", "200")),
+                 "sub.sch": sch(comp_rec("PART", "U1"), comp_rec("OTHER", "U2", 6000, 5000))}
+        result = analyze_tree(files, "sub.sch")
+        self.assertEqual(pin_xy(result, "U1"), self.AT_300)
+        self.assertEqual(part(result, "U2")["pins"], [])
+
+    def test_two_roots_report_no_cache_conflict(self):
+        pro = CacheAgainstProjectLibrary.PRO
+        cache = lib(RES.format(name="R").replace("300", "200"))
+        files = {"a.sch": sch(sheet_block("sub.sch")), "b.sch": sch(sheet_block("sub.sch")),
+                 "a-cache.lib": cache, "b-cache.lib": cache,
+                 "proj.lib": lib(RES.format(name="R")), "a.pro": pro, "b.pro": pro,
+                 "sub.sch": sch(COMP.replace("proj:R", "R"))}
+        result = analyze_tree(files, "sub.sch")
+        self.assertEqual(pin_xy(result, "R1")["1"][1], round((3000 - 200) * MIL, 4))
+        self.assertEqual(lib_diagnostics(result), [])
+
+    def test_cache_conflict_follows_the_project(self):
+        # the root's cache and the root's `.pro` library disagree on R, as in
+        # CacheAgainstProjectLibrary; the sheet read alone reports it as the root does
+        files = {"root.sch": sch(sheet_block("sub.sch")),
+                 "root-cache.lib": lib(RES.format(name="R").replace("300", "200")),
+                 "proj.lib": lib(RES.format(name="R")),
+                 "root.pro": CacheAgainstProjectLibrary.PRO,
+                 "sub.sch": sch(COMP.replace("proj:R", "R"))}
+        alone = analyze_tree(files, "sub.sch")
+        self.assertEqual(pin_xy(alone, "R1")["1"][1], round((3000 - 200) * MIL, 4))
+        diags = lib_diagnostics(alone)
+        self.assertEqual(len(diags), 1)
+        self.assertIn("proj", diags[0]["message"])
+        self.assertEqual([d["message"] for d in diags],
+                         [d["message"] for d in lib_diagnostics(analyze_tree(files, "root.sch"))])
+
+
+class SymbolTheProjectCacheLacks(unittest.TestCase):
+    """A sheet read on its own with a project's cache is read as that project's root is: a
+    symbol the cache does not hold is looked up as `nick:name` in the `sym-lib-table` beside
+    the root and in the built-in table, and nowhere else.  The libraries beside the sheet
+    (its `LIBS:` lines, a bare name in a table, a table in its own folder) are not searched,
+    so the part is left without pins and named in a diagnostic; the same sheet with no
+    project around it takes its pins from them."""
+
+    ROOT = {"root.sch": sch(sheet_block("sub.sch")),
+            "root-cache.lib": lib(PIN_NAMED.format(name="ELSE", pin1="A"))}
+    PART_LIB = lib(PIN_NAMED.format(name="PART", pin1="A"))
+    TABLE = TABLE.format(uri="${KIPRJMOD}/proj.lib")
+
+    def check_left_without_pins(self, files, target, nick):
+        alone = analyze_tree(files, target)
+        self.assertEqual(part(alone, "U1")["pins"], [])
+        self.assertEqual(part(analyze_tree(files, "root.sch"), "U1")["pins"], [])
+        diags = lib_diagnostics(alone)
+        self.assertEqual([d["message"] for d in diags],
+                         [f"library '{nick}': 1 placed symbol(s) not available to the analyzer (U1)"])
+        self.assertEqual(diags[0]["effect"], "no pins; the part is left unconnected")
+        without_project = {name: text for name, text in files.items() if name not in self.ROOT}
+        self.assertEqual(len(part(analyze_tree(without_project, target), "U1")["pins"]), 2)
+
+    def test_libs_library_beside_the_sheet_is_not_searched(self):
+        sub = HEAD.replace("EELAYER 30 0", "LIBS:mylib\nEELAYER 30 0") + comp_rec("PART", "U1")
+        self.check_left_without_pins(
+            {**self.ROOT, "sub.sch": sub + "$EndSCHEMATC\n", "mylib.lib": self.PART_LIB},
+            "sub.sch", "(unqualified)")
+
+    def test_bare_name_is_not_looked_up_in_the_table(self):
+        self.check_left_without_pins(
+            {**self.ROOT, "sub.sch": sch(comp_rec("PART", "U1")), "proj.lib": self.PART_LIB,
+             "sym-lib-table": self.TABLE},
+            "sub.sch", "(unqualified)")
+
+    def test_table_in_the_sheets_own_folder_is_not_read(self):
+        self.check_left_without_pins(
+            {"root.sch": sch(sheet_block("sheets/sub.sch")),
+             "root-cache.lib": self.ROOT["root-cache.lib"],
+             "sheets/sub.sch": sch(comp_rec("proj:PART", "U1")),
+             "sheets/proj.lib": self.PART_LIB, "sheets/sym-lib-table": self.TABLE},
+            "sheets/sub.sch", "proj")
+
+    def test_table_beside_the_root_serves_its_nickname(self):
+        files = {"root.sch": sch(sheet_block("sheets/sub.sch")),
+                 "root-cache.lib": self.ROOT["root-cache.lib"],
+                 "sheets/sub.sch": sch(comp_rec("proj:PART", "U1")),
+                 "proj.lib": self.PART_LIB, "sym-lib-table": self.TABLE}
+        alone = analyze_tree(files, "sheets/sub.sch")
+        self.assertEqual(len(part(alone, "U1")["pins"]), 2)
+        self.assertEqual(pin_xy(alone, "U1"), pin_xy(analyze_tree(files, "root.sch"), "U1"))
+        self.assertEqual(lib_diagnostics(alone), [])
+
+
+class LegacySheetRefs(unittest.TestCase):
+    """The sheet files a KiCad 5 schematic names: in each `$Sheet` block the last `F1` field
+    ending in `.sch`, relative to the schematic's folder (format-derived)."""
+
+    def refs(self, tmp, text):
+        path = os.path.join(tmp, "root.sch")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path, project._sheet_file_refs(path, text)
+
+    def test_matches_reader_sheet_list(self):
+        blocks = (sheet_block("plain.sch", "5F0A0001")
+                  + sheet_block("two words.sch", "5F0A0002")
+                  + sheet_block("sheets/below.sch", "5F0A0003")
+                  + sheet_block("  padded.sch ", "5F0A0004")
+                  + sheet_block('quo\\"te.sch', "5F0A0005")
+                  + sheet_block("missing.sch", "5F0A0006")
+                  + sheet_block("first.sch", "5F0A0007").replace(
+                      "$EndSheet", 'F1 "second.sch" 50\n$EndSheet')
+                  + sheet_block("notes.txt", "5F0A0008"))
+        on_disk = ["plain.sch", "two words.sch", "sheets/below.sch", "padded.sch",
+                   "first.sch", "second.sch", "notes.txt"]
+        absent = {"missing.sch"}
+        if os.name == "nt":   # a quote cannot be in a Windows file name
+            absent.add('quo"te.sch')
+        else:
+            on_disk.append('quo"te.sch')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            write_tree(tmp, {name: sch() for name in on_disk})
+            path, refs = self.refs(tmp, sch(blocks))
+            read = {os.path.normcase(p) for p, _stamp in
+                    legacy_reader._parse_legacy_single_sheet(path)[5]}
+            self.assertEqual(len(read), len(on_disk) - 2)   # not first.sch, not notes.txt
+            self.assertEqual({r for r in refs if os.path.isfile(r)}, read)
+            # the reader leaves out a file that does not exist; the refs still name it
+            self.assertEqual({os.path.basename(r) for r in refs if not os.path.isfile(r)}, absent)
+
+    def test_backslash_in_sheet_name_is_a_separator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            _path, refs = self.refs(tmp, sch(sheet_block("sheets\\below.sch")))
+            self.assertEqual(refs, {os.path.normcase(os.path.join(tmp, "sheets", "below.sch"))})
+
+    def test_kicad_6_file_reads_sheetfile_properties_only(self):
+        text = '(kicad_sch (sheet (property "Sheetfile" "a.kicad_sch")))\n' + sheet_block("b.sch")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            _path, refs = self.refs(tmp, text)
+            self.assertEqual(refs, {os.path.normcase(os.path.join(tmp, "a.kicad_sch"))})
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from kicad_core.coords import to_iu
 from kicad_core.values import _MIL_MM, snap_to_mil_grid as _snap_mil
 from kicad_core.classify import classify_component
 from kicad_core.diagnostics import record
+from kicad_core.project import legacy_project_roots
 from kicad_core.fields import (
     MPN_FIELD_ALIASES_PRIMARY, MPN_FIELD_ALIASES_GENERIC,
     DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, normalize_field_name,
@@ -518,16 +519,28 @@ def _pins_conflict(cache_keys: set, lib_keys: set) -> bool:
     return not cache_keys <= lib_keys
 
 
-def _cache_conflicts(sch_path: str, lib_ids) -> tuple[list[str], list[str]]:
+def _project_schematics(sch_path: str) -> list[Path]:
+    """The schematics whose project files serve *sch_path*: the file itself when it has its
+    own `<stem>-cache.lib`, else the roots of the projects that use it as a sheet."""
+    base = Path(sch_path)
+    if (base.parent / f"{base.stem}-cache.lib").exists():
+        return [base]
+    return [Path(root) for root in legacy_project_roots(sch_path)]
+
+
+def _cache_conflicts(projects: list[Path], lib_ids) -> tuple[list[str], list[str]]:
     """Placed symbols whose `<stem>-cache.lib` copy differs from a `.pro` library's copy.
 
-    Applies to a project with a cache and no sym-lib-table, which KiCad 10 opens through
-    its rescue step; the cache copy is the one it keeps by default.  Returns (library
-    names, symbol names), both sorted; empty when nothing differs.
+    *projects* is :func:`_project_schematics`' answer.  Applies to a single project with
+    no sym-lib-table, which KiCad 10 opens through its rescue step; the cache copy is the
+    one it keeps by default.  Returns (library names, symbol names), both sorted; empty
+    when nothing differs.
     """
-    base = Path(sch_path)
+    if len(projects) != 1:
+        return [], []
+    base = projects[0]
     cache_path = base.parent / f"{base.stem}-cache.lib"
-    if not cache_path.exists() or (base.parent / "sym-lib-table").exists():
+    if (base.parent / "sym-lib-table").exists():
         return [], []
     wanted = set(lib_ids)
     lib_paths = _pro_libraries(base.parent, base.stem) if wanted else []
@@ -548,8 +561,8 @@ def _cache_conflicts(sch_path: str, lib_ids) -> tuple[list[str], list[str]]:
     return sorted(libs), sorted(names)
 
 
-def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict,
-                         missing: list | None = None) -> tuple:
+def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | None,
+                         projects: list[Path]) -> tuple:
     """Find and parse .lib files for legacy schematics.
 
     Args:
@@ -557,9 +570,12 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict,
         all_sch_lines: Dict mapping sheet paths to their lines (for LIBS: extraction).
         missing: when a list, receives one (library nickname, reason) pair per library
             that is named but cannot be loaded.
+        projects: :func:`_project_schematics`' answer for *sch_path*.
 
     Strategy:
-    1. Look for *-cache.lib alongside the root .sch file (self-contained, preferred)
+    1. Look for *-cache.lib alongside the root .sch file (self-contained, preferred); a
+       file without one reads the cache of the project whose root schematic uses it as a
+       sheet, and of several such projects only the symbols their caches define alike
     2. Parse LIBS: directives, search for each .lib in project directory tree
     3. Fall back to built-in defaults for standard KiCad symbols
 
@@ -569,7 +585,6 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict,
     """
     base = Path(sch_path)
     base_dir = base.parent
-    stem = base.stem
 
     resolution_info = {
         "cache_lib_found": False,
@@ -580,11 +595,15 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict,
     }
 
     # Strategy 1: cache lib — if present, it contains ALL symbols
-    cache_path = base_dir / f"{stem}-cache.lib"
-    if cache_path.exists():
-        symbols = _parse_legacy_lib(str(cache_path))
+    if projects:
+        project_dir = projects[0].parent
+        symbols = _parse_legacy_lib(str(project_dir / f"{projects[0].stem}-cache.lib"))
+        for other in projects[1:]:
+            theirs = _parse_legacy_lib(str(other.parent / f"{other.stem}-cache.lib"))
+            symbols = {name: sym_def for name, sym_def in symbols.items()
+                       if theirs.get(name) == sym_def}
         # Project libraries the cache does not hold, addressed as nick:name
-        for nick, lib_path in _read_sym_lib_table(base_dir, missing):
+        for nick, lib_path in _read_sym_lib_table(project_dir, missing):
             for name, sym_def in _parse_legacy_lib(str(lib_path)).items():
                 symbols.setdefault(f"{nick}:{name}", sym_def)
         # Also add standard library fallbacks for anything missing
