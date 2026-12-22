@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from distributor_core.inputs import mpn_alternatives
 
@@ -255,8 +256,9 @@ def recheck_datasheet(pdf_path: str, mpn: str, description: str = "",
     """verify_alternatives for a datasheet stored by an earlier run, or None when there is
     no verdict to give: the path is not a regular file, pdftotext did not read it (the
     raw-byte fallback says nothing for or against a stored verdict) or the check failed."""
-    # pdftotext would take a bare name that begins with "-" for an option
-    path = os.path.abspath(pdf_path)
+    # pdftotext would take a bare name that begins with "-" for an option; absolute()
+    # keeps "..": abspath() would collapse it as text, past a symlinked folder
+    path = str(Path(pdf_path).absolute())
     if not os.path.isfile(path):
         return None
     try:

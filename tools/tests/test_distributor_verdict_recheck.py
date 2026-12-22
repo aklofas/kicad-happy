@@ -128,6 +128,26 @@ class RecheckText(unittest.TestCase):
         self.assertTrue(os.path.isabs(handed))
         self.assertTrue(os.path.samefile(handed, self.pdf.parent / "-layout"))
 
+    def test_parent_step_after_a_linked_folder_is_taken_as_the_system_does(self):
+        """Oracle: the file the system opens for the same path."""
+        d = self.pdf.parent
+        for folder in ("real/sub", "real/ds", "ds"):
+            (d / folder).mkdir(parents=True)
+        try:
+            os.symlink(d / "real" / "sub", d / "link", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        (d / "ds" / "X.pdf").write_bytes(b"%PDF-1.4 beside the link")
+        (d / "real" / "ds" / "X.pdf").write_bytes(b"%PDF-1.4 beside the link's target")
+        given = os.path.join(str(d), "link", os.pardir, "ds", "X.pdf")
+        with open(given, "rb") as f:
+            opened = f.read()
+        read = mock.Mock(return_value=NAMES_PART)
+        with _text(read):
+            verify.recheck_datasheet(given, "LM358DR", DESCRIPTION, MANUFACTURER)
+        (handed,), _ = read.call_args
+        self.assertEqual(Path(handed).read_bytes(), opened)
+
     def test_raw_byte_fallback_gives_no_verdict(self):
         # Without pdftotext the text is whatever ASCII the file's first bytes hold. In a
         # compressed PDF that is object syntax, so neither a miss nor a hit there is the page.
