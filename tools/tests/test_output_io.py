@@ -1,4 +1,4 @@
-import json, os, sys, tempfile, unittest
+import contextlib, io, json, os, shutil, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
 
@@ -77,6 +77,107 @@ class WritePrimaryRun(unittest.TestCase):
             self.assertEqual(len(self._runs(Path(d) / "a", minor, diff_threshold="all")), 2)
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(len(self._runs(Path(d) / "a", same, diff_threshold="all")), 1)
+
+
+class ManifestScripts(unittest.TestCase):
+    """scripts names the analyzer behind every output in the run, whatever order they ran in."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.d = Path(td.name)
+        self.adir = self.d / "analysis"
+        self.sch = {"schematic": "analyze_schematic.py x.kicad_sch"}
+        self.pcb = {"pcb": "analyze_pcb.py x.kicad_pcb"}
+
+    def _write(self, analyzer, doc=None, src=None):
+        from output_io import write_derived_output, write_primary_run
+        text = json.dumps(doc or {"analyzer_type": analyzer})
+        with contextlib.redirect_stderr(io.StringIO()):
+            if analyzer in ("schematic", "pcb"):
+                src = self.d / (src or "x.kicad_" + {"schematic": "sch", "pcb": "pcb"}[analyzer])
+                src.write_text(text, encoding="utf-8")
+                write_primary_run(str(self.adir), text, analyzer=analyzer, source_path=str(src),
+                                  script_name=f"analyze_{analyzer}.py")
+            else:
+                write_derived_output(str(self.adir), text, analyzer=analyzer)
+
+    def _manifest(self):
+        return json.loads((self.adir / "manifest.json").read_text(encoding="utf-8"))
+
+    def _current(self):
+        m = self._manifest()
+        run = m["runs"][m["current"]]
+        self.assertEqual(sorted(run["scripts"]), sorted(run["outputs"]))
+        return m["current"], run["scripts"]
+
+    def _changed_schematic(self):
+        self._write("schematic", {"analyzer_type": "schematic", "components": [{"reference": "R1"}]})
+
+    def test_each_analyzer_adds_its_entry(self):
+        self._write("schematic")
+        first, scripts = self._current()
+        self.assertEqual(scripts, self.sch)
+        self._write("pcb")
+        self.assertEqual(self._current(), (first, {**self.sch, **self.pcb}))
+        for analyzer, script in (("gerber", "analyze_gerbers.py"), ("thermal", "analyze_thermal.py"),
+                                 ("cross_analysis", "cross_analysis.py"),
+                                 ("lifecycle", "lifecycle_audit.py")):
+            self._write(analyzer)
+            rid, scripts = self._current()
+            self.assertEqual((rid, scripts[analyzer]), (first, script))
+
+    def test_derived_output_first_records_its_script(self):
+        self._write("thermal")
+        self.assertEqual(self._current()[1], {"thermal": "analyze_thermal.py"})
+
+    def test_rerun_of_one_analyzer_replaces_its_entry_only(self):
+        self._write("schematic")
+        self._write("pcb")
+        first = self._current()[0]
+        self._write("pcb", src="y.kicad_pcb")
+        self.assertEqual(self._current(), (first, {**self.sch, "pcb": "analyze_pcb.py y.kicad_pcb"}))
+
+    def test_new_run_keeps_only_the_carried_outputs_entries(self):
+        self._write("schematic")
+        self._write("pcb")
+        self._write("thermal")
+        first = self._current()[0]
+        self._changed_schematic()    # a new run; thermal was built from the old schematic
+        second, scripts = self._current()
+        self.assertNotEqual(second, first)
+        self.assertEqual(scripts, {**self.sch, **self.pcb})
+        self.assertIn("thermal", self._manifest()["runs"][first]["scripts"])
+
+    def test_overwrite_that_drops_an_output_drops_its_entry(self):
+        from output_io import write_primary_run
+        self._write("schematic")
+        self._write("thermal")
+        first = self._current()[0]
+        with contextlib.redirect_stderr(io.StringIO()):
+            write_primary_run(str(self.adir), json.dumps({"analyzer_type": "schematic", "n": 1}),
+                              analyzer="schematic", source_path=str(self.d / "x.kicad_sch"),
+                              script_name="analyze_schematic.py", diff_threshold="breaking")
+        self.assertEqual(self._current(), (first, self.sch))
+
+    def test_manifest_without_every_entry_is_filled_in_as_analyzers_rerun(self):
+        for stored in (None, {}, self.pcb, "text"):
+            with self.subTest(stored=stored):
+                shutil.rmtree(self.adir, ignore_errors=True)
+                self._write("schematic")
+                self._write("pcb")
+                m = self._manifest()
+                run = m["runs"][m["current"]]
+                run["scripts"] = stored
+                if stored is None:
+                    del run["scripts"]
+                (self.adir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+                self._write("pcb")
+                m = self._manifest()
+                self.assertEqual(m["runs"][m["current"]]["scripts"], self.pcb)
+                self._changed_schematic()
+                self.assertEqual(self._current()[1], {**self.sch, **self.pcb})
+
 
 class WriteDerivedOutput(unittest.TestCase):
     def test_no_run_yet_returns_the_path_actually_written(self):

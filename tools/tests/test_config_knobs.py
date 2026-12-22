@@ -174,13 +174,14 @@ class ManifestShape(unittest.TestCase):
             self.assertEqual(shapes[2]["current"], "RUN0")
             self.assertEqual(list(shapes[2]["runs"]), ["RUN0"])
             self.assertEqual(shapes[2]["runs"]["RUN0"]["outputs"], both)
-            self.assertEqual(shapes[2]["runs"]["RUN0"]["scripts"], {"emc": "analyze_emc.py"})
+            scripts = {"emc": "analyze_emc.py", "spice": "simulate_subcircuits.py"}
+            self.assertEqual(shapes[2]["runs"]["RUN0"]["scripts"], scripts)
             last = shapes[3]
             self.assertEqual(last["current"], "RUN1")
             self.assertEqual(sorted(last["runs"]), ["RUN0", "RUN1"])
             self.assertEqual(last["runs"]["RUN0"], shapes[2]["runs"]["RUN0"])
             self.assertEqual(last["runs"]["RUN1"]["outputs"], both)
-            self.assertEqual(last["runs"]["RUN1"]["scripts"], {"spice": "simulate_subcircuits.py"})
+            self.assertEqual(last["runs"]["RUN1"]["scripts"], scripts)
             self.assertEqual(len(run_dirs(adir)), 2, "the SPICE create-run path was not exercised")
             self.assertEqual((adir / ".gitignore").read_bytes(),
                              b"# Analysis output -- regenerable from source files\n*\n!.gitignore\n!manifest.json\n")

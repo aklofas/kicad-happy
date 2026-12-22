@@ -125,6 +125,59 @@ class CliSnapshotTest(unittest.TestCase):
         rid = _manifest(ad)["current"]
         self.assertIn("gerber.json", os.listdir(os.path.join(ad, rid)))
 
+    def test_gerber_change_is_seen_from_another_folder(self):
+        """A Gerber folder given as a relative path is recorded absolute, so a run started
+        elsewhere still finds its files."""
+        proj, ad, rid = self._base()
+        self._run("analyze_gerbers.py", os.path.join("proj", "gerbers"), "--analysis-dir", ad)
+        with open(os.path.join(ad, rid, "gerber.json"), encoding="utf-8") as f:
+            inputs = json.load(f)["inputs"]
+        gtl = os.path.join(os.path.realpath(proj), "gerbers", "simple-F_Cu.gtl")
+        self.assertIn(gtl, [os.path.realpath(p) for p in inputs["source_files"]])
+        self.assertEqual([p for p in inputs["source_files"] if not os.path.isabs(p)], [])
+        self.assertEqual(sorted(inputs["source_hashes"]), sorted(inputs["source_files"]))
+        with open(gtl, "a", encoding="utf-8", newline="\n") as f:
+            f.write("G04 changed*\n")
+        self.tmp = os.path.join(self.tmp, "elsewhere")
+        os.mkdir(self.tmp)
+        r = self._run("analyze_pcb.py", self.pcb, "--analysis-dir", ad)
+        self.assertIn("gerber.json dropped", r.stderr)
+
+    @unittest.skipIf(os.name == "nt", "symlinks")
+    def test_gerber_folder_through_a_link_and_dotdot_hashes_the_files_read(self):
+        """link/../gerbers is the folder beside the link's target, not the one beside the link."""
+        proj, ad, rid = self._base()
+        real = os.path.join(proj, "gerbers")
+        decoy = os.path.join(self.tmp, "gerbers")
+        shutil.copytree(real, decoy)
+        for name in os.listdir(decoy):
+            with open(os.path.join(decoy, name), "a", encoding="utf-8") as f:
+                f.write("\n")
+        os.mkdir(os.path.join(proj, "sub"))
+        os.symlink(os.path.join(proj, "sub"), os.path.join(self.tmp, "link"))
+        self._run("analyze_gerbers.py", os.path.join("link", "..", "gerbers"), "--analysis-dir", ad)
+        with open(os.path.join(ad, rid, "gerber.json"), encoding="utf-8") as f:
+            hashes = json.load(f)["inputs"]["source_hashes"]
+        self.assertIn("simple-F_Cu.gtl", [os.path.basename(key) for key in hashes])
+        for key, sha in hashes.items():
+            self.assertTrue(os.path.isabs(key), key)
+            self.assertEqual(sha, _sha(os.path.join(real, os.path.basename(key))), key)
+        with open(os.path.join(real, "simple-F_Cu.gtl"), "a", encoding="utf-8") as f:
+            f.write("G04 changed*\n")
+        r = self._run("analyze_pcb.py", self.pcb, "--analysis-dir", ad)
+        self.assertIn("gerber.json dropped", r.stderr)
+
+    def test_absolute_gerber_folder_is_recorded_as_given(self):
+        proj, ad, rid = self._base()
+        os.mkdir(os.path.join(proj, "sub"))
+        given = os.path.join(proj, "sub", "..", "gerbers")
+        self._run("analyze_gerbers.py", given, "--analysis-dir", ad)
+        with open(os.path.join(ad, rid, "gerber.json"), encoding="utf-8") as f:
+            inputs = json.load(f)["inputs"]
+        self.assertIn(os.path.join(given, "simple-F_Cu.gtl"), inputs["source_files"])
+        self.assertEqual({os.path.dirname(p) for p in inputs["source_files"]}, {given})
+        self.assertEqual(sorted(inputs["source_hashes"]), sorted(inputs["source_files"]))
+
     def test_unchanged_reruns_keep_thermal(self):
         _proj, ad, base = self._base()
         base_files = _run_files(ad, base)
@@ -423,6 +476,25 @@ class GerberTest(unittest.TestCase):
                                side_effect=PermissionError(13, "Permission denied")):
             self._assert_kept(self._create())
             self._assert_kept(self._overwrite())
+
+    def _assert_key_counts_as_unknown(self, key):
+        self._write_gerber_json({"inputs": {"source_hashes": {key: "0" * 64}}})
+        self._new_schematic()
+        self._assert_kept(self._overwrite())
+        self._assert_kept(self._create())
+
+    def test_hash_key_with_a_nul_byte_keeps_gerber(self):
+        self._assert_key_counts_as_unknown("a\x00b.gtl")
+
+    def test_hash_key_with_an_unencodable_character_keeps_gerber(self):
+        self._assert_key_counts_as_unknown("\ud800.gtl")
+
+    def test_unusable_hash_key_does_not_hide_a_change(self):
+        self._write_gerber_json({"inputs": {"source_hashes": {
+            "a\x00b.gtl": "0" * 64, self.gtl: _sha(self.gtl)}}})
+        self._change_gerber()
+        self._new_schematic()
+        self._assert_dropped(self._create())
 
     def test_gerber_json_without_inputs_kept(self):
         self._write_gerber_json({})

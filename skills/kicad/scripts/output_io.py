@@ -66,9 +66,9 @@ def write_primary_run(analysis_dir_arg: str, output_text: str, *, analyzer: str,
             if not track_in_git:
                 ensure_gitignore(analysis_dir)
 
+            if script_entry is None:
+                script_entry = f"{script_name} {os.path.basename(source_path)}"
             if should_create_new_run(analysis_dir, tmp_dir, diff_threshold):
-                if script_entry is None:
-                    script_entry = f"{script_name} {os.path.basename(source_path)}"
                 run_id = create_run(
                     analysis_dir=analysis_dir,
                     outputs_dir=tmp_dir,
@@ -80,8 +80,13 @@ def write_primary_run(analysis_dir_arg: str, output_text: str, *, analyzer: str,
                 if outputs_landed(os.path.join(analysis_dir, run_id), tmp_dir):
                     print(f"Analysis cached: {os.path.join(analysis_dir, run_id, os.path.basename(out_file))}", file=sys.stderr)
             else:
-                if overwrite_current(analysis_dir, tmp_dir, source_hashes=source_hashes):
+                if overwrite_current(analysis_dir, tmp_dir, source_hashes=source_hashes,
+                                     scripts={analyzer: script_entry}):
                     print(f"Analysis cache updated (current run)", file=sys.stderr)
+
+
+_DERIVED_SCRIPTS = {"gerber": "analyze_gerbers.py", "thermal": "analyze_thermal.py",
+                    "cross_analysis": "cross_analysis.py", "lifecycle": "lifecycle_audit.py"}
 
 
 def write_derived_output(analysis_dir_arg: str, output_text: str, *, analyzer: str) -> str | None:
@@ -97,7 +102,8 @@ def write_derived_output(analysis_dir_arg: str, output_text: str, *, analyzer: s
     with tempfile.TemporaryDirectory() as tmp_dir:
         Path(os.path.join(tmp_dir, filename)).write_text(output_text, encoding='utf-8', newline="\n")
         with manifest_lock(analysis_dir):
-            if not overwrite_current(analysis_dir, tmp_dir, source_hashes=None):
+            if not overwrite_current(analysis_dir, tmp_dir, source_hashes=None,
+                                     scripts={analyzer: _DERIVED_SCRIPTS.get(analyzer, analyzer)}):
                 return None
             current = get_current_run(analysis_dir)
     if current:

@@ -2237,7 +2237,8 @@ def main(argv: list[str] | None = None) -> int:
     _capability_mode_ref = get_capability_mode_ref(_analysis_dir, cache_dir=_cache_dir)
 
     inputs = build_inputs(
-        source_files=_gerber_files,
+        # absolute() keeps "..": abspath() would collapse it as text, past a symlinked folder
+        source_files=[p.absolute() for p in _gerber_files],
         run_id=_capability_mode_ref["run_id"],
     )
     compat = build_compat()

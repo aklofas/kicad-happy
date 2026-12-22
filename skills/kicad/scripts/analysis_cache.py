@@ -583,8 +583,8 @@ def _derived_stale(run_dir: str, filename: str,
 
 def _gerber_inputs_changed(run_dir: str) -> bool:
     """True when a Gerber file the run's gerber.json was built from now differs from the
-    hash recorded there. A file that is gone or cannot be read counts as unknown, not
-    changed, so gerber.json stays in the run."""
+    hash recorded there. A file that is gone or cannot be read, or a key that cannot name a
+    file, counts as unknown, not changed, so gerber.json stays in the run."""
     path = os.path.join(run_dir, 'gerber.json')
     if _is_symlink_or_irregular(path):
         return False
@@ -600,7 +600,7 @@ def _gerber_inputs_changed(run_dir: str) -> bool:
     for source, recorded in hashes.items():
         try:
             now = _sha256_hex(source) if isinstance(source, str) else None
-        except OSError:
+        except (OSError, ValueError):    # ValueError: a NUL byte or an unencodable character
             now = None
         if now is not None and now != recorded:
             return True
@@ -615,6 +615,13 @@ def _prune_output_hashes(hashes: Dict[str, str], run_dir: str) -> None:
         if name in hashes and not (keep and hashes[name] == 'sha256:%s' % _sha256_hex(
                 os.path.join(run_dir, name))):
             del hashes[name]
+
+
+def _merge_scripts(kept: Any, new: Optional[Dict[str, str]], outputs: Dict[str, str]) -> Dict[str, str]:
+    """analysis_type -> script command for the outputs in *outputs*: the run's *kept* entries
+    (as read from the manifest) updated with this call's *new* ones."""
+    merged = {**(kept if isinstance(kept, dict) else {}), **(new or {})}
+    return {atype: entry for atype, entry in merged.items() if atype in outputs}
 
 
 def _incoming_outputs(outputs_dir: str) -> Dict[str, str]:
@@ -667,7 +674,8 @@ def create_run(analysis_dir: str,
         analysis_dir: Path to the analysis/ directory.
         outputs_dir: Temp directory containing the new output files.
         source_hashes: Dict of source file hashes for this run.
-        scripts: Dict of analysis_type -> script command used.
+        scripts: Dict of analysis_type -> script command used; outputs copied
+            forward keep the previous run's entries.
         run_id: Override the auto-generated run ID (for testing).
 
     Returns:
@@ -764,7 +772,9 @@ def create_run(analysis_dir: str,
 
     # Every source behind the run's outputs keeps its hash; this run's hashes win.
     run_hashes = {}
+    prev_scripts = None
     if prev_run_id and prev_run_id in manifest.get('runs', {}):
+        prev_scripts = manifest['runs'][prev_run_id].get('scripts')
         run_hashes.update(manifest['runs'][prev_run_id].get('source_hashes', {}) or {})
         _prune_output_hashes(run_hashes, run_dir)
     run_hashes.update(source_hashes or {})
@@ -774,7 +784,7 @@ def create_run(analysis_dir: str,
     manifest.setdefault('runs', {})[run_id] = {
         'source_hashes': run_hashes,
         'outputs': merged_outputs,
-        'scripts': scripts,
+        'scripts': _merge_scripts(prev_scripts, scripts, merged_outputs),
         'generated': datetime.now().astimezone().isoformat(timespec='seconds'),
         'pinned': False,
     }
@@ -785,7 +795,8 @@ def create_run(analysis_dir: str,
 
 def overwrite_current(analysis_dir: str,
                       outputs_dir: str,
-                      source_hashes: Optional[Dict[str, str]] = None) -> bool:
+                      source_hashes: Optional[Dict[str, str]] = None,
+                      scripts: Optional[Dict[str, str]] = None) -> bool:
     """Overwrite the current run folder with new outputs.
 
     Used when sources changed but analysis results didn't differ
@@ -796,6 +807,7 @@ def overwrite_current(analysis_dir: str,
         analysis_dir: Path to the analysis/ directory.
         outputs_dir: Temp directory containing the new output files.
         source_hashes: Updated source hashes (None = keep existing).
+        scripts: Dict of analysis_type -> script command for the outputs written.
 
     Returns:
         False when a file was refused (not copied), else True.
@@ -806,7 +818,7 @@ def overwrite_current(analysis_dir: str,
         # No current run -- fall back to creating a new run
         rid = create_run(analysis_dir, outputs_dir,
                          source_hashes=source_hashes or {},
-                         scripts={})
+                         scripts=scripts or {})
         return outputs_landed(os.path.join(analysis_dir, rid), outputs_dir)
     problem = _run_id_problem(analysis_dir, current_id)
     if problem:
@@ -819,7 +831,7 @@ def overwrite_current(analysis_dir: str,
         save_manifest(analysis_dir, manifest)
         rid = create_run(analysis_dir, outputs_dir,
                          source_hashes=source_hashes or {},
-                         scripts={})
+                         scripts=scripts or {})
         return outputs_landed(os.path.join(analysis_dir, rid), outputs_dir)
 
     current_dir = os.path.join(analysis_dir, current_id)
@@ -903,6 +915,7 @@ def overwrite_current(analysis_dir: str,
                 outputs[atype] = filename
     for atype in [t for t, fn in outputs.items() if fn in refused]:
         del outputs[atype]
+    run_entry['scripts'] = _merge_scripts(run_entry.get('scripts'), scripts, outputs)
 
     save_manifest(analysis_dir, manifest)
     return not refused

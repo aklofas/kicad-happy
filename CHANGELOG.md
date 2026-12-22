@@ -22,6 +22,9 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - LR-001 no longer reports a missing current-limiting resistor on the other LEDs of a string wired backwards across a rail.
 - Install guide: the Python-version section names the `TypeError` that Python 3.9 raises.
 - With `-o /dev/stdout` the analyzers keep their analysis folder in `./analysis`, as without `-o`, instead of trying to write into `/dev`.
+- The analysis manifest's `scripts` entry lists every analyzer whose output is in the run, not only the last one.
+- A Gerber hash key that cannot name a file (a NUL byte or an unencodable character) no longer stops the analysis cache.
+- Gerber outputs record absolute input paths, so the analysis cache can check them from any folder.
 
 ## v3.0.3 — 2026-12-19
 
