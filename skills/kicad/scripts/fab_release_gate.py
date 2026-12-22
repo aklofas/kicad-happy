@@ -798,7 +798,11 @@ def main(argv=None) -> int:
         print(format_text_report(result), flush=True)  # before --output /dev/stdout
     if args.output:
         indent = None if args.compact else 2
-        atomic_write_text(args.output, json.dumps(result, indent=indent), follow_symlinks=False)
+        try:
+            atomic_write_text(args.output, json.dumps(result, indent=indent), follow_symlinks=False)
+        except OSError as e:
+            print(f"Error: cannot write {args.output}: {e.strerror or e}", file=sys.stderr)
+            return 2  # as for a bad argument; 1 is the FAIL verdict
         overall = result["overall_status"]
         total = result["summary"]["total_checks"]
         print(f"Gate: {overall} — {total} checks → {args.output}",

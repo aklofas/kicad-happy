@@ -60,6 +60,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - `what_if.py --spice` with LTspice or Xyce selected says once that it needs ngspice, and how to select it, instead of repeating an internal warning per subcircuit.
 - Datasheet sync (DigiKey, Mouser): a datasheet renamed to its descriptive file name is recorded in the manifest at once; a run that then stopped on an authentication error left the manifest naming the old file.
 - AM-001 no longer compares a pin's voltage with a current rating listed among the pin's absolute maximum ratings.
+- `fab_release_gate.py` reports an `--output` path it cannot write in one line instead of a traceback.
 
 ## v3.0.3 — 2026-12-19
 

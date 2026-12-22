@@ -591,6 +591,26 @@ class OutputModeTest(unittest.TestCase):
                                 self.assertEqual(json.load(f)["overall_status"], verdict)
                             self.assertIn(out, r.stderr)
 
+    def test_output_that_cannot_be_written_is_one_line_and_exit_2(self):
+        """Oracle: the exit code of the gate's other argument errors, which no verdict uses."""
+        missing = os.path.join(self.tmp, "nowhere", "gate.json")
+        folder = os.path.join(self.tmp, "folder")
+        os.mkdir(folder)
+        for verdict in ("PASS", "FAIL"):
+            pcb = _dump(self.tmp, "p.json", self.PCBS[verdict][0])
+            for text in (False, True):
+                mode = ["--text"] if text else []
+                printed = _run("fab_release_gate.py", "-s", self.sch, "-p", pcb, *mode).stdout
+                for out in (missing, folder):
+                    with self.subTest(verdict=verdict, text=text, out=os.path.basename(out)):
+                        r = _run("fab_release_gate.py", "-s", self.sch, "-p", pcb, *mode, "--output", out)
+                        self.assertEqual(r.returncode, 2, r.stderr)
+                        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+                        self.assertTrue(r.stderr.startswith(f"Error: cannot write {out}: "), r.stderr)
+                        self.assertEqual(r.stdout, printed if text else "")
+        self.assertFalse(os.path.exists(os.path.dirname(missing)))
+        self.assertEqual(os.listdir(folder), [])
+
 
 if __name__ == "__main__":
     unittest.main()
