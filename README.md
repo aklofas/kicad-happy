@@ -236,8 +236,8 @@ Fabrication Release Gate — 8 check categories
 
   Routing completeness     ✓ PASS  All 240 nets routed
   BOM readiness            ⚠ WARN  3 components missing MPN
-  DFM compliance           ✓ PASS  No spacing violations, standard tier compatible
-  Documentation            ✓ PASS  Title block, revision, fab notes present
+  DFM compliance           ✓ PASS  Standard fab tier, no active DFM warnings
+  Documentation            ✓ PASS  Revision, board name and reference designators on silkscreen
   Schematic ↔ PCB match    ✓ PASS  296 components matched, 0 orphans
   Gerber verification      ✓ PASS  All layers present, drill file valid
   Thermal analysis         ⚠ WARN  U3 junction temp 92°C (margin: 18°C)

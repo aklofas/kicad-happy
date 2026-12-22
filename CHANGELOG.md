@@ -11,6 +11,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 ### Changed
 
 - JLCPCB skill: the rotation offset table is marked as an unverified rule of thumb to check in JLCPCB's placement preview.
+- The fab release gate's text report lists the checks that did not run and says that hole clearance and most other KiCad DRC rules are not checked; a PASS now reads 'every check that ran passed'.
+- The fab release gate warns when fewer than 90 % of annotated footprints show their reference designator on silkscreen (a failure with `--strict`).
 
 ### Fixed
 
@@ -25,6 +27,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - The analysis manifest's `scripts` entry lists every analyzer whose output is in the run, not only the last one.
 - A Gerber hash key that cannot name a file (a NUL byte or an unencodable character) no longer stops the analysis cache.
 - Gerber outputs record absolute input paths, so the analysis cache can check them from any folder.
+- `fab_release_gate.py --text --output` writes the JSON file as well as printing the text report; it wrote no file before.
 
 ## v3.0.3 — 2026-12-19
 

@@ -129,8 +129,14 @@ def check_dfm(pcb: Dict) -> List[Dict]:
                   if not v.get("suppressed")
                   and normalize_severity(v.get("severity")) in ("error", "warning")]
         if not active:
+            clear = ["tombstoning", "silkscreen-on-pad", "IPC-class via"]
+            if "connectivity_graph" in pcb:  # these two run only with --full
+                clear += ["via-in-pad", "board-edge via"]
             return [_check("dfm", "fab_capability", "pass",
-                            "Design within standard fab capability")]
+                            "Standard fab tier for track width, sampled track spacing, "
+                            "drill size and via annular ring; no active "
+                            f"{', '.join(clear[:-1])} or {clear[-1]} warning; run KiCad "
+                            "DRC for hole clearance and the board's own rules")]
         rule_ids = sorted({str(v.get("rule_id", "?")) for v in active})
         v_summary = [{"rule_id": v.get("rule_id", "?"), "summary": v.get("summary")}
                      for v in active[:5]]
@@ -189,7 +195,63 @@ def check_documentation(pcb: Dict) -> List[Dict]:
         checks.append(_check("documentation", "board_name", "pass",
                               "Board name found on silkscreen"))
 
+    checks.append(_check_refdes_visibility(pcb))
     return checks
+
+
+_HIDDEN_REFS_LISTED = 30  # the PCB analyzer lists at most this many hidden references
+
+
+def _is_annotated(ref: str) -> bool:
+    """False for an empty reference or a placeholder (REF**, a G*** logo)."""
+    return bool(ref) and "*" not in ref
+
+
+def _hidden_annotated_bounds(refs: List[str], listed: List[str], hidden: int) -> tuple:
+    """Fewest and most annotated footprints among the *hidden* ones. The analyzer lists the
+    first names in sort order and never an empty reference, which it does count."""
+    named = sum(1 for r in listed if _is_annotated(r))
+    if len(listed) < _HIDDEN_REFS_LISTED:
+        return named, named
+    # A hidden name before the last listed one is listed; only the others can be unlisted.
+    last = listed[-1]
+    rest = [_is_annotated(r) for r in refs if not r or r >= last]
+    annotated, other = rest.count(True), rest.count(False)
+    if _is_annotated(last):
+        annotated -= listed.count(last)
+    else:
+        other -= listed.count(last)
+    unlisted = hidden - len(listed)
+    return named + max(0, unlisted - other), named + min(unlisted, annotated)
+
+
+def _check_refdes_visibility(pcb: Dict) -> Dict:
+    """Warn when fewer than 90 % of the annotated footprints show their reference on
+    silkscreen, however the hidden references the analyzer does not list are split."""
+    silk = pcb.get("silkscreen") or {}
+    visible, hidden = silk.get("refs_visible_on_silk"), silk.get("refs_hidden_on_silk")
+    refs = [str(fp.get("reference") or "") for fp in pcb.get("footprints") or []
+            if isinstance(fp, dict)]
+    if not (isinstance(visible, int) and isinstance(hidden, int)
+            and visible + hidden == len(refs)):
+        return _check("documentation", "refdes_visibility", "skip",
+                      "No usable reference designator counts in the PCB analysis")
+    total = sum(1 for r in refs if _is_annotated(r))
+    if total == 0:
+        return _check("documentation", "refdes_visibility", "skip",
+                      "No annotated footprints in the PCB analysis")
+    listed = [str(r) for r in silk.get("hidden_refs") or []]
+    fewest, most = _hidden_annotated_bounds(refs, listed, hidden)
+    if (total - fewest) / total >= 0.9:
+        message = (f"Reference designators visible on silkscreen ({total - fewest}/{total})"
+                   if fewest == most else
+                   f"Between {fewest} and {most} of {total} reference designators hidden "
+                   "on silkscreen")
+        return _check("documentation", "refdes_visibility", "pass", message)
+    count = f"{fewest}" if fewest == most else f"At least {fewest}"
+    return _check("documentation", "refdes_visibility", "warn",
+                  f"{count} of {total} reference designators hidden on silkscreen",
+                  {"hidden_refs": [r for r in listed if _is_annotated(r)]})
 
 
 def check_consistency(sch: Dict, pcb: Dict) -> List[Dict]:
@@ -583,11 +645,22 @@ _STATUS_ICONS = {
 }
 
 _OVERALL_ICONS = {
-    "PASS": "PASS — Ready for fabrication",
+    "PASS": "PASS — Every check that ran passed",
     "WARN": "WARN — Review warnings before ordering",
     "FAIL": "FAIL — Issues must be resolved",
     "INCOMPLETE": "INCOMPLETE — Missing required inputs",
 }
+
+
+def _not_run(checks: List[Dict]) -> List[str]:
+    """Skipped checks by category, with the check ids where only some of a category's skipped."""
+    skipped: Dict[str, List[str]] = {}
+    for c in checks:
+        if c["status"] == "skip":
+            skipped.setdefault(c["category"], []).append(c["check_id"])
+    ran = {c["category"] for c in checks if c["status"] != "skip"}
+    return [f"{cat} ({', '.join(ids)})" if cat in ran else cat
+            for cat, ids in skipped.items()]
 
 
 def format_text_report(result: Dict) -> str:
@@ -602,6 +675,11 @@ def format_text_report(result: Dict) -> str:
     lines.append("")
     lines.append(f"  {summary['pass']} pass  {summary['warn']} warn  "
                  f"{summary['fail']} fail  {summary['skip']} skip")
+    not_run = _not_run(result["checks"])
+    if not_run:
+        lines.append(f"  Not run: {', '.join(not_run)} (see SKIP below)")
+    lines.append("  Not checked here: hole clearance, hole-to-hole and most other "
+                 "KiCad DRC rules; run KiCad DRC before ordering")
     lines.append("")
 
     trust = result.get("trust_posture")
@@ -640,7 +718,9 @@ def format_text_report(result: Dict) -> str:
                     if isinstance(v, list):
                         val = ", ".join(str(x) for x in v[:8])
                         if len(v) > 8:
-                            val += f" (+{len(v)-8} more)"
+                            # the analyzer cuts hidden_refs; the message has the count
+                            val += (", ..." if k == "hidden_refs"
+                                    else f" (+{len(v)-8} more)")
                     else:
                         val = str(v)
                     lines.append(f"         {k}: {val}")
@@ -715,15 +795,15 @@ def main(argv=None) -> int:
     result = run_gate(sch, pcb, strict=args.strict, **optional)
 
     if args.text:
-        print(format_text_report(result))
-    elif args.output:
+        print(format_text_report(result), flush=True)  # before --output /dev/stdout
+    if args.output:
         indent = None if args.compact else 2
         atomic_write_text(args.output, json.dumps(result, indent=indent), follow_symlinks=False)
         overall = result["overall_status"]
         total = result["summary"]["total_checks"]
         print(f"Gate: {overall} — {total} checks → {args.output}",
               file=sys.stderr)
-    else:
+    elif not args.text:
         indent = None if args.compact else 2
         json.dump(result, sys.stdout, indent=indent)
         print(file=sys.stdout)
