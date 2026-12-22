@@ -44,10 +44,21 @@ MAX_TEXT_ITEMS = 20
 
 ANALYZER_ONLY_NOTE = ("Design files are unchanged (same source hashes); "
                       "these changes come from the analyzer, not the design.")
+CANNOT_TELL_NOTE = ("Cannot tell whether the design changed: at least one output holds the hash of "
+                    "only one of its sheet files, so these changes may come from the analyzer or "
+                    "from an edit to another sheet.")
+
+
+def _lacks_sheet_hashes(doc):
+    """True for a multi-sheet schematic output that hashed only the file it was given, as
+    analyzers did before ``inputs`` listed every sheet."""
+    sheets = doc.get("sheets") or doc.get("sheet_files") or ()
+    return len({os.path.normcase(s) for s in sheets}) > len(doc["inputs"]["source_hashes"])
 
 
 def _same_design(base, head):
-    """True when both runs hashed byte-identical source files with the same config.
+    """True when both runs hashed byte-identical source files with the same config; None when
+    the hashes agree as far as they go but an output lacks those of its other sheets.
 
     The hash keys are absolute paths and differ between checkouts, so only
     the values are compared.
@@ -58,8 +69,12 @@ def _same_design(base, head):
     hashes = [i.get("source_hashes") for i in ins]
     if not all(isinstance(h, dict) and h for h in hashes):
         return False
-    return (sorted(map(str, hashes[0].values())) == sorted(map(str, hashes[1].values()))
-            and ins[0].get("config_hash") == ins[1].get("config_hash"))
+    if ins[0].get("config_hash") != ins[1].get("config_hash"):
+        return False
+    if _lacks_sheet_hashes(base) or _lacks_sheet_hashes(head):
+        first = [h.get((i.get("source_files") or [None])[0]) for i, h in zip(ins, hashes)]
+        return None if first[0] == first[1] else False
+    return sorted(map(str, hashes[0].values())) == sorted(map(str, hashes[1].values()))
 
 
 def format_text(output, same_design=False):
@@ -85,6 +100,8 @@ def format_text(output, same_design=False):
         lines.append(f"  {ANALYZER_ONLY_NOTE}")
     else:
         lines.append(f"Design Changes: {atype} ({severity}) — {total} changes")
+        if same_design is None:
+            lines.append(f"  {CANNOT_TELL_NOTE}")
 
     s = summary
     lines.append(f"  +{s['added']} added, -{s['removed']} removed, ~{s['modified']} modified")
@@ -636,8 +653,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(text)
     else:
-        if same_design and (output["has_changes"] or regressions):
-            print(ANALYZER_ONLY_NOTE, file=sys.stderr)
+        if same_design is not False and (output["has_changes"] or regressions):
+            print(ANALYZER_ONLY_NOTE if same_design else CANNOT_TELL_NOTE, file=sys.stderr)
         output_json = json.dumps(output, indent=2)
         if args.output:
             atomic_write_text(args.output, output_json, follow_symlinks=False)

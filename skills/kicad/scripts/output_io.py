@@ -25,7 +25,8 @@ def write_primary_run(analysis_dir_arg: str, output_text: str, *, analyzer: str,
                       record_project: bool = True) -> None:
     """Write one analyzer's canonical JSON into the analysis cache (new run or current overwrite).
 
-    extra_source_paths hash into source_hashes after source_path; unreadable sources are skipped.
+    extra_source_paths hash into source_hashes after source_path; missing sources are skipped, and
+    of two with one file name the first is kept.
     script_entry overrides the manifest scripts[analyzer] string. record_project=False leaves a new
     manifest's project empty (the EMC and SPICE CLIs consume analyzer JSON, not a KiCad project).
     retention > 0 prunes the oldest unpinned runs after a new run is created; 0 keeps every run.
@@ -48,7 +49,7 @@ def write_primary_run(analysis_dir_arg: str, output_text: str, *, analyzer: str,
     for path in (source_path, *extra_source_paths):
         h = hash_source_file(os.path.abspath(path))
         if h:
-            source_hashes[os.path.basename(path)] = h
+            source_hashes.setdefault(os.path.basename(path), h)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         out_file = os.path.join(tmp_dir, CANONICAL_OUTPUTS.get(analyzer, f"{analyzer}.json"))

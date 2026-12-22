@@ -19,6 +19,31 @@ from kicad_core.cli import (add_compact_arg, add_config_arg, add_only_determinis
 from kicad_core.fileio import analysis_dir_for
 
 
+def _other_sheet_files(given: str, result: dict) -> list[str]:
+    """The sheet files listed in *result* besides *given*, once each in parse order.
+
+    Each is written with *given*'s directory prefix (a folder named through a link keeps the
+    link's name), or by its real path where that does not reach the file.
+    """
+    base = os.path.dirname(given)
+    real_given = os.path.realpath(given)
+    seen = {os.path.normcase(real_given)}
+    others = []
+    for sheet in result.get("sheets") or result.get("sheet_files") or ():
+        real = os.path.realpath(sheet)
+        if os.path.normcase(real) in seen:
+            continue
+        seen.add(os.path.normcase(real))
+        try:
+            rel = os.path.relpath(real, os.path.dirname(real_given))
+        except ValueError:  # another drive
+            others.append(real)
+            continue
+        written = os.path.normpath(os.path.join(base, rel))
+        others.append(written if os.path.realpath(written) == real else real)
+    return others
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description="KiCad Schematic Analyzer")
@@ -94,13 +119,6 @@ def main(argv: list[str] | None = None) -> int:
     _capability_mode_ref = get_capability_mode_ref(
         _analysis_dir_for_ctx, cache_dir=project_cache_dir(args.schematic))
 
-    # Build inputs provenance block.
-    _sch_path = Path(args.schematic)
-    inputs = build_inputs(
-        source_files=[_sch_path],
-        config_hash=resolved_cfg.config_hash,
-        run_id=_capability_mode_ref["run_id"],
-    )
     compat = build_compat()
 
     result = analyze_schematic(args.schematic,
@@ -109,6 +127,13 @@ def main(argv: list[str] | None = None) -> int:
                                analysis_dir=_analysis_dir_for_ctx,
                                variant=args.variant,
                                power_rails_config=analysis_cfg.get("power_rails"))
+    # Build inputs provenance block: the file as given, then the design's other sheet files.
+    _sheet_files = _other_sheet_files(args.schematic, result)
+    inputs = build_inputs(
+        source_files=[args.schematic, *_sheet_files],
+        config_hash=resolved_cfg.config_hash,
+        run_id=_capability_mode_ref["run_id"],
+    )
     # Inject provenance and drop the legacy 'file' key (already removed
     # from internal result assembly, but belt-and-suspenders).
     diagnostics = result.pop("diagnostics", [])
@@ -143,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.analysis_dir:
         from output_io import write_primary_run
         write_primary_run(args.analysis_dir, output, analyzer="schematic", source_path=args.schematic,
-                          script_name="analyze_schematic.py",
+                          script_name="analyze_schematic.py", extra_source_paths=tuple(_sheet_files),
                           track_in_git=bool(analysis_cfg.get("track_in_git", False)),
                           diff_threshold=analysis_cfg.get("diff_threshold", "major"),
                           retention=int(analysis_cfg.get("retention", 0) or 0))
