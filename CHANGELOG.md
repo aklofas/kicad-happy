@@ -27,7 +27,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A polygon arc missing its start, mid or end point is reported as a diagnostic instead of being read silently.
 - KiCad 10 counterbores and countersinks on pads and vias now cut the zone connections on the copper layers they reach, as KiCad does, so connectivity and RT-001 see the split.
 - ADC resolution: `AD7606C_18` and `AD7606C 18` read as 18-bit, and MAX11606 to MAX11609 as 10-bit.
-- LR-001 no longer reports a missing current-limiting resistor on the other LEDs of a string wired backwards across a rail.
+- LR-001 no longer reports a missing current-limiting resistor on the other LEDs of a string wired backwards across a rail, unless the rail is named negative (VEE, V-) and no negative voltage is known for it.
 - Install guide: the Python-version section names the `TypeError` that Python 3.9 raises.
 - With `-o /dev/stdout` the analyzers keep their analysis folder in `./analysis`, as without `-o`, instead of trying to write into `/dev`.
 - The analysis manifest's `scripts` entry lists every analyzer whose output is in the run, not only the last one.
@@ -48,7 +48,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Lifecycle audit and the SPICE spec fetcher: a malformed DigiKey token response no longer crashes them or passes an empty token on.
 - Datasheet sync: an MPN property naming a TI base part (TPS61023) accepts its orderable number with a package code (TPS61023DRLR).
 - Datasheet sync: with `pdftotext` installed, a datasheet already on disk is re-checked against its part number; a changed verdict is recorded, a worse one with a warning, and the file is kept. An MPN field that lists alternatives is checked against each.
-- `format-report --severity` accepts any letter case and warns on an unknown value instead of silently reporting everything; an analysis file that does not hold a JSON object is skipped with a warning; a non-empty list or a number stopped the report with a traceback, and an unreadable file was skipped silently.
+- `format-report --severity` accepts any letter case and warns on an unknown value instead of silently reporting everything; an analysis file that does not hold a JSON object is skipped with a warning; such a file stopped the report with a traceback unless its value was empty, zero, `false` or `null`, and an unreadable file was skipped silently.
 - Datasheet verification reads pdftotext's output as UTF-8 whatever the system's code page, and falls back to the raw scan when pdftotext cannot be run; output the code page could not decode, or a pdftotext the system refused to run, used to fail the check.
 - `_smoke_v14_roundtrip.py --help` prints usage instead of running the test.
 - datasheet_verify's error for mixing a positional path with flag mode names `--self-consistency` too.

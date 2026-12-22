@@ -194,7 +194,7 @@ Several schematic and PCB analyzer features were added to feed deeper simulation
 |----------|----------|---------|
 | `SPICE_SIMULATOR` | No | Force a specific simulator: `ngspice`, `ltspice`, or `xyce`. Default: auto-detect (tries ngspice → LTspice → Xyce). Can also be set via `--simulator` CLI flag. `simulate_subcircuits.py` refuses `ltspice` and `xyce`. |
 | `NGSPICE_PATH` | No | Explicit path to ngspice binary (skips PATH lookup) |
-| `LTSPICE_PATH` | No | Explicit path to LTspice binary, for `run_external_deck.py` |
+| `LTSPICE_PATH` | No | Explicit path to LTspice binary, for `run_external_deck.py` and the EMC PDN sweep (`analyze_emc.py --spice-enhanced`) |
 | `XYCE_PATH` | No | Explicit path to Xyce binary, for `run_external_deck.py` |
 | `PSPICE_PATH` | No | Explicit path to the PSpice executable for `run_external_deck.py`; not used by auto-detection |
 

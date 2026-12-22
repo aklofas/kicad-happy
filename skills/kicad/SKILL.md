@@ -744,7 +744,7 @@ Detailed methodology and format documentation lives in reference files. Read the
 | `design-intent.md` | 123 | Design intent resolution, target market / certification / power constraints that gate findings by context |
 | `diff-analysis.md` | 364 | How `diff_analysis.py` compares two analyzer runs and emits severity-ranked change reports |
 | `what-if.md` | 517 | How `what_if.py` patches component values, recalculates derived fields, and suggests fixes for feedback dividers / crystal load caps / cap derating |
-| `config-reference.md` | 405 | `.kicad-happy.json` schema — project config for analysis cache, suppressions, design intent, risk scoring |
+| `config-reference.md` | 404 | `.kicad-happy.json` schema — project config for analysis cache, suppressions, design intent, risk scoring |
 | `datasheet-verification.md` | 319 | Automated cross-check of schematic connections against structured datasheet extractions (pin voltage, required externals, decoupling adequacy) |
 
 For script internals, data structures, signal analysis patterns, and batch test suite documentation, see `scripts/README.md`.
