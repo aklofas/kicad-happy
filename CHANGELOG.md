@@ -20,6 +20,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Without the `pcb` input, the GitHub Action now pairs the schematic with the PCB of the same name also when the `schematic` input is set or no single project file names the schematic; in those cases it took the first PCB in the folder.
 - The GitHub Action no longer picks a KiCad autosave file (`_autosave-*`) as the PCB.
 - KiCad 5 schematics: a sheet analysed on its own that has no symbol cache of its own is now read as its project's root schematic is read: with that root's cache and the `sym-lib-table` beside it. The parts the cache holds get their pins, and the sheet's findings and diagnostics change. When several roots with a cache use the sheet, only the symbols their caches define alike are kept, and the table is the nearest root's. Libraries found only from the sheet (its `LIBS:` lines, a `sym-lib-table` in its own folder, a bare name in a table) are no longer searched, so a symbol that the root's cache and table do not supply is left without pins or read from the built-in pin table. A sheet with its own cache, or one that no root schematic with a cache in its folder or the five folders above refers to, is read as before.
+- KiCad 5 schematics that still hold parts whose pins could not be read: a PP-001 or RS-002 error is reported as a warning, because a part with no pins may be the missing source or path; the description says so. A lowered RS-002 also says `confidence: heuristic`.
 
 ### Fixed
 

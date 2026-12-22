@@ -1,0 +1,257 @@
+"""PP-001 and RS-002 on a KiCad 5 schematic that holds parts with no pins: a warning, not an error,
+because the part that was not read may be the missing source or path.
+
+Oracle: format-derived.  U1.1 (VDD) has only C1 on it, whose other end is the +5V rail (PP-001);
++3V3 feeds U3 and reaches the source on VBUS only through the open jumper JP1 (RS-002).  X1 is a part
+that no library defines."""
+import copy, json, os, sys, tempfile, unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
+
+import analyze_schematic as cli  # noqa: E402
+from finding_schema import compute_trust_summary  # noqa: E402
+from schematic.pipeline import _lower_absence_errors, analyze_schematic, finalize_for_cli  # noqa: E402
+
+NOTE = "a part with no pins may be the missing source or path."
+
+
+def _def(name, ref, *pins):
+    """A symbol whose pins (number, name, type) end 200 mil apart, downwards from its origin."""
+    rows = "".join(f"X {label} {num} 0 {-200 * i} 100 R 50 50 1 1 {kind}\n"
+                   for i, (num, label, kind) in enumerate(pins))
+    return f'DEF {name} {ref} 0 40 Y Y 1 F N\nF0 "{ref}" 0 0 50 H V C CNN\nDRAW\n{rows}ENDDRAW\nENDDEF\n'
+
+
+CACHE = ("EESchema-LIBRARY Version 2.4\n#encoding utf-8\n"
+         + _def("CHIP", "U", ("1", "VDD", "W"), ("2", "GND", "W"))
+         + _def("SOURCE", "U", ("1", "OUT", "w"), ("2", "GND", "W"))
+         + _def("CAP", "C", ("1", "~", "P"), ("2", "~", "P"))
+         + _def("SolderJumper_2_Open", "JP", ("1", "A", "P"), ("2", "B", "P"))
+         + "#End Library\n")
+
+
+def _part(symbol, ref, x, *nets):
+    """A part at (x, 2000) with a label on each pin."""
+    ts = f"5F{x:06d}"
+    labels = "".join(f"Text GLabel {x} {2000 + 200 * i} 0    50   Input ~ 0\n{net}\n"
+                     for i, net in enumerate(nets))
+    return (f"$Comp\nL {symbol} {ref}\nU 1 1 {ts}\nP {x} 2000\n"
+            f'F 0 "{ref}" H {x} 2000 50  0000 C CNN\nF 1 "{symbol}" H {x} 2000 50  0000 C CNN\n'
+            f"\t1    {x} 2000\n\t1    0    0    -1\n$EndComp\n{labels}")
+
+
+PP001 = _part("CHIP", "U1", 1000, "CORE", "GND") + _part("CAP", "C1", 2000, "CORE", "+5V")
+RS002 = (_part("CHIP", "U3", 3000, "+3V3", "GND") + _part("SOURCE", "U2", 4000, "VBUS", "GND")
+         + _part("SolderJumper_2_Open", "JP1", 5000, "+3V3", "VBUS"))
+UNREAD = _part("NOT_IN_ANY_LIBRARY", "X1", 6000)
+
+
+def _write(folder, body):
+    path = os.path.join(folder, "t.sch")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("EESchema Schematic File Version 4\nEELAYER 30 0\nEELAYER END\n"
+                f"$Descr A4 11693 8268\n$EndDescr\n{body}$EndSCHEMATC\n")
+    with open(os.path.join(folder, "t-cache.lib"), "w", encoding="utf-8") as f:
+        f.write(CACHE)
+    return path
+
+
+def _run(body, *, extra=(), stage=None):
+    """The finished output; *extra* findings join the detectors' own before the last phase."""
+    with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+        path = _write(tmp, body)
+        result = analyze_schematic(path)
+        result["findings"].extend(copy.deepcopy(list(extra)))
+        finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=stage)
+    return result
+
+
+def _only(result, rule_id):
+    (found,) = [f for f in result["findings"] if f["rule_id"] == rule_id]
+    return found
+
+
+def _error(rule_id):
+    return {"detector": "test", "rule_id": rule_id, "severity": "error", "confidence": "deterministic",
+            "evidence_source": "topology", "category": "power", "summary": f"{rule_id} record",
+            "description": "As found.", "components": ["U1"], "nets": [], "pins": [],
+            "provenance": {"confidence": "deterministic"}}
+
+
+class LegacyAbsenceSeverity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.read = _run(PP001 + RS002)
+        cls.unread = _run(PP001 + RS002 + UNREAD)
+
+    def test_the_two_drawings_differ_by_one_unread_part(self):
+        for result, count in ((self.read, 0), (self.unread, 1)):
+            coverage = result["legacy_analysis_quality"]["pin_source_coverage"]
+            self.assertEqual(coverage["unresolved"], count)
+
+    def test_pp001_error_becomes_warning_with_unresolved_parts(self):
+        found = _only(self.unread, "PP-001")
+        self.assertEqual((found["severity"], found["confidence"]), ("warning", "heuristic"))
+        self.assertEqual(found["provenance"], _only(self.read, "PP-001")["provenance"])
+
+    def test_rs002_error_becomes_warning(self):
+        self.assertEqual(_only(self.unread, "RS-002")["severity"], "warning")
+
+    def test_lowered_rs002_is_heuristic(self):
+        found = _only(self.unread, "RS-002")
+        self.assertEqual((found["confidence"], found["provenance"]["confidence"]), ("heuristic", "heuristic"))
+
+    def test_no_unresolved_parts_keeps_error(self):
+        for rule_id in ("PP-001", "RS-002"):
+            found = _only(self.read, rule_id)
+            self.assertEqual(found["severity"], "error")
+            self.assertNotIn(NOTE, found["description"])
+
+    def test_rs002_error_stays_deterministic_without_unresolved_parts(self):
+        found = _only(self.read, "RS-002")
+        self.assertEqual((found["confidence"], found["provenance"]["confidence"]),
+                         ("deterministic", "deterministic"))
+
+    def test_reason_is_one_sentence_at_the_end_of_the_description(self):
+        for rule_id in ("PP-001", "RS-002"):
+            before, after = _only(self.read, rule_id), _only(self.unread, rule_id)
+            self.assertTrue(after["description"].startswith(before["description"] + " Reported as a warning"))
+            self.assertTrue(after["description"].endswith(NOTE))
+
+    def test_a_second_pass_adds_nothing(self):
+        again = copy.deepcopy(self.unread)
+        _lower_absence_errors(again)
+        self.assertEqual(again, self.unread)
+
+    def test_finding_id_unchanged(self):
+        for rule_id in ("PP-001", "RS-002"):
+            before, after = _only(self.read, rule_id), _only(self.unread, rule_id)
+            for key in ("finding_id", "summary", "recommendation", "components", "nets", "pins"):
+                self.assertEqual(after[key], before[key], (rule_id, key))
+
+    def test_vm001_error_stays(self):
+        self._stays("VM-001")
+
+    def test_pr001_error_stays(self):
+        self._stays("PR-001")
+
+    def _stays(self, rule_id):
+        found = _only(_run(UNREAD, extra=[_error(rule_id)]), rule_id)
+        self.assertEqual((found["severity"], found["confidence"], found["description"]),
+                         ("error", "deterministic", "As found."))
+
+    def test_every_absence_rule_is_covered(self):
+        for rule_id in ("PP-001", "RS-001", "RS-002", "PU-001"):
+            found = _only(_run(UNREAD, extra=[_error(rule_id)]), rule_id)
+            self.assertEqual(found["severity"], "warning", rule_id)
+            self.assertEqual(found["confidence"], "heuristic" if rule_id == "RS-002" else "deterministic")
+
+    def test_warning_and_info_records_are_left_alone(self):
+        for severity in ("warning", "info"):
+            record = {**_error("PP-001"), "severity": severity}
+            found = _only(_run(UNREAD, extra=[record]), "PP-001")
+            self.assertEqual((found["severity"], found["description"]), (severity, "As found."))
+
+
+class RollupsFollow(unittest.TestCase):
+    def test_summary_counts_follow(self):
+        read, unread = _run(PP001 + RS002), _run(PP001 + RS002 + UNREAD)
+        self.assertEqual(read["summary"]["by_severity"]["error"], 2)
+        for result in (read, unread):
+            counts = {s: sum(f["severity"] == s for f in result["findings"]) for s in ("error", "warning", "info")}
+            self.assertEqual(result["summary"]["by_severity"], counts)
+            audience = result["audience_summary"]
+            self.assertEqual(audience["designer"]["by_severity"], counts)
+            self.assertEqual((audience["manager"]["blocker_count"], audience["manager"]["warning_count"]),
+                             (counts["error"], counts["warning"]))
+            for view in ("designer", "reviewer"):
+                top = {i["rule_id"]: i["severity"] for i in audience[view]["top_issues"]}
+                self.assertEqual(top["RS-002"], _only(result, "RS-002")["severity"])
+        self.assertEqual(unread["summary"]["by_severity"]["error"], 0)
+        self.assertEqual(read["audience_summary"]["manager"]["stage_readiness"]["schematic"], "needs_work")
+        self.assertEqual(unread["audience_summary"]["manager"]["stage_readiness"]["schematic"], "needs_review")
+
+    def test_trust_summary_counts_follow(self):
+        result = _run(PP001 + RS002 + UNREAD)
+        counts = {c: sum(f["confidence"] == c for f in result["findings"]) for c in ("deterministic", "heuristic")}
+        by_confidence = result["trust_summary"]["by_confidence"]
+        self.assertEqual({c: by_confidence[c] for c in counts}, counts)
+        as_error = copy.deepcopy(result["findings"])
+        _only({"findings": as_error}, "RS-002")["confidence"] = "deterministic"
+        self.assertEqual(by_confidence["heuristic"],
+                         compute_trust_summary(as_error)["by_confidence"]["heuristic"] + 1)
+
+
+class CommandLine(unittest.TestCase):
+    def _cli(self, path, *args):
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(StringIO()):
+            self.assertEqual(cli.main([path, "--analysis-dir", os.path.join(os.path.dirname(path), "a"), *args]), 0)
+        return out.getvalue()
+
+    def test_stage_compact_and_text_agree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, PP001 + RS002 + UNREAD)
+            for args in ((), ("--compact",), ("--stage", "schematic")):
+                out = os.path.join(tmp, "o.json")
+                self._cli(path, "-o", out, *args)
+                with open(out, encoding="utf-8") as f:
+                    result = json.load(f)
+                self.assertEqual(result["summary"]["by_severity"]["error"], 0, args)
+                for rule_id in ("PP-001", "RS-002"):
+                    found = _only(result, rule_id)
+                    self.assertEqual((found["severity"], found["description"].count(NOTE)), ("warning", 1), args)
+            for audience, notes in (("designer", 2), ("reviewer", 0), ("manager", 0)):
+                text = self._cli(path, "-o", os.path.join(tmp, "o.json"), "--text", "--audience", audience)
+                self.assertEqual(text.count(NOTE), notes, audience)
+                self.assertNotIn("ERROR", text)
+                self.assertIn("Blockers:      0" if audience == "manager" else "(0 errors", text)
+
+
+class KiCad6File(unittest.TestCase):
+    def test_kicad6_file_untouched(self):
+        # U1.1 has only C1 on it, whose other end is +5V; X1's symbol is not in lib_symbols.
+        font = "(effects (font (size 1.27 1.27)))"
+
+        def symbol(name, ref, *pins):
+            rows = " ".join(f'(pin {kind} line (at 0 {-5.08 * i} 0) (length 2.54) (name "{label}" {font})'
+                            f' (number "{i + 1}" {font}))' for i, (label, kind) in enumerate(pins))
+            return (f'(symbol "t:{name}" (in_bom yes) (on_board yes) (property "Reference" "{ref}" (at 0 0 0) {font})'
+                    f' (property "Value" "{name}" (at 0 0 0) {font}) (symbol "{name}_1_1" {rows}))')
+
+        def place(name, ref, x, *nets):
+            labels = " ".join(f'(global_label "{net}" (shape input) (at {x} {50.8 + 5.08 * i} 0) {font}'
+                              f' (uuid "00000000-0000-0000-{i + 1:04d}-{int(x * 100):012d}"))' for i, net in enumerate(nets))
+            return (f'(symbol (lib_id "t:{name}") (at {x} 50.8 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)'
+                    f' (uuid "00000000-0000-0000-0000-{int(x * 100):012d}")'
+                    f' (property "Reference" "{ref}" (at 0 0 0) {font}) (property "Value" "{name}" (at 0 0 0) {font})'
+                    f' (instances (project "t" (path "/00000000-0000-0000-0000-0000000000aa" (reference "{ref}")'
+                    f' (unit 1))))) {labels}')
+
+        text = ('(kicad_sch (version 20231120) (generator "eeschema") (uuid "00000000-0000-0000-0000-0000000000aa")'
+                f' (paper "A4") (lib_symbols {symbol("CHIP", "U", ("VDD", "power_in"), ("GND", "power_in"))}'
+                f' {symbol("CAP", "C", ("~", "passive"), ("~", "passive"))})'
+                f' {place("CHIP", "U1", 25.4, "CORE", "GND")} {place("CAP", "C1", 50.8, "CORE", "+5V")}'
+                f' {place("MISSING", "X1", 76.2)} (sheet_instances (path "/" (page "1"))))')
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+            path = os.path.join(tmp, "t.kicad_sch")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            result = analyze_schematic(path)
+            result["findings"].append(_error("RS-002"))
+            finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=None)
+        self.assertNotIn("legacy_analysis_quality", result)
+        self.assertEqual([c.get("pins") or [] for c in result["components"] if c["reference"] == "X1"], [[]])
+        for rule_id in ("PP-001", "RS-002"):
+            found = _only(result, rule_id)
+            self.assertEqual(found["severity"], "error")
+            self.assertNotIn(NOTE, found["description"])
+        self.assertEqual(_only(result, "RS-002")["confidence"], "deterministic")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1511,6 +1511,27 @@ def analyze_schematic(path: str, project_root: str | None = None,
     return result
 
 
+# Rules that report something missing: a supply source, a DC path, a pull-up.
+_ABSENCE_RULES = frozenset({"PP-001", "RS-001", "RS-002", "PU-001"})
+_UNREAD_PARTS_NOTE = (" Reported as a warning, not an error: this KiCad 5 schematic holds parts whose "
+                      "pins could not be read, and a part with no pins may be the missing source or path.")
+
+
+def _lower_absence_errors(result: dict) -> None:
+    """On a legacy schematic that holds parts with no pins, report the absence rules' errors as
+    warnings: the part that was not read may be what the rule misses.  Mutates *result*."""
+    coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage") or {}
+    if not coverage.get("unresolved"):
+        return
+    for finding in result.get("findings") or []:
+        if finding.get("rule_id") not in _ABSENCE_RULES or finding.get("severity") != "error":
+            continue
+        finding["severity"] = "warning"
+        finding["description"] += _UNREAD_PARTS_NOTE
+        if finding["rule_id"] == "RS-002":
+            finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
+
+
 def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecycle: bool,
                      stage: str | None,
                      diagnostics: list | None = None) -> None:
@@ -1669,6 +1690,9 @@ def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecyc
             "findings": [],
             "summary": {"error": f"{type(e).__name__}: {e}"},
         }
+
+    # Before the filters and the rollups below, which count severities and confidences.
+    _lower_absence_errors(result)
 
     from output_filters import apply_output_filters
     apply_output_filters(result, stage)
