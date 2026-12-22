@@ -3181,7 +3181,7 @@ _I2C_PIN_NAMES = {"SDA", "SCL"}
 # one resolution (manufacturer datasheets; MCP3301/02/04 13-bit, MCP3550/51/53 22-bit,
 # MAX1192 dual 8-bit, AD7705..AD7709 16-bit, ADS1262/63 32-bit). Families that split
 # without a resolution suffix (LTC23xx, LTC24xx, ADS126x) get no stem of their own.
-# MAX11610/11611 are 10-bit (MAX11606-MAX11611 data sheet, 19-4560 Rev 5, 2/19, page 1
+# MAX11606..11611 are 10-bit (MAX11606-MAX11611 data sheet, 19-4560 Rev 5, 2/19, page 1
 # title and general description). MAX11612..11617 are 12-bit (MAX11612-MAX11617 data
 # sheet, 19-4561 Rev 4, 5/12, page 1 title and general description).
 # AD7606C-18 is 18-bit while AD7606 and AD7606C-16 are 16-bit (AD7606C-18 data sheet
@@ -3193,6 +3193,7 @@ _ADC_RESOLUTION_MAP = {
     "mcp3421": 18, "mcp3422": 18, "mcp3423": 18, "mcp3424": 18,
     "mcp3425": 16, "mcp3426": 16, "mcp3427": 16, "mcp3428": 16,
     "mcp346": 16, "mcp356": 24, "mcp355": 22,
+    "max11606": 10, "max11607": 10, "max11608": 10, "max11609": 10,
     "max11610": 10, "max11611": 10, "max11612": 12, "max11613": 12,
     "max11614": 12, "max11615": 12, "max11616": 12, "max11617": 12,
     "max11632": 12, "max11633": 12, "max11634": 12, "max11635": 12,
@@ -3208,6 +3209,8 @@ _ADC_RESOLUTION_MAP = {
 _ADC_RESOLUTION_STEMS = sorted(_ADC_RESOLUTION_MAP, key=len, reverse=True)
 # LTC23xx parts carry the resolution as a suffix (LTC2320-16, LTC2378-20, LTC2380-24).
 _LTC23_RESOLUTION_SUFFIX = re.compile(r"ltc23\d\d[a-z0-9.]*?-(1[2-8]|20|24)(?!\d)")
+# AD7606C-18 written with another separator (AD7606C_18, "AD7606C 18").
+_AD7606C_18 = re.compile(r"ad7606c[-_ ]18(?!\d)")
 
 
 def _infer_adc_resolution(value: str, lib_id: str) -> int | None:
@@ -3216,6 +3219,8 @@ def _infer_adc_resolution(value: str, lib_id: str) -> int | None:
         m = _LTC23_RESOLUTION_SUFFIX.search(text)
         if m:
             return int(m.group(1))
+        if _AD7606C_18.search(text):
+            return 18
         for stem in _ADC_RESOLUTION_STEMS:
             if stem in text:
                 return _ADC_RESOLUTION_MAP[stem]

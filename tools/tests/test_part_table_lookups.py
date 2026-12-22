@@ -52,6 +52,22 @@ class AdcResolution(unittest.TestCase):
                            ("AD7606BSTZ", 16)):
             self.assertEqual(_infer_adc_resolution(part, ""), bits, part)
 
+    def test_max11606_to_max11609_are_10_bit(self):
+        """Oracle: MAX11606-MAX11611 data sheet, 19-4560 Rev 5, page 1 title and general
+        description (10-bit). The neighbouring part numbers keep their own resolution."""
+        for part in ("MAX11606EWC", "MAX11607EEE", "MAX11608EEE", "MAX11609EEE"):
+            self.assertEqual(_infer_adc_resolution(part, ""), 10, part)
+        for part, bits in (("MAX11605EWC", None), ("MAX11610EEE", 10), ("MAX11612EEE", 12)):
+            self.assertEqual(_infer_adc_resolution(part, ""), bits, part)
+
+    def test_ad7606c_18_with_another_separator_is_18_bit(self):
+        """Oracle: AD7606C-18 data sheet Rev. B, Table 1 (AD7606C-18 18-bit;
+        AD7606 and AD7606C-16 16-bit)."""
+        for part in ("AD7606C_18", "AD7606C 18", "ad7606c-18"):
+            self.assertEqual(_infer_adc_resolution(part, ""), 18, part)
+        for part in ("AD7606C-16", "AD7606C_16", "AD7606C 180", "AD7606B", "AD7606"):
+            self.assertEqual(_infer_adc_resolution(part, ""), 16, part)
+
     def test_ltc23xx_without_suffix_has_no_resolution(self):
         self.assertIsNone(_infer_adc_resolution("LTC2323", "Analog_ADC:LTC2323"))
 
