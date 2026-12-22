@@ -28,6 +28,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A Gerber hash key that cannot name a file (a NUL byte or an unencodable character) no longer stops the analysis cache.
 - Gerber outputs record absolute input paths, so the analysis cache can check them from any folder.
 - `fab_release_gate.py --text --output` writes the JSON file as well as printing the text report; it wrote no file before.
+- Deep review no longer takes a datasheet named for a longer part number listed in the manifest; for a listed part whose datasheet file is gone it accepts only `<MPN>.pdf`, not another file whose name starts with the part number.
 
 ## v3.0.3 — 2026-12-19
 

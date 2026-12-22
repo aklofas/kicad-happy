@@ -260,11 +260,12 @@ def _datasheets_pkg():
 
 
 def _manifest_pdf(d, mpn):
-    """(path, stop, others): the PDF datasheets/manifest.json (or legacy index.json) lists
-    for `mpn`; how far the folder lookup may go: True when the entry marks the download
-    as the wrong part, so no other file may stand in for it, "prefix" when it records
-    the datasheet as not obtained, so only a file under the part's own name may, else
-    False; and the lower-cased file names the manifest lists for other parts."""
+    """(path, stop, others, siblings): the PDF datasheets/manifest.json (or legacy
+    index.json) lists for `mpn`; how far the folder lookup may go: True when the entry
+    marks the download as the wrong part, so no other file may stand in for it, a string
+    when it gives no usable file, so only a file under the part's own name may, or the
+    one with this lower-cased file name ("" for none), else False; the lower-cased file
+    names the manifest lists for other parts; and those parts' lower-cased names."""
     _datasheets_pkg()
     from datasheet_types.cache_reader import read_json_object
     from distributor_core.manifest import manifest_file_path
@@ -274,7 +275,7 @@ def _manifest_pdf(d, mpn):
             continue
         parts = data.get("parts")
         if not isinstance(parts, dict):
-            return None, False, set()
+            return None, False, set(), set()
         want = mpn.strip().lower()
         entry = parts.get(mpn)
         if entry is None:
@@ -283,27 +284,39 @@ def _manifest_pdf(d, mpn):
         others = {v["file"].lower() for k, v in parts.items()
                   if isinstance(k, str) and k.strip().lower() != want
                   and isinstance(v, dict) and isinstance(v.get("file"), str)}
+        siblings = {k.strip().lower() for k in parts} - {want}
         if isinstance(entry, dict) and entry.get("status", "ok") != "ok":
-            return None, "prefix", others
+            return None, "", others, siblings
         if isinstance(entry, dict) and entry.get("status") == "ok":
             if entry.get("verification") == "wrong":
-                return None, True, others
-            path = manifest_file_path(d, entry.get("file"))
+                return None, True, others, siblings
+            file = entry.get("file")
+            path = manifest_file_path(d, file)
             if path is not None and path.is_file():
-                return path, False, others
-        return None, False, others
-    return None, False, set()
+                return path, False, others, siblings
+            # a link, or a name recorded with a folder or in another case, is still this file
+            leaf = re.split(r"[/\\]", file)[-1].lower() if isinstance(file, str) else ""
+            return None, leaf, others, siblings
+        return None, False, others, siblings
+    return None, False, set(), set()
 
 
 def find_pdf(datasheets_dir, mpn):
-    """The datasheet PDF for `mpn`: the manifest's file, else `<MPN>.pdf`, else the one
-    `<MPN>_*.pdf` the datasheet sync writes that the manifest does not list for another
-    part (`LM317_NOPB_….pdf` is LM317/NOPB's, not LM317's), unless the manifest records
-    this part's datasheet as not obtained. A `<MPN>.pdf` placed by hand is still used."""
+    """The datasheet PDF for `mpn`, or None. Tried in order:
+
+    1. The file the manifest records for an `ok` entry. An entry marked as the wrong part
+       ends the lookup with None.
+    2. `<MPN>.pdf`, ignoring the MPN's case; one placed by hand counts.
+    3. The only `<MPN>_*.pdf` (the names the datasheet sync writes), not counting files
+       the manifest names for other parts; None when there are two or more. It is refused
+       when it is named for a longer listed part (`LM317_NOPB_….pdf` is LM317/NOPB's, not
+       LM317's), or when the manifest records this part's datasheet as not obtained, or
+       as obtained with its file gone or not named."""
     d = Path(datasheets_dir)
     if not d.is_dir():
         return None
-    listed, stop, others = _manifest_pdf(d, mpn)
+    # stop: True = no file at all, a string = no `<MPN>_*.pdf` but the one of that name
+    listed, stop, others, siblings = _manifest_pdf(d, mpn)
     if stop is True:
         return None
     if listed is not None:
@@ -317,14 +330,25 @@ def find_pdf(datasheets_dir, mpn):
     for p in pdfs:
         if p.stem.lower() == lowered:
             return p
-    if stop:
+    if stop == "":
         return None
     _datasheets_pkg()
     from distributor_core.manifest import sanitize_filename
     bases = {lowered + "_", sanitize_filename(mpn.strip()).lower() + "_"} - {"_"}
     hits = {p for p in pdfs if any(p.stem.lower().startswith(b) for b in bases)
             and p.name.lower() not in others}
-    return hits.pop() if len(hits) == 1 else None
+    if len(hits) != 1:
+        return None
+    hit = hits.pop()
+    if stop is not False:
+        return hit if hit.name.lower() == stop else None
+    # A listed part whose name extends this one owns the files under its own name. Checked
+    # last: leaving its file out of the count would settle an ambiguous folder by elimination.
+    longer = {n for k in siblings
+              for n in (re.sub(r"[^a-z0-9_.-]", "_", k), sanitize_filename(k))
+              if any(n.startswith(b) for b in bases)}
+    owned = any(f"{hit.stem.lower()}_".startswith(f"{n}_") for n in longer)
+    return None if owned else hit
 
 
 _DASH_RE = re.compile("[\u2212\u2013\u2010\u2011]")

@@ -659,6 +659,56 @@ class FindPdfTest(unittest.TestCase):
         self._touch("LM317_TI.pdf")
         self.assertIsNone(self._find("LM317"))
 
+    def test_file_named_for_a_longer_listed_part_is_not_used(self):
+        # the longer part's entry names no file, so only its name tells whose the PDF is
+        self._touch("LM317_NOPB_Lin.pdf")
+        for entry in ({"status": "not_found"}, {"status": "ok", "file": "gone.pdf"}, {}, None):
+            with self.subTest(entry=entry):
+                self._manifest({"LM317/NOPB": entry})
+                self.assertIsNone(self._find("LM317"))
+        self._manifest({" lm317/nopb ": {"status": "not_found"}})
+        self.assertIsNone(self._find("LM317"))
+
+    def test_longer_part_owns_whole_name_segments_only(self):
+        self._touch("LM317_NOPBX_Lin.pdf")
+        self._manifest({"LM317/NOPB": {"status": "not_found"}})
+        self.assertEqual(self._find("LM317"), self.tmp / "LM317_NOPBX_Lin.pdf")
+
+    def test_longer_parts_file_does_not_settle_an_ambiguous_folder(self):
+        # LM317_DCYR_Lin.pdf may be another variant's too
+        self._touch("LM317_NOPB_Lin.pdf", "LM317_DCYR_Lin.pdf")
+        self._manifest({"LM317/NOPB": {"status": "not_found"}})
+        self.assertIsNone(self._find("LM317"))
+
+    def test_shorter_listed_part_does_not_own_the_file(self):
+        self._touch("LM317_NOPB_x.pdf")
+        self._manifest({"LM317": {"status": "not_found"}})
+        self.assertEqual(self._find("LM317/NOPB"), self.tmp / "LM317_NOPB_x.pdf")
+
+    def test_listed_part_whose_file_is_gone_takes_only_its_own_name(self):
+        self._touch("LM317_TI.pdf")
+        for file in ("LM317_gone.pdf", "../LM317_gone.pdf", "..", "", None, 7, ["LM317_TI.pdf"]):
+            with self.subTest(file=file):
+                self._manifest({"LM317": {"status": "ok", "file": file}})
+                self.assertIsNone(self._find("LM317"))
+        self._touch("LM317.pdf")
+        self.assertEqual(self._find("LM317"), self.tmp / "LM317.pdf")
+
+    def test_listed_file_recorded_with_a_folder_or_other_case_is_still_found(self):
+        self._touch("LM317_TI.pdf")
+        for file in ("datasheets/LM317_TI.pdf", "datasheets\\LM317_TI.pdf", "lm317_ti.PDF"):
+            with self.subTest(file=file):
+                self._manifest({"LM317": {"status": "ok", "file": file}})
+                self.assertEqual(self._find("LM317").name.lower(), "lm317_ti.pdf")
+
+    @unittest.skipIf(os.name == "nt", "symlinks")
+    def test_listed_file_that_is_a_link_is_still_found(self):
+        (self.tmp / "library").mkdir()
+        self._touch(os.path.join("library", "reg.pdf"))
+        (self.tmp / "LM317_TI.pdf").symlink_to(self.tmp / "library" / "reg.pdf")
+        self._manifest({"LM317": {"status": "ok", "file": "LM317_TI.pdf"}})
+        self.assertEqual(self._find("LM317"), self.tmp / "LM317_TI.pdf")
+
     def test_not_found_entry_stops_only_the_prefix_fallback(self):
         self._touch("LM317_TI.pdf")
         self._manifest({"LM317": {"status": "not_found"}})

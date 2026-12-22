@@ -104,14 +104,23 @@ Record findings in `analysis/deep_review.json` per
   `thermal`, `protection`, `required_externals`) — the diff and the
   summary group by it.
 - Datasheet quotes must be verbatim text from the cited page — the
-  gate greps the page via pdftotext; paraphrases quarantine. The PDF is the
-  one `datasheets/manifest.json` names for the MPN (a download marked as the
-  wrong part is not used), else `<MPN>.pdf`, else the one `<MPN>_*.pdf` that
-  the manifest does not name for another part. If the PDF is not found,
-  `pdftotext` is not installed, cannot run, or exits with an error other
-  than a missing page, the quote is not checked and the finding is
-  `partial`. A cited page below 1, or past the last page of the PDF,
-  quarantines the finding. Mid-quote elision (`...` or `…`) is fine for
+  gate greps the page via pdftotext; paraphrases quarantine. The gate looks
+  for the PDF in `datasheets/`, in this order:
+  1. The file `manifest.json` records for the MPN with `status: ok`, if it is
+     a regular file in that folder. If that entry is marked as the wrong
+     part, the lookup ends here with no PDF.
+  2. `<MPN>.pdf`, the MPN in any letter case, with characters such as `/`
+     written as `_`.
+  3. The only `<MPN>_*.pdf`, not counting files the manifest names for other
+     parts. If there are two or more, none is used. The one found is not used
+     if it is named for a longer listed part (`LM317_NOPB_….pdf` belongs to
+     LM317/NOPB, not LM317), or if the manifest records this MPN's datasheet
+     as not obtained, or as obtained with its file gone or not named.
+
+  If no PDF is found, or `pdftotext` is not installed, cannot run, or exits
+  with an error other than a missing page, the quote is not checked and the
+  finding is `partial`. A cited page below 1, or past the last page of the
+  PDF, quarantines the finding. Mid-quote elision (`...` or `…`) is fine for
   trimming a long quote down to the relevant clauses — each segment on
   either side must still appear on the page, in order.
 - Page numbers are PDF page indexes (what pdftotext counts), not the
