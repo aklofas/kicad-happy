@@ -1,7 +1,7 @@
 {
   "already_present": 0,
-  "downloaded": 4,
-  "failed": 2,
+  "downloaded": 5,
+  "failed": 1,
   "index_path": "<WORK>/datasheets/manifest.json",
   "output_dir": "<WORK>/datasheets",
   "skipped_no_mpn": 1,

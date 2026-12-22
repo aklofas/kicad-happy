@@ -15,8 +15,11 @@ any result but ``ok`` keeps an ``ok`` entry whose file is still on disk, as does
 refresh that verifies as a different part: a refresh of such an entry downloads into a staging
 folder and replaces the old file only once the new one verifies. A failure names the
 distributors that gave it (``failed_providers``); only those skip it on the next run.
+A part whose datasheet is on disk is not fetched: its identity verdict is checked again
+and the file is left alone.
 
-Imports ``distributor_core.inputs``/``manifest``/``download`` and the stdlib only; never a provider.
+Imports ``distributor_core.inputs``/``manifest``/``download``/``verify`` and the stdlib only; never a
+provider.
 """
 
 import json
@@ -44,6 +47,7 @@ from distributor_core.manifest import (
     manifest_file_path,
     save_index,
 )
+from distributor_core.verify import CONFIDENCE_RANK, recheck_datasheet
 
 
 def _outage_entry(result: dict, previous: dict, out_dir: Path, staged: bool = False) -> tuple[dict, dict]:
@@ -253,6 +257,32 @@ def _record(run, part, outcome, stage: Path | None = None) -> None:
             print(f"Warning: cannot remove {replaced}: {exc}", file=sys.stderr)
 
 
+def _recheck_verdict(part_key: str, part: dict, entry: dict, path: Path) -> None:
+    """Check a datasheet already on disk against the part's MPN field again and store the
+    verdict when it differs. The file stays as it is; a verdict worse than the stored one is
+    reported as a warning, a better one in a line. A part known only by a distributor number
+    and a PDF that pdftotext did not read keep the verdict they have, as does any entry whose
+    check fails."""
+    if not part["mpn"]:
+        return
+    vr = recheck_datasheet(str(path), part["mpn"], _str(entry.get("description")),
+                           _str(entry.get("manufacturer")))
+    old = entry.get("verification")
+    if vr is None or vr["confidence"] == old:
+        return
+    if old in CONFIDENCE_RANK:
+        change = f"{part_key}: stored datasheet now checks as {vr['confidence']} (was {old})"
+        if CONFIDENCE_RANK.index(vr["confidence"]) > CONFIDENCE_RANK.index(old):
+            print(f"  WARNING: {change} — {vr['details']}; the file is kept", file=sys.stderr)
+        else:
+            print(f"  {change}", file=sys.stderr)
+    entry["verification"] = vr["confidence"]
+    if vr["confidence"] == "wrong":
+        entry["verification_details"] = vr["details"]
+    else:
+        entry.pop("verification_details", None)
+
+
 def sync_datasheets(
     provider,
     *,
@@ -361,6 +391,8 @@ def sync_datasheets(
                             print(f"  Renamed: {old_file} -> {new_file}", file=sys.stderr)
                     already_present.append(part_key)
                     existing["references"] = part["references"]
+                    if not dry_run:
+                        _recheck_verdict(part_key, part, existing, out_dir / existing["file"])
                     continue
             # File missing — re-download
 

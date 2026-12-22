@@ -19,18 +19,20 @@
       "verification": "verified"
     },
     "TPS61023": {
+      "file": "TPS61023DRLR_Boost_Converter_5.5V.pdf",
       "manufacturer": "Texas Instruments",
-      "description": "Boost Converter",
+      "description": "Boost Converter 5.5V",
       "value": "TPS61023",
+      "datasheet_url": "https://www.ti.com/lit/ds/symlink/tps61023.pdf",
+      "downloaded_date": "2026-10-16T00:00:00+00:00",
+      "source": "lcsc",
+      "lcsc": "C1000",
+      "status": "ok",
       "references": [
         "U2"
       ],
-      "status": "not_found",
-      "error": "No matching LCSC result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)",
-      "last_attempt": "2026-10-16T00:00:00+00:00",
-      "failed_providers": [
-        "lcsc"
-      ]
+      "size_bytes": 84,
+      "verification": "verified"
     },
     "LM358": {
       "file": "LM358DR_Dual_Operational_Amplifier.pdf",

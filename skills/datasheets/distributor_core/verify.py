@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from distributor_core.inputs import mpn_alternatives
+
 # Maker ordering and packaging codes that name the same die and datasheet (tape and reel,
 # lead-free finish). Short codes such as RL/CT are left out: they end passive value codes
 # (RC0402FR-0710RL vs RC0402FR-07100KL), where stripping them equates different values.
@@ -17,6 +19,11 @@ ORDERING_SUFFIXES = ("#TRPBF", "#PBF", "#TR", "/NOPB", "T&R", "TR", "REEL", "REE
 _ORDERING_SUFFIX_RE = re.compile(
     "-?(?:" + "|".join(re.escape(s) for s in ORDERING_SUFFIXES) + ")$")
 _MPN_PUNCT_RE = re.compile(r"[\s\-_./,#+()]")
+# TI package and reel codes that turn a base part number into an orderable one (TPS61023 ->
+# TPS61023DRLR); verify_datasheet strips them too. LT1G is left out: BSS138 is an orderable
+# number of its own, so BSS138LT1G is another one.
+PACKAGE_CODES = ("DRLR", "DRL", "DGKR", "DGK", "DCKR", "DCK", "DBVR", "DBV", "PWPR", "PWP",
+                 "RGER", "RGE", "RGTR", "RGT")
 # Exact part numbers keep + # . : MAX3232ECUE+ (lead-free), LT1763CS8#PBF and AP2112K-3.3
 # are orderable numbers of their own, distinct from MAX3232ECUE, LT1763CS8 and AP2112K-33.
 _EXACT_PUNCT_RE = re.compile(r"[\s\-_/,()]")
@@ -43,12 +50,29 @@ def _exact_key(mpn: str) -> str:
     return _EXACT_PUNCT_RE.sub("", mpn.upper())
 
 
+def _adds_package_code(base: str, hit: str) -> bool:
+    """Whether *hit* is the part key *base* plus one of ``PACKAGE_CODES``, ordering suffixes
+    after the code aside. The code is looked for before each suffix comes off: RGTR ends in
+    the suffix TR."""
+    s = hit.strip().upper()
+    while True:
+        key = _MPN_PUNCT_RE.sub("", s)
+        if key.startswith(base) and key[len(base):] in PACKAGE_CODES:
+            return True
+        t = _ORDERING_SUFFIX_RE.sub("", s, count=1)
+        if t == s:
+            return False
+        s = t
+
+
 def same_part(requested: str, hit: str, *, allow_family: bool = False,
               ordering_suffixes: bool = True) -> bool:
     """True when a search hit's MPN names the requested part.
 
     Case, whitespace and ``-_./,#+()`` are ignored, and so are the ordering suffixes in
-    ``ORDERING_SUFFIXES``. With ``ordering_suffixes`` false the part number must be exact:
+    ``ORDERING_SUFFIXES``; a hit that is the requested part (four characters or more) plus
+    one of ``PACKAGE_CODES`` is that part's orderable number.
+    With ``ordering_suffixes`` false the part number must be exact:
     only case, whitespace and ``-_/,()`` are ignored (lifecycle status belongs to one
     orderable number: a ``G4`` or ``+`` variant can be obsolete while the base is active).
     With ``allow_family`` a hit that extends the requested string
@@ -61,6 +85,8 @@ def same_part(requested: str, hit: str, *, allow_family: bool = False,
     if not a or not b:
         return False
     if a == b:
+        return True
+    if ordering_suffixes and len(a) >= 4 and _adds_package_code(a, hit):
         return True
     if not allow_family:
         return False
@@ -148,6 +174,12 @@ def _extract_pdf_text(pdf_path: str, max_pages: int = 3) -> str:
             pass
 
     # Strategy 2: raw byte scanning (no dependencies needed)
+    return _raw_pdf_text(pdf_path)
+
+
+def _raw_pdf_text(pdf_path: str) -> str:
+    """The readable ASCII in a PDF's first bytes: all there is when pdftotext is absent or
+    fails. A compressed PDF yields its object syntax, not its pages."""
     try:
         with open(pdf_path, "rb") as f:
             raw = f.read(200_000)  # first ~200KB covers first few pages
@@ -176,8 +208,48 @@ def verify_datasheet(
       - keyword_total: int
       - details: str (human-readable explanation)
     """
-    text = _extract_pdf_text(pdf_path)
-    if not text or len(text) < 50:
+    return _verdict(_extract_pdf_text(pdf_path), mpn, description, manufacturer)
+
+
+# Best first
+CONFIDENCE_RANK = ("verified", "likely", "unverified", "wrong")
+# The least PDF text a verdict is read from
+_MIN_TEXT = 50
+
+
+def _best_verdict(text: str, mpn: str, description: str, manufacturer: str) -> dict:
+    """The best verdict among the part numbers an MPN field lists ("1012, 1012C")."""
+    return min((_verdict(text, alt, description, manufacturer) for alt in mpn_alternatives(mpn)),
+               key=lambda vr: CONFIDENCE_RANK.index(vr["confidence"]))
+
+
+def verify_alternatives(pdf_path: str, mpn: str, description: str = "", manufacturer: str = "") -> dict:
+    """verify_datasheet for an MPN field that may list alternatives: each is checked and the
+    best verdict is kept."""
+    return _best_verdict(_extract_pdf_text(pdf_path), mpn, description, manufacturer)
+
+
+def recheck_datasheet(pdf_path: str, mpn: str, description: str = "",
+                      manufacturer: str = "") -> dict | None:
+    """verify_alternatives for a datasheet stored by an earlier run, or None when there is
+    no verdict to give: the path is not a regular file, pdftotext did not read it (the
+    raw-byte fallback says nothing for or against a stored verdict) or the check failed."""
+    # pdftotext would take a bare name that begins with "-" for an option
+    path = os.path.abspath(pdf_path)
+    if not os.path.isfile(path):
+        return None
+    try:
+        text = _extract_pdf_text(path)
+        if not text or len(text) < _MIN_TEXT or text == _raw_pdf_text(path):
+            return None
+        return _best_verdict(text, mpn, description, manufacturer)
+    except Exception:  # best effort: undecodable pdftotext output, an odd manifest entry
+        return None
+
+
+def _verdict(text: str, mpn: str, description: str, manufacturer: str) -> dict:
+    """verify_datasheet's result for text already read from the PDF."""
+    if not text or len(text) < _MIN_TEXT:
         return {
             "verified": False,
             "confidence": "unverified",
@@ -275,7 +347,7 @@ def downloaded_entry(part: dict, path, filename: str, *, verify_pn: str, manufac
     and the vendor's id (key, value) after "source" when given. With *warn*, a "wrong" verdict
     is reported on stderr before the entry is built."""
     size = os.path.getsize(str(path))
-    vr = verify_datasheet(str(path), verify_pn, description, manufacturer)
+    vr = verify_alternatives(str(path), verify_pn, description, manufacturer)
     if warn and vr["confidence"] == "wrong":
         print(f"  WARNING: PDF may be wrong datasheet — {vr['details']}", file=sys.stderr)
     entry = {

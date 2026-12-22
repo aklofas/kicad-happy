@@ -6,8 +6,8 @@ Found 6 unique parts with MPNs (1 skipped without an MPN or Mouser part number)
   OK: LM358DRG4_Dual_Operational_Amplifier.pdf (79 bytes)
 [2/6] TPS61023
   Searching Mouser for 'TPS61023'...
-  Trying alternative sources...
-  NOT_FOUND: No matching Mouser result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)
+  Trying Mouser datasheet URL...
+  OK: TPS61023_Boost_Converter_5.5V.pdf (84 bytes)
 [3/6] LM358
   Searching Mouser for 'LM358'...
   Trying Mouser datasheet URL...
@@ -26,14 +26,14 @@ Found 6 unique parts with MPNs (1 skipped without an MPN or Mouser part number)
   OK: 2N7002V_Dual_N-Channel_MOSFET.pdf (79 bytes)
 
 Datasheet sync complete:
-  Downloaded: 4
+  Downloaded: 5
     LM358DRG4
+    TPS61023
     LM358
     SI2302
     2N7002V
   Already present: 0
-  Failed: 2
-    TPS61023 — No matching Mouser result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)
+  Failed: 1
     2N7002 — No matching Mouser result for '2N7002' (closest: '2N7002V', a different part)
   Skipped (no MPN or Mouser part number): 1
   Output: <WORK>/datasheets/

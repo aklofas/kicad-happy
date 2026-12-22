@@ -26,6 +26,7 @@ PAIRS = (
     ("LT1763CS8-3.3", "LT1763CS8-3.3#PBF", True, True),
     ("BAT54S", "BAT54S-TR", True, True),
     ("TPS61023DRLR", "TPS61023DRLT", False, False),
+    ("TPS61023", "TPS61023DRLR", True, True),
     ("BSS138", "BSS138LT1G", False, True),
     ("1N4148W", "1N4148W-7-F", False, True),
     ("AP2112K-3.3TRG1", "AP2112K-1.8TRG1", False, False),
@@ -84,6 +85,46 @@ class SamePart(unittest.TestCase):
             self.assertFalse(same_part(a, b, ordering_suffixes=False))
             self.assertFalse(same_part(b, a, ordering_suffixes=False))
 
+    def test_base_part_with_a_package_code_is_its_orderable_number(self):
+        from distributor_core.verify import PACKAGE_CODES, same_part
+        self.assertEqual(PACKAGE_CODES, ("DRLR", "DRL", "DGKR", "DGK", "DCKR", "DCK", "DBVR", "DBV",
+                                         "PWPR", "PWP", "RGER", "RGE", "RGTR", "RGT"))
+        for code in PACKAGE_CODES:
+            with self.subTest(code=code):
+                self.assertTrue(same_part("TPS61023", "TPS61023" + code))
+        for a, b in (("tps61023", "TPS61023DRLR"), ("TPS61023", "tps61023-drlr"), ("TPS61023", "TPS61023 DRLR"),
+                     ("TPS 61023", "TPS61023/DRLR"), ("TPS61023", "TPS61023DRLRG4"), ("LM358", "LM358DBV"),
+                     ("TPS62130", "TPS62130RGTRG4"), ("TPS62130", "TPS62130RGT-TR"), ("TPS61023-TR", "TPS61023DRLR"),
+                     ("LP2985-33", "LP2985-33DBVR"), ("SN74LVC1G04", "SN74LVC1G04DCKR")):
+            with self.subTest(a=a, b=b):
+                self.assertTrue(same_part(a, b))
+
+    def test_any_other_tail_on_a_base_part_is_another_part(self):
+        from distributor_core.verify import same_part
+        for a, b in (("TPS61023", "TPS61023DRLT"), ("2N7002", "2N7002V"), ("BSS138", "BSS138W"),
+                     ("BSS138", "BSS138LT1G"), ("LM358", "LM358A"), ("LM358", "LM3580"),
+                     # a grade, a voltage option or a second code before or after the package code
+                     ("LM358", "LM358ADBVR"), ("LP2985", "LP2985-33DBVR"), ("TPS61023", "TPS61023DRLRDBV"),
+                     ("TPS61023", "TPS61023DRLR1"), ("TPS7A49", "TPS7A4901"), ("TPS7A49", "TPS7A4901DGNR"),
+                     ("LM317", "LM317T"), ("LM317T", "LM317LZ"), ("TL431A", "TL431B"),
+                     # another orderable of the same family, or the base part for its orderable
+                     ("SN74LVC1G04DBVR", "SN74LVC1G04DCKR"), ("TPS61023DRLR", "TPS61023"),
+                     ("TPS61023DRL", "TPS61023DRLR"),
+                     # fixed-voltage variants
+                     ("AMS1117-3.3", "AMS1117-5.0"), ("LP2985-33DBVR", "LP2985-50DBVR"),
+                     ("MCP1700T-3302E/TT", "MCP1700T-5002E/TT"), ("LP2985-3", "LP2985-33DBVR"),
+                     # a request shorter than four characters
+                     ("358", "358DBV"), ("TL4", "TL4DBVR"), ("L-78", "L78DBV"), ("TR", "TRDBV")):
+            with self.subTest(a=a, b=b):
+                self.assertFalse(same_part(a, b))
+
+    def test_exact_mode_keeps_a_base_part_and_its_orderable_apart(self):
+        from distributor_core.verify import PACKAGE_CODES, same_part
+        for code in PACKAGE_CODES:
+            with self.subTest(code=code):
+                self.assertFalse(same_part("TPS61023", "TPS61023" + code, ordering_suffixes=False))
+                self.assertFalse(same_part("TPS61023" + code, "TPS61023", ordering_suffixes=False))
+
     def test_family_members_stay_distinct(self):
         from distributor_core.verify import same_part
         for a, b in (("2N7002", "2N7002V"), ("BSS138", "BSS138DWQ-7")):
@@ -120,6 +161,32 @@ class SamePart(unittest.TestCase):
         from distributor_core.verify import same_part
         for a, b in (("", ""), ("LM358DR", ""), ("", "LM358DR"), ("TR", "LF")):
             self.assertFalse(same_part(a, b, allow_family=True), (a, b))
+
+
+class ExactCallers(unittest.TestCase):
+    """Lifecycle status and SPICE specs belong to one orderable number: a base part's
+    orderable is no answer for the base part."""
+
+    @classmethod
+    def setUpClass(cls):
+        for d in (SKILLS / "kicad" / "scripts", SKILLS / "spice" / "scripts"):
+            if str(d) not in sys.path:
+                sys.path.insert(0, str(d))
+
+    def test_lifecycle_does_not_take_an_orderable_for_its_base_part(self):
+        import lifecycle_engine
+        items = [{"mpn": "TPS61023DRLR", "pns": []}, {"mpn": "TPS61023DRLR", "pns": ["296-1-ND"]}]
+        self.assertEqual(lifecycle_engine._requested_results("TPS61023", items, lambda i: i["mpn"]), [])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            hit = lifecycle_engine._pn_hit("DigiKey", "296-1-ND", "TPS61023", items,
+                                           lambda i: i["mpn"], lambda i: i["pns"])
+        self.assertIsNone(hit)
+        self.assertEqual(err.getvalue().count("search hit TPS61023DRLR for PN 296-1-ND is not TPS61023; skipped"), 2)
+
+    def test_spice_specs_do_not_take_an_orderable_for_its_base_part(self):
+        import spice_spec_fetcher
+        self.assertFalse(spice_spec_fetcher._is_requested("TPS61023", "TPS61023DRLR"))
+        self.assertTrue(spice_spec_fetcher._is_requested("TPS61023DRLR", "tps61023drlr"))
 
 
 class VerifyAgainstRequest(unittest.TestCase):

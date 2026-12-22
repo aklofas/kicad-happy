@@ -41,6 +41,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Lifecycle audit: Mouser requests are spaced at least 2 s apart (Mouser allows 30 a minute), whatever `--delay` is.
 - Lifecycle audit: active (LC-ACT) and temperature (LT-001) findings carry a description.
 - Lifecycle audit and the SPICE spec fetcher: a malformed DigiKey token response no longer crashes them or passes an empty token on.
+- Datasheet sync: an MPN property naming a TI base part (TPS61023) accepts its orderable number with a package code (TPS61023DRLR).
+- Datasheet sync: with `pdftotext` installed, a datasheet already on disk is re-checked against its part number; a changed verdict is recorded, a worse one with a warning, and the file is kept. An MPN field that lists alternatives is checked against each.
 
 ## v3.0.3 — 2026-12-19
 

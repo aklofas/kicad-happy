@@ -6,7 +6,8 @@ Found 6 unique parts with part numbers (1 skipped without an MPN or DigiKey part
   OK: LM358DRG4_Dual_Operational_Amplifier.pdf (79 bytes)
 [2/6] TPS61023
   Searching DigiKey for 'TPS61023'...
-  NOT_FOUND: No matching DigiKey result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)
+  Downloading from https://www.ti.com/lit/ds/symlink/tps61023.pdf...
+  OK: TPS61023_Boost_Converter_5.5V.pdf (84 bytes)
 [3/6] LM358
   Searching DigiKey for 'LM358'...
   Downloading from https://www.digikey.com/fixture/lm358.pdf...
@@ -24,14 +25,14 @@ Found 6 unique parts with part numbers (1 skipped without an MPN or DigiKey part
   OK: 2N7002V_Dual_N-Channel_MOSFET.pdf (79 bytes)
 
 Datasheet sync complete:
-  Downloaded: 4
+  Downloaded: 5
     LM358DRG4
+    TPS61023
     LM358
     SI2302
     2N7002V
   Already present: 0
-  Failed: 2
-    TPS61023 — No matching DigiKey result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)
+  Failed: 1
     2N7002 — No matching DigiKey result for '2N7002' (closest: '2N7002V', a different part)
   Skipped (no MPN or DigiKey part number): 1
   Output: <WORK>/datasheets/

@@ -6,8 +6,8 @@ Found 7 unique parts with identifiers (0 skipped without an MPN or LCSC part num
   OK: LM358DR_Dual_Operational_Amplifier.pdf (79 bytes)
 [2/7] TPS61023
   Searching LCSC for 'TPS61023'...
-  Trying alternative sources...
-  NOT_FOUND: No matching LCSC result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)
+  Downloading from LCSC CDN...
+  OK: TPS61023DRLR_Boost_Converter_5.5V.pdf (84 bytes)
 [3/7] LM358
   Searching LCSC for 'LM358'...
   Downloading from LCSC CDN...
@@ -29,14 +29,14 @@ Found 7 unique parts with identifiers (0 skipped without an MPN or LCSC part num
   OK: 2N7002V_Dual_N-Channel_MOSFET.pdf (79 bytes)
 
 Datasheet sync complete:
-  Downloaded: 4
+  Downloaded: 5
     LM358DRG4
+    TPS61023
     LM358
     SI2302
     2N7002V
   Already present: 0
-  Failed: 3
-    TPS61023 — No matching LCSC result for 'TPS61023' (closest: 'TPS61023DRLR', a different part)
+  Failed: 2
     2N7002 — No matching LCSC result for '2N7002' (closest: '2N7002V', a different part)
     C9999999 — No matching LCSC result for 'C9999999' (closest: 'C14663', a different part)
   Skipped (no MPN or LCSC part number): 0
