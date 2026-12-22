@@ -660,10 +660,10 @@ All schematic rule findings appear in `findings[]`. The following rule IDs are p
 | NT-001 | `analyze_connectivity` | Single-pin net: signal pin | warning |
 | NT-001 | `analyze_connectivity` | Single-pin net: power_out or passive pin | info |
 | RS-001 | `audit_rail_sources` | Rail has no declared source (no power_out pin, no PWR_FLAG, no bridged-jumper or regulator output; a power mux output, and a load switch or P-channel high-side switch output not typed power_out, count only through a sourced input) | warning |
-| RS-002 | `audit_rail_sources` | Rail depends on user closing an open jumper | error |
+| RS-002 | `audit_rail_sources` | Rail depends on user closing an open jumper | error (warning on a KiCad 5 schematic with unread parts, and on a KiCad 5 sub-sheet analysed on its own with its root's symbol cache) |
 | RS-003 | `audit_rail_sources` | Rail sourced indirectly via a bridged-by-default solder jumper or ferrite — functional but consider adding PWR_FLAG | info |
 | LB-001 | `detect_label_aliases` | Net has >= 2 distinct global/hierarchical labels (power nets excluded) | info |
-| PP-001 | `audit_power_pin_dc_paths` | IC power_in pin reaches a rail only through a capacitor (2-hop BFS) | error |
+| PP-001 | `audit_power_pin_dc_paths` | IC power_in pin reaches a rail only through a capacitor (2-hop BFS) | error (warning on a KiCad 5 schematic with unread parts, and on a KiCad 5 sub-sheet analysed on its own with its root's symbol cache) |
 | SP-001 | `detect_shorted_two_pin_components` | Two-pin passive or diode with both pins on one net (jumpers, net ties, 0R, DNP excluded); >= 5 on one net collapse into one net-level finding | warning |
 
 SS-001 is a pre-fab blocker — an `error` finding that should be resolved before ordering. NT-001 severity depends on pin type: signal pins (digital I/O, bidirectional) are `warning`; power_out and passive pins are `info`. RS-001 is reserved for the "no source at all" case (warning); the softer "sourced via bridged jumper / ferrite" case has its own rule_id RS-003 (info) so reviewers and CI gates can filter the two independently. PP-001 uses a 2-hop BFS over the net graph, rejecting capacitor edges, to confirm a direct DC path from a power rail to each IC power_in pin. PP-001 demotes to `info` on module-internal LDO rails (`VDDPLL_*`, `VDDA_INT_*`, `VDDCORE_*`, `VCAP`, `VDDREG`) where decoupling-only is the correct topology.

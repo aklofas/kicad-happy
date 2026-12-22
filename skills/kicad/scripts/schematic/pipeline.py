@@ -1511,23 +1511,37 @@ def analyze_schematic(path: str, project_root: str | None = None,
     return result
 
 
-# Rules that report something missing: a supply source, a DC path, a pull-up.
+# Rules that report something missing: a supply source, a DC path, a pull-up.  Only PP-001 and
+# RS-002 report errors today; the other two are listed so that the rule holds if they ever do.
 _ABSENCE_RULES = frozenset({"PP-001", "RS-001", "RS-002", "PU-001"})
-_UNREAD_PARTS_NOTE = (" Reported as a warning, not an error: this KiCad 5 schematic holds parts whose "
-                      "pins could not be read, and a part with no pins may be the missing source or path.")
+_UNREAD_PARTS = ("this KiCad 5 schematic holds parts whose pins could not be read, and a part with no "
+                 "pins may be the missing source or path")
+_READ_ALONE = ("this KiCad 5 sheet was read without the rest of its project, which may hold the missing "
+               "source or path")
 
 
-def _lower_absence_errors(result: dict) -> None:
-    """On a legacy schematic that holds parts with no pins, report the absence rules' errors as
-    warnings: the part that was not read may be what the rule misses.  Mutates *result*."""
-    coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage") or {}
-    if not coverage.get("unresolved"):
+def _lower_absence_errors(result: dict, schematic_path: str) -> None:
+    """Report the absence rules' errors as warnings on a legacy schematic that was not read
+    completely: it holds parts with no pins, or it is a sheet of a project (`_project_schematics`
+    names another file) read without that project's root.  Mutates *result*."""
+    coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage")
+    if coverage is None:
         return
-    for finding in result.get("findings") or []:
-        if finding.get("rule_id") not in _ABSENCE_RULES or finding.get("severity") != "error":
-            continue
+    errors = [f for f in result.get("findings") or []
+              if f.get("rule_id") in _ABSENCE_RULES and f.get("severity") == "error"]
+    if not errors:
+        return
+    reasons = []
+    if coverage.get("unresolved"):
+        reasons.append(_UNREAD_PARTS)
+    sheet = Path(schematic_path).resolve()
+    if any(root != sheet for root in _project_schematics(str(sheet))):
+        reasons.append(_READ_ALONE)
+    if not reasons:
+        return
+    for finding in errors:
         finding["severity"] = "warning"
-        finding["description"] += _UNREAD_PARTS_NOTE
+        finding["description"] += f" Reported as a warning, not an error: {'; '.join(reasons)}."
         if finding["rule_id"] == "RS-002":
             finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
 
@@ -1692,7 +1706,7 @@ def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecyc
         }
 
     # Before the filters and the rollups below, which count severities and confidences.
-    _lower_absence_errors(result)
+    _lower_absence_errors(result, schematic_path)
 
     from output_filters import apply_output_filters
     apply_output_filters(result, stage)

@@ -1,5 +1,6 @@
-"""PP-001 and RS-002 on a KiCad 5 schematic that holds parts with no pins: a warning, not an error,
-because the part that was not read may be the missing source or path.
+"""PP-001 and RS-002 on a KiCad 5 schematic that was not read completely: a warning, not an error.
+Either it holds parts with no pins, and such a part may be the missing source or path, or it is a
+sub-sheet read without its project, which may hold them.
 
 Oracle: format-derived.  U1.1 (VDD) has only C1 on it, whose other end is the +5V rail (PP-001);
 +3V3 feeds U3 and reaches the source on VBUS only through the open jumper JP1 (RS-002).  X1 is a part
@@ -124,7 +125,7 @@ class LegacyAbsenceSeverity(unittest.TestCase):
 
     def test_a_second_pass_adds_nothing(self):
         again = copy.deepcopy(self.unread)
-        _lower_absence_errors(again)
+        _lower_absence_errors(again, "t.sch")
         self.assertEqual(again, self.unread)
 
     def test_finding_id_unchanged(self):
@@ -145,6 +146,7 @@ class LegacyAbsenceSeverity(unittest.TestCase):
                          ("error", "deterministic", "As found."))
 
     def test_every_absence_rule_is_covered(self):
+        """RS-001 and PU-001 report no errors today; the records here are made up."""
         for rule_id in ("PP-001", "RS-001", "RS-002", "PU-001"):
             found = _only(_run(UNREAD, extra=[_error(rule_id)]), rule_id)
             self.assertEqual(found["severity"], "warning", rule_id)
@@ -155,6 +157,112 @@ class LegacyAbsenceSeverity(unittest.TestCase):
             record = {**_error("PP-001"), "severity": severity}
             found = _only(_run(UNREAD, extra=[record]), "PP-001")
             self.assertEqual((found["severity"], found["description"]), (severity, "As found."))
+
+
+def _sheet(name, y=5000):
+    return f"$Sheet\nS 1000 {y} 1000 500\nU 5E{y:06d}\nF0 \"{name}\" 50\nF1 \"{name}\" 50\n$EndSheet\n"
+
+
+class SubSheetReadAlone(unittest.TestCase):
+    """root.sch, with root-cache.lib, uses child.sch: the child read by itself reads that cache,
+    and what it misses may be on the root or on another of its sheets."""
+    ALONE = "this KiCad 5 sheet was read without the rest of its project, which may hold the missing source or path"
+
+    def _files(self, folder, **bodies):
+        """<name>.sch per body, with <name>-cache.lib when the name starts with root."""
+        for name, body in bodies.items():
+            path = _write(folder, body)
+            os.replace(path, os.path.join(folder, f"{name}.sch"))
+            if name.startswith("root"):
+                os.replace(os.path.join(folder, "t-cache.lib"), os.path.join(folder, f"{name}-cache.lib"))
+            else:
+                os.remove(os.path.join(folder, "t-cache.lib"))
+
+    def _read(self, target, extra=(), **bodies):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+            self._files(tmp, **bodies)
+            path = os.path.join(tmp, f"{target}.sch")
+            result = analyze_schematic(path)
+            result["findings"].extend(copy.deepcopy(list(extra)))
+            finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=None)
+        return result
+
+    def _project(self, target, body=PP001 + RS002, extra=()):
+        return self._read(target, extra, root=_sheet("child.sch"), child=body)
+
+    def test_sub_sheet_of_a_found_project_reports_warnings(self):
+        child, root = self._project("child"), self._project("root")
+        self.assertEqual(child["legacy_analysis_quality"]["pin_source_coverage"]["unresolved"], 0)
+        for rule_id in ("PP-001", "RS-002"):
+            before, after = _only(root, rule_id), _only(child, rule_id)
+            self.assertEqual((before["severity"], after["severity"]), ("error", "warning"))
+            self.assertEqual(after["description"], before["description"]
+                             + f" Reported as a warning, not an error: {self.ALONE}.")
+            for key in ("finding_id", "summary", "recommendation", "components", "nets", "pins"):
+                self.assertEqual(after[key], before[key], (rule_id, key))
+
+    def test_lowered_rs002_is_heuristic(self):
+        for target, confidence in (("child", "heuristic"), ("root", "deterministic")):
+            found = _only(self._project(target), "RS-002")
+            self.assertEqual((found["confidence"], found["provenance"]["confidence"]), (confidence,) * 2)
+
+    def test_both_reasons_in_one_sentence(self):
+        for rule_id in ("PP-001", "RS-002"):
+            text = _only(self._project("child", PP001 + RS002 + UNREAD), rule_id)["description"]
+            self.assertEqual(text.count("Reported as a warning"), 1)
+            self.assertTrue(text.endswith(f"{NOTE[:-1]}; {self.ALONE}."), text)
+
+    def test_a_second_pass_adds_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+            self._files(tmp, root=_sheet("child.sch"), child=PP001 + RS002)
+            path = os.path.join(tmp, "child.sch")
+            result = analyze_schematic(path)
+            _lower_absence_errors(result, path)
+            once = copy.deepcopy(result)
+            _lower_absence_errors(result, path)
+        self.assertIn(self.ALONE, _only(once, "PP-001")["description"])
+        self.assertEqual(result, once)
+
+    def test_no_project_found_keeps_errors(self):
+        # no other schematic; one that uses no sheet; one that uses another sheet
+        for files in ({}, {"root": ""}, {"root": _sheet("other.sch"), "other": ""}):
+            found = _only(self._read("child", [_error("PP-001")], child="", **files), "PP-001")
+            self.assertEqual((found["severity"], found["description"]), ("error", "As found."))
+
+    def test_a_sheet_with_its_own_cache_is_its_own_project(self):
+        # root_b is a project of its own and a sheet of root_a: read alone it is read as root_b.
+        result = self._read("root_b", root_a=_sheet("root_b.sch"), root_b=PP001 + RS002)
+        for rule_id in ("PP-001", "RS-002"):
+            found = _only(result, rule_id)
+            self.assertEqual(found["severity"], "error")
+            self.assertNotIn("Reported as a warning", found["description"])
+
+    def test_sheet_of_two_projects_reports_warnings(self):
+        result = self._read("child", root_a=_sheet("child.sch"), root_b=_sheet("child.sch"), child=PP001 + RS002)
+        self.assertEqual([_only(result, r)["severity"] for r in ("PP-001", "RS-002")], ["warning"] * 2)
+
+    def test_only_the_absence_rules_are_lowered(self):
+        """RS-001 and PU-001 report no errors today; the records here are made up."""
+        for rule_id, severity in (("VM-001", "error"), ("PR-001", "error"), ("RS-001", "warning"), ("PU-001", "warning")):
+            found = _only(self._project("child", "", [_error(rule_id)]), rule_id)
+            self.assertEqual((found["severity"], found["confidence"]), (severity, "deterministic"), rule_id)
+            self.assertEqual("Reported as a warning" in found["description"], severity == "warning")
+
+    def test_rollups_follow(self):
+        result = self._project("child")
+        counts = {s: sum(f["severity"] == s for f in result["findings"]) for s in ("error", "warning", "info")}
+        self.assertEqual(counts["error"], 0)
+        self.assertEqual(result["summary"]["by_severity"], counts)
+        self.assertEqual(result["audience_summary"]["designer"]["by_severity"], counts)
+        self.assertEqual(result["audience_summary"]["manager"]["blocker_count"], 0)
+        self.assertEqual(result["trust_summary"], compute_trust_summary(result["findings"], bom=result["bom"]))
+
+    def test_output_has_the_same_keys_as_the_root(self):
+        child, root = self._project("child"), self._project("root")
+        self.assertEqual(set(child), set(root))
+        self.assertEqual(set(child["legacy_analysis_quality"]), set(root["legacy_analysis_quality"]))
+        for rule_id in ("PP-001", "RS-002"):
+            self.assertEqual(set(_only(child, rule_id)), set(_only(root, rule_id)))
 
 
 class RollupsFollow(unittest.TestCase):
@@ -214,6 +322,12 @@ class CommandLine(unittest.TestCase):
 
 class KiCad6File(unittest.TestCase):
     def test_kicad6_file_untouched(self):
+        self._check(sub_sheet=False)
+
+    def test_kicad6_sub_sheet_untouched(self):
+        self._check(sub_sheet=True)
+
+    def _check(self, sub_sheet):
         # U1.1 has only C1 on it, whose other end is +5V; X1's symbol is not in lib_symbols.
         font = "(effects (font (size 1.27 1.27)))"
 
@@ -241,7 +355,14 @@ class KiCad6File(unittest.TestCase):
             path = os.path.join(tmp, "t.kicad_sch")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
-            result = analyze_schematic(path)
+            if sub_sheet:
+                with open(os.path.join(tmp, "root.kicad_sch"), "w", encoding="utf-8") as f:
+                    f.write('(kicad_sch (version 20231120) (generator "eeschema")'
+                            ' (uuid "00000000-0000-0000-0000-0000000000bb") (paper "A4")'
+                            ' (sheet (at 10 10) (size 20 20) (uuid "00000000-0000-0000-0000-0000000000cc")'
+                            f' (property "Sheetname" "t" (at 0 0 0) {font})'
+                            f' (property "Sheetfile" "t.kicad_sch" (at 0 0 0) {font})))')
+            result = analyze_schematic(path, no_hierarchy=True)
             result["findings"].append(_error("RS-002"))
             finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=None)
         self.assertNotIn("legacy_analysis_quality", result)
