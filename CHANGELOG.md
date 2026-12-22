@@ -27,6 +27,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 5 schematics: the output's `diagnostics` now carries one record saying that some of the KiCad 6+ analyses were not run for this format, and the run prints it on stderr. SKILL.md names the main ones.
 - A schematic or board that parses but still holds merge-conflict markers (`<<<<<<<` … `>>>>>>>` lines) now gives a warning in `diagnostics` and on stderr, and on stderr from the BOM manager for a KiCad 5 `.sch`. The file is read as it stands, as before, so parts of both sides can be in the result. A KiCad 5 sheet in which every marker comes directly after a `Text` line is not reported.
 - KiCad 5 schematics that still hold parts whose pins could not be read: an RS-001 warning (rail has no declared source) always says `confidence: heuristic`, because the source may be one of those parts; its severity and text do not change, and the run's `trust_level` can fall with it.
+- `bus_topology.unresolved[]` no longer reports `duplicate_hier_port`.
 
 ### Fixed
 
@@ -79,6 +80,10 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 5 schematics without their libraries: the built-in `Q_PMOS_GSD` and `Q_PNP_BEC` symbols have pins 2 and 3 where KiCad's symbols have them; source and drain, and emitter and collector, were on each other's nets.
 - KiCad 5 schematics without their libraries: the built-in `SW_Push`, `Crystal_GND24` and `R_PACK4` symbols have their pins where KiCad's symbols have them: 200 mil from the button's centre instead of 300, the crystal's pins 2 and 4 the other way round, and the resistor pack's pins 200 mil higher.
 - KiCad 5 schematics read without the library of their `PWR_FLAG` symbols (KiCad's `power` library): a `PWR_FLAG` now marks its net as driven, so RS-001, PP-001, RS-002 and the ERC list's `power_pin_not_driven` and `no_driver` no longer report a net for want of the flag it has. As with the library, the ERC list reports `pin_to_pin` where the flag meets another power output (error) or a bidirectional pin (warning). A flag that KiCad renamed in a rescue library (`PWR_FLAG-power`, `PWR_FLAG-RESCUE-...`) is still not read when that library is missing.
+- Schematic buses: a bus-named label, hierarchical label or sheet pin on an ordinary wire, or on no wire, now forms a bus as it does in KiCad, unless a plain-named label, a power symbol or a hidden power-input pin on the same net outranks it. A name that holds a `${...}` text variable is not read as a bus there.
+- Schematic buses: a sheet pin and a hierarchical label link a parent and a child bus by name, a plain-named pin or label too where it lies on a bus wire, and every hierarchical label of that name is linked. The members follow the bus label that drives the chain, one sheet down from a bus wire that has no bus label of its own; a vector maps onto a group that drives it by member name, then by position.
+- Schematic buses: a bus wire with no bus label takes its members from the sheet pin KiCad picks (an output-shaped pin, then the first by name), and those members join the sheet's nets of the same name, unless a global bus label on the sheet carries the pin's name or, for a group bus, another bus on the sheet does.
+- A bus wire that carries only plain-named sheet pins or hierarchical labels joins them as one net, unless one of the pins leads to a bus in its sheet.
 
 ## v3.0.3 — 2026-12-19
 

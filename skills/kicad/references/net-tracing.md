@@ -127,14 +127,17 @@ separate from the point-to-point tracing above.
   member under a global bus on any sheet is one net, and a global label or
   power symbol with the member's name (`D3`) joins it. A local label of that
   name on another sheet does not.
-- **Sheet pins.** A parent bus reaching a child sheet's pin maps onto the
-  child's hierarchical-label bus per instance, never by matching bare bus
-  names across instances. Two vector buses pair by position up to the
-  narrower one, two group buses by member name, a vector and a group by
-  position only at equal width. The parent side is the label KiCad picks to
-  drive the bus wire: a global label, then a local, then a hierarchical
-  label; among those, a label whose members include another's outranks it, else
-  the first by name.
+- **Bus drivers.** A bus-named label, hierarchical label or sheet pin off every bus
+  wire is a bus unless a plain-named label, power symbol or hidden power-input pin on
+  its net outranks it. A bus wire with no bus label takes the bus its sheet pins lead to
+  one sheet down; with plain-named ports only, and no bus below them, it is one net.
+- **Sheet pins.** A sheet pin links the parent's bus to the bus of every hierarchical
+  label of its name in the child, per instance; a plain-named one on a bus wire only. Each
+  side is the bus of the label KiCad picks to drive its wire: a global label, then a
+  local, then a hierarchical one; then a label whose members include another's, then
+  the first by name. Two vectors pair by position up to the narrower one, two groups
+  by member name, a vector onto a group that drives it by member name and then by
+  position, any other vector and group by position at equal width only.
 - **Hier/local join.** A genuine (non-sheet-pin) hierarchical label joins
   same-name local labels on its own sheet into one net; a sheet-pin label
   does not — its bare name belongs to the child and repeats per instance.
@@ -152,23 +155,20 @@ separate from the point-to-point tracing above.
   - `entry_both_ends_on_bus` — a bus-entry tap lands on a bus wire at
     both ends (neither end is the wire side).
   - `entry_off_bus` — a bus-entry tap touches no bus wire at either end.
-  - `label_not_on_bus_wire` — a bus-name label (local/global/hier/pin) isn't
-    positioned on any bus wire segment.
+  - `label_not_on_bus_wire` — a bus-name label on no bus wire that is not a bus (outranked,
+    or a text variable in its name); noted only on a sheet that already has a bus.
   - `unlabeled_entry_tap` — a bus-entry tap's net carries no label at all.
   - `entry_tap_name_not_in_bus` — a bus-entry tap's net carries a label,
     but its name doesn't match any member of the tapped bus (distinct
     from `unlabeled_entry_tap`: the tap has a label, just not a member one).
   - `bus_member_mismatch` — a matched sheet-pin/hier-label pair of group
     buses shares no member name.
-  - `duplicate_hier_port` — two hierarchical-label ports share the same
-    (namespace, name) key on one sheet (malformed sheet).
   - `no_hier_counterpart_for_pin` — a sheet-pin bus port has no matching
     hierarchical-label port on the child sheet.
   - `no_pin_counterpart_for_hier` — a hierarchical-label bus port has no
     matching sheet-pin port on the parent sheet.
-  - `bus_width_mismatch` — a matched sheet-pin/hier-label pair of a vector
-    and a group bus expand to different member counts (two vectors pair up
-    to the narrower width instead).
+  - `bus_width_mismatch` — a matched sheet-pin/hier-label pair of a vector and a
+    group bus expand to different member counts and the group does not drive it.
 
 ## Complete Example
 

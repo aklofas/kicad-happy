@@ -1551,6 +1551,7 @@ def parse_single_sheet(path: str, instance_uuid: str = "",
                     "y": round(at[1], 4),
                     "angle": at[2] if len(at) > 2 else 0,
                     "_sheet_uuid": sheet_uuid_for_pins,
+                    "_pin_shape": pin[2] if len(pin) > 2 and isinstance(pin[2], str) else "",
                 })
 
     return SheetData(root, components, wires, labels, junctions, no_connects,

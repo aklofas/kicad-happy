@@ -263,6 +263,21 @@ def pair_bus_members(a_name, a_members, b_name, b_members):
     return list(zip(a_members, b_members)), None
 
 
+def pair_onto_driver(drv_name, drv_members, name, members):
+    """``(driver member, member)`` pairs for bus ``name`` mapped onto the bus that drives it.
+
+    KiCad matchBusMember: a vector member maps onto a group driver by its name, else by
+    its position in the group's flat member list. Every other combination pairs as
+    pair_bus_members does. Returns ``(pairs, reason)`` like pair_bus_members.
+    """
+    if bus_kind(drv_name) == "group" and bus_kind(name) == "vector":
+        by_name = dict(zip(_local_member_names(drv_name, drv_members), drv_members))
+        pairs = [(by_name[m] if m in by_name else drv_members[i], m)
+                 for i, m in enumerate(members) if m in by_name or i < len(drv_members)]
+        return pairs, (None if pairs else "bus_member_mismatch")
+    return pair_bus_members(drv_name, drv_members, name, members)
+
+
 _EPSILON = 0.01
 
 
@@ -289,8 +304,11 @@ class BusGraph:
     """Per-sheet bus connectivity graph (GH #25 phase 2).
 
     Clusters bus wire segments (sharing an endpoint, or T-tapped mid-span)
-    via union-find, attaches bus labels (local/hier/pin) to the cluster
+    via union-find, attaches bus labels (local/global/hier/pin) to the cluster
     they touch, and resolves bus-entry taps to their wire-side endpoint.
+    A bus-named item that lies on no bus wire can be attached as a cluster of
+    its own point, and a plain-named sheet pin or hierarchical label on a bus
+    wire as a port of that wire's cluster.
     """
 
     def __init__(self, sheet, bus_wires, bus_entries, aliases, junctions=()):
@@ -299,7 +317,8 @@ class BusGraph:
         self._aliases = aliases or {}
         self._parent = {}
         self._segments = []  # (k1, k2, x1, y1, x2, y2)
-        self._attachments = []  # insertion-ordered: {cid, name, ns, role, expansion}
+        # insertion-ordered: {anchor, name, ns, role, expansion, ...}; finalize() adds cid
+        self._attachments = []
         self._cluster_labels = {}  # cid -> list of attachments, insertion order
         self._cluster_members = {}  # cid -> set of member names
 
@@ -361,28 +380,55 @@ class BusGraph:
             anchor = self._key(x, y)
         return self._find(anchor)
 
-    def add_bus_label(self, name, x, y, *, ns="", role="local"):
+    def add_bus_label(self, name, x, y, *, ns="", role="local", point_ok=False, shape=""):
+        """Attach a bus-named label to the bus wire it lies on; False when it lies on none.
+
+        With ``point_ok`` a label off every bus wire becomes a bus of its own point: a KiCad
+        bus subgraph needs no bus wire. ``shape`` is a sheet pin's shape.
+        """
         anchor = self._segment_touched(x, y)
         if anchor is None:
-            return False
+            if not point_ok:
+                return False
+            anchor = self._key(x, y)
         expansion = expand_bus_name(name, self._aliases)
         if expansion is None:
             return False
         self._attachments.append({
-            "cid": self._find(anchor), "name": name, "ns": ns,
-            "role": role, "expansion": expansion,
+            "anchor": anchor, "name": name, "ns": ns,
+            "role": role, "expansion": expansion, "shape": shape,
+        })
+        return True
+
+    def join_points(self, x1, y1, x2, y2):
+        """Make the bus-named items at two points one bus (a net wire joins them)."""
+        self._union(self._key(x1, y1), self._key(x2, y2))
+
+    def add_net_port(self, name, x, y, *, ns="", role="pin"):
+        """Attach a plain-named sheet pin or hierarchical label that lies on a bus wire.
+
+        KiCad links a sheet pin and a hierarchical label by name alone, so such an item
+        is a port of the bus on its wire. False when it lies on no bus wire.
+        """
+        anchor = self._segment_touched(x, y)
+        if anchor is None:
+            return False
+        self._attachments.append({
+            "anchor": anchor, "name": name, "ns": ns,
+            "role": role, "expansion": [], "net_port": True, "at": (x, y),
         })
         return True
 
     def finalize(self):
         for att in self._attachments:
-            cid = att["cid"]
+            cid = att["cid"] = self._find(att["anchor"])
             self._cluster_labels.setdefault(cid, []).append(att)
             self._cluster_members.setdefault(cid, set()).update(att["expansion"])
             if att["role"] in ("pin", "hier"):
                 self.ports.append({
                     "role": att["role"], "cluster": cid, "ns": att["ns"],
                     "name": att["name"], "members": list(att["expansion"]),
+                    "net_port": bool(att.get("net_port")), "shape": att.get("shape", ""),
                 })
 
         for entry in self._bus_entries:
@@ -402,7 +448,40 @@ class BusGraph:
     def cluster_member_set(self, cid):
         return self._cluster_members.get(cid)
 
-    # Bus label kinds that drive a bus subgraph, strongest first (a sheet pin never does).
+    def net_port_wires(self):
+        """The plain-named ports of each bus wire that carries two or more of them and no
+        bus-named item."""
+        return [self._cluster_labels[cid] for cid in sorted(self._cluster_labels)
+                if len(self._cluster_labels[cid]) > 1 and self.net_named_only(cid)]
+
+    def net_named_only(self, cid):
+        """True when the cluster carries items and every one is a plain-named port."""
+        atts = self._cluster_labels.get(cid, [])
+        return bool(atts) and all(a.get("net_port") for a in atts)
+
+    def label_member_set(self, cid):
+        """Members named by the cluster's bus labels; a sheet pin's names are the child's."""
+        out = set()
+        for a in self._cluster_labels.get(cid, []):
+            if a["role"] in self._DRIVER_RANK:
+                out.update(a["expansion"])
+        return out
+
+    def pin_driver(self, cid):
+        """The sheet pin KiCad picks to drive a cluster that carries no bus label, or None.
+
+        An output-shaped pin, then the alphabetically first name, as the exported
+        netlists show; the members a pin names do not count.
+        """
+        atts = self._cluster_labels.get(cid, [])
+        if any(a["role"] in self._DRIVER_RANK and not a.get("net_port") for a in atts):
+            return None
+        pins = [a for a in atts if a["role"] == "pin" and not a.get("net_port")]
+        return min(pins, default=None, key=lambda a: (a.get("shape") != "output",
+                                                      _driver_sort_name(a["name"])))
+
+    # Bus label kinds that drive a bus subgraph, strongest first.  A sheet pin drives only a
+    # cluster that carries no bus label (pin_driver).
     _DRIVER_RANK = {"global": 0, "local": 1, "hier": 2}
 
     def cluster_driver(self, cid):
@@ -411,7 +490,8 @@ class BusGraph:
         ResolveDrivers: the strongest kind, then a strict superset of members,
         then the alphabetically first name.
         """
-        atts = [a for a in self._cluster_labels.get(cid, []) if a["role"] in self._DRIVER_RANK]
+        atts = [a for a in self._cluster_labels.get(cid, [])
+                if a["role"] in self._DRIVER_RANK and not a.get("net_port")]
         if not atts:
             return None
         top = min(self._DRIVER_RANK[a["role"]] for a in atts)
@@ -436,7 +516,7 @@ class BusGraph:
         dk = bus_kind(drv["name"])
         out, seen = [], {drv["name"]}
         for a in self._cluster_labels.get(cid, []):
-            if a["role"] not in self._DRIVER_RANK or a["name"] in seen:
+            if a["role"] not in self._DRIVER_RANK or a["name"] in seen or a.get("net_port"):
                 continue
             seen.add(a["name"])
             sk = bus_kind(a["name"])
@@ -485,63 +565,73 @@ def _parent_side(pin):
 def match_ports(pin_ports, hier_ports, unresolved):
     """Pair parent-side sheet-pin ports with child-side hier-label ports.
 
-    Indexes hier_ports by (ns, name) (iterating hier_ports in list order —
-    if two hier ports share a key the sheet is malformed: first one wins
-    the index slot and a note is appended to unresolved). For each pin port
-    in pin_ports (in list order) finds its counterpart by the same key and
-    pairs member slots with pair_bus_members: parent = port["parent_ordered"]
-    (named port["parent_name"]) or port["members"] (an anonymous parent
-    cluster falls back to the pin's own expansion); child = hier port's
-    "members". Vectors pair by position up to the narrower bus, groups by
-    member name; a port where nothing pairs appends a note to unresolved.
-    A missing counterpart in either direction
-    (a pin port with no hier port at that key, or vice versa) also appends
-    a note; the hier-side pass runs after the pin-side pass, iterating
-    hier_ports in list order. Returns
-    [((pin_sheet, pin_cluster, parent_member),
-      (hier_sheet, hier_cluster, child_member)), ...].
+    Indexes hier_ports by (ns, name). Every hier port that carries a pin's key
+    pairs with that pin: KiCad links each child bus that has the name
+    (propagateToNeighbors). For each pin port, in list order, the member slots
+    pair with pair_onto_driver: parent = port["parent_ordered"] (named
+    port["parent_name"]) or port["members"] (an anonymous parent cluster falls
+    back to the pin's own expansion); child = the hier port's "child_ordered"
+    (named "child_name"), the bus that drives the child's cluster, or its own
+    "members". The side with the stronger label drives the pair ("parent_rank"
+    / "child_rank", the parent's on a tie). Vectors pair by position up to the
+    narrower bus, groups by member name, a vector onto a group driver by member
+    name and then by position; a port where nothing pairs appends a note to
+    unresolved. A port with a plain net name ("net_port") pairs only when both
+    sides carry a bus, and is never noted as missing its counterpart. Any other
+    port with no counterpart (a pin port with no hier port at that key, or the
+    reverse) appends a note; the hier-side pass runs after the pin-side pass,
+    iterating hier_ports in list order. Returns
+    [((pin_sheet, parent_cluster, parent_member),
+      (hier_sheet, hier_cluster, child_member)), ...]. port["parent_slots"],
+    when present, maps a parent member to the (cluster, member) slot that
+    stands for it.
 
-    "parent_ordered" is not computed here — the caller (build_net_map) computes
-    it via cluster_ordered(cluster, len(members)) on the parent graph and
-    stashes it on the port dict before calling this function.
+    "parent_ordered", "child_ordered" and the keys beside them are not computed
+    here: the caller (build_net_map) computes them on the two graphs and
+    stashes them on the port dicts before calling this function.
     """
     hier_by_key = {}
     for hier in hier_ports:
-        key = (hier["ns"], hier["name"])
-        if key in hier_by_key:
-            unresolved.append({
-                "reason": "duplicate_hier_port",
-                "name": hier["name"],
-            })
-            continue
-        hier_by_key[key] = hier
+        hier_by_key.setdefault((hier["ns"], hier["name"]), []).append(hier)
 
     pin_keys = {(pin["ns"], pin["name"]) for pin in pin_ports}
 
     pairs = []
     for pin in pin_ports:
-        key = (pin["ns"], pin["name"])
-        hier = hier_by_key.get(key)
-        if hier is None:
-            unresolved.append({
-                "reason": "no_hier_counterpart_for_pin",
-                "name": pin["name"],
-            })
+        hiers = hier_by_key.get((pin["ns"], pin["name"]))
+        if hiers is None:
+            if not pin.get("net_port"):
+                unresolved.append({
+                    "reason": "no_hier_counterpart_for_pin",
+                    "name": pin["name"],
+                })
             continue
         parent, parent_name = _parent_side(pin)
-        member_pairs, reason = pair_bus_members(parent_name, parent,
-                                                hier["name"], hier["members"])
-        if reason:
-            unresolved.append({"reason": reason, "name": pin["name"]})
-        for pm, cm in member_pairs:
-            pairs.append((
-                (pin["sheet"], pin["cluster"], pm),
-                (hier["sheet"], hier["cluster"], cm),
-            ))
+        slots = pin.get("parent_slots") or {}
+        for hier in hiers:
+            if ((pin.get("net_port") or hier.get("net_port"))
+                    and not (pin.get("parent_ordered") and hier.get("child_ordered"))):
+                continue
+            # The child's bus is its driver's: a hierarchical label's members map onto the
+            # label that drives the child's wire (a narrower local label drops the rest).
+            child = hier.get("child_ordered") or hier["members"]
+            child_name = hier.get("child_name") or hier["name"]
+            if hier.get("child_rank", 9) < pin.get("parent_rank", 9):
+                onto, reason = pair_onto_driver(child_name, child, parent_name, parent)
+                member_pairs = [(pm, cm) for cm, pm in onto]
+            else:
+                member_pairs, reason = pair_onto_driver(parent_name, parent, child_name, child)
+            if reason:
+                unresolved.append({"reason": reason, "name": pin["name"]})
+            for pm, cm in member_pairs:
+                pc, pslot = slots.get(pm, (pin["cluster"], pm))
+                pairs.append((
+                    (pin["sheet"], pc, pslot),
+                    (hier["sheet"], hier["cluster"], cm),
+                ))
 
     for hier in hier_ports:
-        key = (hier["ns"], hier["name"])
-        if key not in pin_keys:
+        if (hier["ns"], hier["name"]) not in pin_keys and not hier.get("net_port"):
             unresolved.append({
                 "reason": "no_pin_counterpart_for_hier",
                 "name": hier["name"],
@@ -607,12 +697,13 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     another point or 0.05 mm of a wire is recorded in ``diagnostics`` as a
     ``CoordinateNearMiss`` (at most 20, then one summary record).
 
-    When ``bus_elements`` carries bus wires (GH #25), a per-sheet bus pass
-    resolves hierarchical bus connectivity: bus-name labels are consumed out
-    of the ordinary label handling, and their members are joined by name,
-    by bus entry, and — across sheet pins — positionally to the child sheet's
-    hier-label bus. On ``bus_elements=None`` or a board with no bus wires the
-    pass is inert and the output is byte-identical to the pre-#25 map.
+    When ``bus_elements`` is given (GH #25) and the design carries a bus wire
+    or a bus-named label, hierarchical label or sheet pin, a per-sheet bus pass
+    resolves bus connectivity: a bus-name label on a bus wire is consumed out
+    of the ordinary label handling, and bus members are joined by name, by bus
+    entry, and across sheet pins to the bus of the child sheet. On
+    ``bus_elements=None`` (the KiCad 5 path passes none) or a design with
+    neither, the pass is inert.
 
     ``sheet_paths`` gives each sheet index its human sheet path ("/", "/Power/",
     sheet names net-name escaped); with it, equal-rank labels on different sheets
@@ -777,15 +868,32 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     # ordinary label handling (they create no coordinate point, no label_keys
     # entry, no net_labels) — this drops the 0-pin bus-name phantoms and the
     # bare-name parent↔child union, both of which the bus pass replaces.
-    bus_active = bool(bus_elements and bus_elements.get("bus_wires"))
+    # A bus-named label on no bus wire is not consumed: it stays an ordinary
+    # label, and the bus pass makes it a bus as well when it drives its net.
     bus_graphs: dict[int, BusGraph] = {}
     bus_aliases: dict = {}
     bus_label_idx: set[int] = set()
     bus_named_labels: list[tuple] = []  # (sheet, bare, x, y, role), local/global/hier
+    off_wire_bus_items: list[tuple] = []  # (sheet, bare, role, label): bus-named, on no bus wire
     cluster_prio: dict[tuple, int] = {}  # (sheet, cluster) -> naming priority of its bus label
-    if bus_active:
+    bus_active = False
+
+    def label_bare_name(lbl):
+        raw = lbl["name"]
+        if isinstance(raw, list):
+            raw = str(raw[0]) if raw else ""
+        return lbl.get("_bare_name", raw)
+
+    if bus_elements is not None:
         bus_aliases = {a["name"]: a["members"]
                        for a in bus_elements.get("bus_aliases", [])}
+        # A bus needs no bus wire: a bus-named label, hierarchical label or sheet pin makes
+        # one. A name that holds a text variable is not judged here (KiCad expands it first).
+        bus_active = bool(bus_elements.get("bus_wires")) or any(
+            "${" not in label_bare_name(lbl)
+            and expand_bus_name(label_bare_name(lbl), bus_aliases) is not None
+            for lbl in labels)
+    if bus_active:
         wires_by_sheet: dict[int, list] = {}
         entries_by_sheet: dict[int, list] = {}
         for bw in bus_elements.get("bus_wires", []):
@@ -802,14 +910,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         for idx, lbl in enumerate(labels):
             s = lbl.get("_sheet", 0)
             g = bus_graphs.get(s)
-            if g is None:
-                continue
-            raw_name = lbl["name"]
-            if isinstance(raw_name, list):
-                raw_name = str(raw_name[0]) if raw_name else ""
-            bare = lbl.get("_bare_name", raw_name)
-            if expand_bus_name(bare, bus_aliases) is None:
-                continue
+            bare = label_bare_name(lbl)
             if lbl.get("_is_sheet_pin"):
                 role = "pin"
             elif lbl["type"] == "hierarchical_label":
@@ -818,15 +919,25 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 role = "global"
             else:
                 role = "local"
-            if g.add_bus_label(bare, lbl["x"], lbl["y"],
-                               ns=lbl.get("_hier_ns", ""), role=role):
+            if expand_bus_name(bare, bus_aliases) is None:
+                # A plain-named sheet pin or hierarchical label on a bus wire is a port of
+                # that bus; it stays an ordinary label as well.
+                if g is not None and role in ("pin", "hier") and isinstance(bare, str) and bare:
+                    g.add_net_port(bare, lbl["x"], lbl["y"],
+                                   ns=lbl.get("_hier_ns", ""), role=role)
+                continue
+            if g is not None and g.add_bus_label(bare, lbl["x"], lbl["y"],
+                                                 ns=lbl.get("_hier_ns", ""), role=role,
+                                                 shape=lbl.get("_pin_shape", "")):
                 bus_label_idx.add(idx)
                 if role != "pin":
                     bus_named_labels.append((s, bare, lbl["x"], lbl["y"], role))
+            elif "${" in bare:
+                if g is not None:
+                    g.note_unresolved("label_not_on_bus_wire", bare)
             else:
-                g.note_unresolved("label_not_on_bus_wire", bare)
-        for g in bus_graphs.values():
-            g.finalize()
+                # Judged in the bus pass, once the nets its point belongs to are known.
+                off_wire_bus_items.append((s, bare, role, lbl))
 
     # Add labels — in KiCad, labels can be placed anywhere on a wire,
     # not just at endpoints, so we must check for mid-wire placement.
@@ -908,6 +1019,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     # by their name matching other hidden power pins or power symbols.
     # A power-input pin of a power-flagged library symbol is global even when
     # visible (SCH_PIN::IsGlobalPower).
+    global_power_pins: list[tuple] = []  # (point key, pin name)
     for comp in components:
         if comp.get("type") == "power_symbol":
             continue
@@ -916,6 +1028,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             if ((pin.get("hidden") or comp.get("_global_power_part"))
                     and pin["type"] == "power_in" and pin["name"]):
                 k = key(pin["x"], pin["y"], sheet)
+                global_power_pins.append((k, pin["name"]))
                 label_keys.setdefault(pin["name"], []).append(k)
                 label_keys.setdefault((pin["name"], sheet), []).append(k)
 
@@ -961,10 +1074,91 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     #   (B) by bus entry — an entry-tapped wire, resolved by intersecting the
     #       tapped net's local labels with the cluster member set (covers
     #       unlabelled tapped wires that (A) can't reach);
-    #   (C) across a sheet pin — the parent's pin-port members map onto the
-    #       matching child hier-port members (vectors by position, groups by
-    #       member name).
-    if bus_active and bus_graphs:
+    #   (C) across a sheet pin — the members of the parent's bus map onto the
+    #       members of each child bus that carries the pin's name (vectors by
+    #       position, groups by member name).
+    if bus_active and (bus_graphs or off_wire_bus_items):
+        # A bus needs no bus wire. KiCad types a subgraph by its driver (ResolveDrivers), so
+        # a bus-named label, hierarchical label or sheet pin on a net wire, or on nothing, is
+        # a bus unless a plain-named driver of its net on the sheet outranks it: global
+        # label, power symbol or global power pin, local power symbol, local label,
+        # hierarchical label, sheet pin, and at equal rank the lower name.
+        if off_wire_bus_items:
+            rank_of = {"global": 0, "local": 3, "hier": 4, "pin": 5}
+            off_wire_points = {
+                (key(lbl["x"], lbl["y"], s), lbl["name"] if isinstance(lbl["name"], str) else "")
+                for s, _bare, _role, lbl in off_wire_bus_items}
+            # (sheet, net root) -> (rank, sort name) of the net's best plain-named driver there
+            plain_best: dict = {}
+
+            def offer(pk, r, nm):
+                cand = (r, _driver_sort_name(nm))
+                root = (pk[0], find(pk))
+                if root not in plain_best or cand < plain_best[root]:
+                    plain_best[root] = cand
+
+            for pk, nm in global_power_pins:
+                offer(pk, 1, nm)
+            for pk, infos in point_info.items():
+                for i in infos:
+                    if i["source"] == "label":
+                        if (pk, i.get("name")) in off_wire_points:
+                            continue
+                        lt = i.get("label_type") or "label"
+                        if lt == "global_label":
+                            r = 0
+                        elif lt == "hierarchical_label":
+                            r = 5 if i.get("is_sheet_pin") else 4
+                        else:
+                            r = 3
+                        nm = i.get("bare_name") or i.get("name") or ""
+                    elif i["source"] == "power_symbol":
+                        r = 2 if i.get("power_scope") == "local" else 1
+                        nm = i.get("net_name") or ""
+                    else:
+                        continue
+                    offer(pk, r, nm)
+            by_net: dict = {}
+            for item in off_wire_bus_items:
+                s, _bare, _role, lbl = item
+                by_net.setdefault((s, find(key(lbl["x"], lbl["y"], s))), []).append(item)
+            for root, items in by_net.items():
+                s = root[0]
+                g = bus_graphs.get(s)
+                best = min((rank_of[role], _driver_sort_name(bare))
+                           for _s, bare, role, _lbl in items)
+                if root in plain_best and plain_best[root] < best:
+                    if g is not None:
+                        for _s, bare, _role, _lbl in items:
+                            g.note_unresolved("label_not_on_bus_wire", bare)
+                    continue
+                if g is None:
+                    g = bus_graphs[s] = BusGraph(s, [], entries_by_sheet.get(s, []), bus_aliases,
+                                                 junctions_by_sheet.get(s, ()))
+                first = items[0][3]
+                for _s, bare, role, lbl in items:
+                    g.add_bus_label(bare, lbl["x"], lbl["y"], ns=lbl.get("_hier_ns", ""),
+                                    role=role, point_ok=True, shape=lbl.get("_pin_shape", ""))
+                    g.join_points(first["x"], first["y"], lbl["x"], lbl["y"])
+                    if role != "pin":
+                        bus_named_labels.append((s, bare, lbl["x"], lbl["y"], role))
+        for g in bus_graphs.values():
+            g.finalize()
+
+        # A bus wire that carries no bus-named item is a net: its plain-named sheet pins and
+        # hierarchical labels are joined. It stays a bus when one of its sheet pins leads to
+        # a child's bus (the port matching below gives it that bus).
+        bus_children = {(p["ns"], p["name"]) for g in bus_graphs.values() for p in g.ports
+                        if p["role"] == "hier" and g.cluster_driver(p["cluster"]) is not None}
+        for s in sorted(bus_graphs):
+            for atts in bus_graphs[s].net_port_wires():
+                if any(a["role"] == "pin" and (a["ns"], a["name"]) in bus_children
+                       for a in atts):
+                    continue
+                x0, y0 = atts[0]["at"]
+                for a in atts[1:]:
+                    union(key(x0, y0, s), key(a["at"][0], a["at"][1], s))
+
         def bus_slot(sheet, cid, member):
             sk = ("bus", sheet, cid, member)
             if sk not in parent:
@@ -973,7 +1167,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
 
         # (A) Name-based member joining for local/global/hier bus labels. Sheet-pin
         # ("pin") labels are excluded: their members name the child's nets,
-        # not the parent's local nets, so they map only positionally in (C).
+        # not the parent's local nets, so they map only positionally in (C);
+        # the one pin that drives a bus with no bus label joins by name in (A3).
         # A local/hier bus label accepts only the same-sheet LOCAL key
         # `(member, s)` — its members are local-scoped, so they must not fuse
         # with a coincidentally same-named GLOBAL label (keyed bare) elsewhere;
@@ -1037,6 +1232,48 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 for m, d in g.member_aliases(cid):
                     union(bus_slot(s, cid, m), bus_slot(s, cid, d))
 
+        # (A3) A bus with no bus label is driven by one of its sheet pins. KiCad promotes
+        # that pin to a strong driver (processSubGraphs), so its members join the sheet's
+        # nets of the same name as a local bus label's do. Two exceptions: a global bus
+        # label of the pin's name on the sheet blocks the promotion, and a group bus whose
+        # name another bus on the sheet also carries is renamed, members included, which
+        # leaves it nothing to join by name. What its members can join are the sheet's
+        # labelled nets and the members of the labels that drive the sheet's other buses
+        # (a label that does not drive its bus contributes none).
+        driver_names: dict[int, list] = {}  # sheet -> (name, role) of each bus's driver
+        driver_member: dict[tuple, tuple] = {}  # (sheet, member) -> slot under a driving label
+        pin_driven: list[tuple] = []  # (sheet, cluster, driving pin)
+        for s in sorted(bus_graphs):
+            g = bus_graphs[s]
+            for cid in g.labelled_clusters():
+                drv = g.cluster_driver(cid)
+                if drv is not None:
+                    for member in drv["expansion"]:
+                        driver_member.setdefault((s, member), bus_slot(s, cid, member))
+                else:
+                    drv = g.pin_driver(cid)
+                    if drv is None:
+                        continue
+                    pin_driven.append((s, cid, drv))
+                driver_names.setdefault(s, []).append((drv["name"], drv["role"]))
+        pin_joined: dict[tuple, set] = {}  # (sheet, cluster) -> members its driving pin joins
+        for s, cid, drv in pin_driven:
+            names = driver_names[s]
+            if (drv["name"], "global") in names:
+                continue
+            if (bus_kind(drv["name"]) == "group"
+                    and sum(1 for n, r in names if n == drv["name"] and r != "global") > 1):
+                continue
+            pin_joined[(s, cid)] = set(drv["expansion"])
+            for member in drv["expansion"]:
+                slot = bus_slot(s, cid, member)
+                lk = label_keys.get((member, s))
+                if lk:
+                    union(slot, lk[0])
+                rep = driver_member.get((s, member))
+                if rep is not None:
+                    union(rep, slot)
+
         # (B1) Register every bus-entry tap point and union it with the wires
         # it lands on. This must precede the root_names sweep so a tapped
         # wire's labels are visible on the tap's net.
@@ -1075,7 +1312,13 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         tap_names = [root_names.get(find(tk), set()) for _s, tk, _tap in tap_points]
         for (s, tk, tap), names in zip(tap_points, tap_names):
             g = bus_graphs[s]
+            if g.net_named_only(tap["cluster"]):
+                continue  # the wire is a net: it has no members for an entry to pick
             mset = g.cluster_member_set(tap["cluster"])
+            if mset is not None:
+                # A sheet pin's member names are the child's: only a driving pin's count.
+                mset = (g.label_member_set(tap["cluster"])
+                        | pin_joined.get((s, tap["cluster"]), set()))
             cand = (names & mset) if mset is not None else set(names)
             if cand:
                 for member in sorted(cand):
@@ -1085,39 +1328,75 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             else:
                 g.note_unresolved("unlabeled_entry_tap", None)
 
-        # (C) Sheet-pin port matching.
+        # (C) Sheet-pin port matching. Each port carries the bus that drives its cluster
+        # (the members in the driver's order, its name, its rank among label kinds; rank 3
+        # where no bus label drives).
         pin_ports, hier_ports = [], []
         for s in sorted(bus_graphs):
             g = bus_graphs[s]
             for p in g.ports:
                 p = dict(p, sheet=s)
-                if p["role"] == "pin":
-                    p["parent_ordered"] = g.cluster_ordered(
-                        p["cluster"], len(p["members"]))
-                    p["parent_name"] = g.last_label
-                    pin_ports.append(p)
-                else:
-                    hier_ports.append(p)
+                side = "parent" if p["role"] == "pin" else "child"
+                p[side + "_ordered"] = g.cluster_ordered(p["cluster"], len(p["members"]))
+                p[side + "_name"] = g.last_label
+                drv = g.cluster_driver(p["cluster"])
+                p[side + "_rank"] = g._DRIVER_RANK[drv["role"]] if drv else 3
+                (pin_ports if side == "parent" else hier_ports).append(p)
 
-        # (C0) Co-clustered sheet pins with no bus label on their wire: KiCad picks one
-        # pin to drive the bus (ResolveDrivers: a superset of members, then the name)
-        # and clones its bus onto the other pins, so every child maps by position onto
-        # the driving pin's members in (C). The pins' own member names stay apart:
-        # X[2..5] beside X[0..5] maps its X2 onto X0, it does not join X2. Pins of
-        # mixed kinds (a vector beside a group) keep their own members and join pin to
-        # pin with pair_bus_members.
+        # (C0) Sheet pins on a bus wire that carries no bus label. The wire takes the bus of
+        # the best driver among the child buses its pins lead to (KiCad
+        # propagateToNeighbors: the strongest label kind, then the name with its sheet
+        # path), and every child pairs onto that driver in (C); plain-named pins take part.
+        # The members the driving pin names keep their own slots, so what joined them by
+        # name stays joined; a driver member no pin member stands for gets a slot of the
+        # chain's own.
+        # Where no pin leads to a child bus, KiCad picks one pin to drive the wire (an
+        # output-shaped pin, then the name) and clones its bus onto the other pins, so
+        # every child maps by position onto the driving pin's members in (C). The members a
+        # pin names do not decide, and the pins' own member names stay apart: X[2..5]
+        # beside X[0..5] maps its X2 onto X0, it does not join X2. Pins of mixed kinds (a
+        # vector beside a group) keep their own members and join pin to pin with
+        # pair_bus_members.
         pins_by_cluster: dict[tuple, list] = {}
         for p in pin_ports:
             pins_by_cluster.setdefault((p["sheet"], p["cluster"]), []).append(p)
+        hier_by_key: dict[tuple, list] = {}
+        for h in hier_ports:
+            hier_by_key.setdefault((h["ns"], h["name"]), []).append(h)
+
+        def chain_name(h):
+            in_range = sheet_paths and 0 <= h["sheet"] < len(sheet_paths)
+            return (sheet_paths[h["sheet"]] if in_range else "") + h["child_name"]
+
         for grp in pins_by_cluster.values():
-            if len(grp) < 2 or any(q["parent_ordered"] for q in grp):
+            if any(q["parent_ordered"] for q in grp):
+                continue
+            kids = [h for q in grp for h in hier_by_key.get((q["ns"], q["name"]), ())
+                    if h["child_ordered"]]
+            if kids:
+                best = min(kids, key=lambda h: (h["child_rank"], chain_name(h)))
+                s, cid = grp[0]["sheet"], grp[0]["cluster"]
+                pin_drv = bus_graphs[s].pin_driver(cid)
+                to_pin: dict = {}  # chain driver member -> the driving pin's member for it
+                if pin_drv is not None:
+                    onto, _reason = pair_onto_driver(best["child_name"], best["child_ordered"],
+                                                     pin_drv["name"], pin_drv["expansion"])
+                    for dm, pm in onto:
+                        to_pin.setdefault(dm, pm)
+                slots = {dm: ((cid, to_pin[dm]) if dm in to_pin else (("chain", cid), dm))
+                         for dm in best["child_ordered"]}
+                for q in grp:
+                    q["parent_ordered"] = list(best["child_ordered"])
+                    q["parent_name"] = best["child_name"]
+                    q["parent_rank"] = best["child_rank"]
+                    q["parent_slots"] = slots
+                continue
+            grp = [q for q in grp if not q["net_port"]]
+            if len(grp) < 2:
                 continue
             if len({bus_kind(q["name"]) for q in grp}) == 1:
-                ranked = sorted(grp, key=lambda q: _driver_sort_name(q["name"]))
-                drv = ranked[0]
-                for q in ranked[1:]:
-                    if set(drv["members"]) < set(q["members"]):
-                        drv = q
+                drv = min(grp, key=lambda q: (q["shape"] != "output",
+                                              _driver_sort_name(q["name"])))
                 for q in grp:
                     q["parent_ordered"] = list(drv["members"])
                     q["parent_name"] = drv["name"]
@@ -1474,7 +1753,7 @@ def _record_near_misses(near_buckets, near_wires, wire_segments, find, sheet_nam
 # labels. They must never reach the user-facing `labels` output. `_sheet` is
 # NOT one of these — it has leaked on every label since before this branch, so
 # stripping it would itself change baseline output.
-_INTERNAL_LABEL_KEYS = ("_bare_name", "_hier_ns", "_is_sheet_pin")
+_INTERNAL_LABEL_KEYS = ("_bare_name", "_hier_ns", "_is_sheet_pin", "_pin_shape")
 
 
 def _labels_for_output(labels: list[dict]) -> list[dict]:
