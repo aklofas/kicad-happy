@@ -63,5 +63,27 @@ class RecordTest(unittest.TestCase):
         self.assertAlmostEqual(wires[0]["x2"], 2000 * 0.0254, places=3)
 
 
+class LabelAngleTest(unittest.TestCase):
+    """The angle is the one KiCad 6+ writes for the same item: a local label counts its
+    orientation in quarter turns, a global or hierarchical label stores 0 for text left of the
+    anchor, and a sheet pin takes the angle of the sheet side it sits on."""
+
+    def test_label_orientation(self):
+        angles = {"Label": (0, 90, 180, 270), "GLabel": (180, 90, 0, 270), "HLabel": (180, 90, 0, 270)}
+        for kind, row in angles.items():
+            shape = "" if kind == "Label" else "Input "
+            for orient, angle in enumerate(row):
+                with self.subTest(kind=kind, orient=orient):
+                    labels = parse(f"Text {kind} 1000 1000 {orient}    50   {shape}~ 0\nNET\n")[2]
+                    self.assertEqual([l["angle"] for l in labels], [angle])
+
+    def test_sheet_pin_side(self):
+        for side, angle in {"L": 180, "R": 0, "T": 90, "B": 270}.items():
+            with self.subTest(side=side):
+                body = ('$Sheet\nS 4000 2000 1000 500\nU 5F0000AA\n'
+                        f'F0 "sub" 50\nF1 "sub.sch" 50\nF2 "A" I {side} 4950 2500 50\n$EndSheet\n')
+                self.assertEqual([l["angle"] for l in parse(body)[2]], [angle])
+
+
 if __name__ == "__main__":
     unittest.main()

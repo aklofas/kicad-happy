@@ -1169,6 +1169,15 @@ def read_legacy_symbols(path: str, recursive: bool = True) -> list[dict]:
     return out
 
 
+# The angle a `.kicad_sch` file gives the same item (KiCad's legacy importer and its writer):
+# a local label counts its orientation field in quarter turns; a global or hierarchical label
+# stores 0 for text left of the anchor and 2 for text right of it; a sheet pin takes the angle
+# of the sheet side it sits on.
+_LABEL_ANGLE = {"0": 0, "1": 90, "2": 180, "3": 270}
+_PORT_LABEL_ANGLE = {"0": 180, "1": 90, "2": 0, "3": 270}
+_SHEET_PIN_ANGLE = {"L": 180, "R": 0, "T": 90, "B": 270}
+
+
 def _parse_legacy_single_sheet(path: str) -> tuple:
     """Parse a single legacy .sch file and return raw extracted data.
 
@@ -1360,15 +1369,16 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                 if pq:
                     rest = sl[pq[1]:].split()
                     try:
-                        sheet_pins.append((pq[0], int(rest[2]), int(rest[3])))
+                        sheet_pins.append((pq[0], int(rest[2]), int(rest[3]),
+                                           _SHEET_PIN_ANGLE.get(rest[1], 0)))
                     except (ValueError, IndexError):
                         pass
                 i += 1
-            for pin_name, px, py in sheet_pins:
+            for pin_name, px, py, pin_angle in sheet_pins:
                 # A '/' in the pin name is part of the net's name, as in a label (below)
                 labels.append({"name": net_name_escape(pin_name), "type": "hierarchical_label",
                                "x": _snap_mil(px * MIL_TO_MM), "y": _snap_mil(py * MIL_TO_MM),
-                               "angle": 0, "_sheet_uuid": sheet_ts})
+                               "angle": pin_angle, "_sheet_uuid": sheet_ts})
             if sheet_file:
                 sub_path = base_dir / sheet_file
                 if sub_path.exists():
@@ -1417,7 +1427,8 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                 i += 1
                 if i < len(lines):
                     name = net_name_escape(lines[i].strip())
-                    labels.append({"name": name, "type": "label", "x": x, "y": y, "angle": 0})
+                    labels.append({"name": name, "type": "label", "x": x, "y": y,
+                                   "angle": _LABEL_ANGLE.get(parts[4], 0)})
 
         elif line.startswith("Text GLabel "):
             parts = line.split()
@@ -1427,7 +1438,8 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                 i += 1
                 if i < len(lines):
                     name = net_name_escape(lines[i].strip())
-                    labels.append({"name": name, "type": "global_label", "x": x, "y": y, "angle": 0})
+                    labels.append({"name": name, "type": "global_label", "x": x, "y": y,
+                                   "angle": _PORT_LABEL_ANGLE.get(parts[4], 0)})
 
         elif line.startswith("Text HLabel "):
             parts = line.split()
@@ -1437,7 +1449,8 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                 i += 1
                 if i < len(lines):
                     name = net_name_escape(lines[i].strip())
-                    labels.append({"name": name, "type": "hierarchical_label", "x": x, "y": y, "angle": 0})
+                    labels.append({"name": name, "type": "hierarchical_label", "x": x, "y": y,
+                                   "angle": _PORT_LABEL_ANGLE.get(parts[4], 0)})
 
         i += 1
 
