@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from kicad_core.diagnostics import merge, record
-from kicad_core.sexp import parse_file_checked
+from kicad_core.sexp import find_first, parse_file_checked
 from kicad_core.project import parse_input_problem
 from kicad_core.values import snap_to_mil_grid as _snap_mil
 from kicad_core.netnames import (_P_DECIMAL, _clean_hierarchical_name, is_vss_name, names_own_pin,
@@ -1448,14 +1448,17 @@ def analyze_schematic(path: str, project_root: str | None = None,
     sheets.
 
     If *path* is a sub-sheet (not the root), the function auto-discovers the
-    root schematic via ``.kicad_pro`` and redirects to a full-project analysis.
-    The result includes ``_redirected_from`` with the original filename.  If the
-    file is not part of any active sheet tree, ``_stale_file_warning`` is set.
+    root schematic whose sheet tree uses it and analyses the design from there.
+    The result includes ``_redirected_from`` with the original filename, and
+    ``hierarchy_warning`` when that root looks like a sub-sheet itself, or has no
+    project and has hierarchical labels on its own page.  When no
+    schematic uses the file, it is analysed on its own with ``hierarchy_warning``.  If
+    *project_root* does not use it, ``_stale_file_warning`` is set.
 
     Args:
         path: Path to .kicad_sch file to analyze.
         project_root: Optional path to root .kicad_sch for hierarchy context.
-            Auto-discovered from .kicad_pro if not provided.
+            Auto-discovered if not provided.
         no_hierarchy: If True, skip hierarchy auto-discovery entirely.
             Useful when analysing a sub-sheet in isolation.
         variant: A KiCad 10 design variant name; None is the default variant.  The selected
@@ -1478,7 +1481,7 @@ def analyze_schematic(path: str, project_root: str | None = None,
     hierarchy_warning = None
 
     if is_sub and not no_hierarchy:
-        from kicad_core.project import discover_root_schematic
+        from kicad_core.project import discover_root_schematic, is_project_root
         root_path = project_root or discover_root_schematic(path)
         if root_path:
             # Redirect: analyze the full project from the root schematic.
@@ -1492,6 +1495,22 @@ def analyze_schematic(path: str, project_root: str | None = None,
             result = analyze_schematic(root_path, no_hierarchy=True, variant=variant,
                                        power_rails_config=power_rails_config)
             result["_redirected_from"] = original_basename
+
+            # The root may not be the whole design: the inner read found it to be a sub-sheet
+            # (its text blames --no-hierarchy, which the caller did not ask for), or it is a
+            # top sheet with ports and no project. A project's root is exempt from the
+            # second: designs use such labels there as net names.
+            partial = None
+            if result.pop("hierarchy_warning", None):
+                partial = "which looks like a sheet of a larger design"
+            elif (not is_project_root(root_path)
+                    and find_first(parse_file_checked(root_path)[0], "hierarchical_label")):
+                partial = "a sheet with hierarchical labels on its own page"
+            if partial:
+                result["hierarchy_warning"] = (
+                    f"The design was read from {root_basename}, {partial}. Nothing above it "
+                    f"was read, so nets that leave it may look unconnected or undriven."
+                )
 
             # Stale file check: is the original file in the project tree?
             target_abs = str(Path(path).resolve())
@@ -1509,10 +1528,9 @@ def analyze_schematic(path: str, project_root: str | None = None,
             return result
         else:
             hierarchy_warning = (
-                "File appears to be a sub-sheet (has hierarchical labels but "
-                "no symbol_instances). No root schematic found. Component "
-                "references may be incomplete. Use --project-root for full "
-                "hierarchy analysis."
+                "File appears to be a sub-sheet, but no root schematic that uses "
+                "it was found. Component references may be incomplete. Use "
+                "--project-root for full hierarchy analysis."
             )
     elif is_sub and no_hierarchy:
         hierarchy_warning = (

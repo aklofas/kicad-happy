@@ -320,6 +320,19 @@ def expand_sheet_file(name: str, sch_path: str, pro: dict | None = None) -> str:
     return expand_text_vars(name, resolve)
 
 
+def _by_name(entries: list[str], ext: str) -> list[str]:
+    """The files of a folder listing with extension *ext*, in the order of their names without
+    it: ``p`` comes before ``p-backup``."""
+    return sorted((f for f in entries if f.endswith(ext)), key=lambda f: os.path.splitext(f)[0])
+
+
+def _sibling_schematics(entries: list[str], basename: str) -> list[str]:
+    """The .kicad_sch files of a folder listing other than *basename*, in name order.  KiCad's
+    autosave copies are left out: they repeat the sheet blocks of the file they were saved for."""
+    return [f for f in _by_name(entries, '.kicad_sch')
+            if f != basename and not f.startswith('_autosave-')]
+
+
 def is_referenced_as_child(file_path: str) -> bool:
     """Check if a .kicad_sch is referenced as a child sheet by a sibling.
 
@@ -337,20 +350,35 @@ def is_referenced_as_child(file_path: str) -> bool:
     wanted = os.path.normcase(abs_path)
 
     try:
-        for fname in os.listdir(parent_dir):
-            if fname.endswith('.kicad_sch') and fname != basename:
-                sibling = os.path.join(parent_dir, fname)
-                try:
-                    with open(sibling, 'r', encoding='utf-8',
-                              errors='replace') as f:
-                        content = f.read()
-                    if wanted in _sheet_file_refs(sibling, content):
-                        return True
-                except OSError:
-                    continue
+        for fname in _sibling_schematics(os.listdir(parent_dir), basename):
+            sibling = os.path.join(parent_dir, fname)
+            try:
+                with open(sibling, 'r', encoding='utf-8',
+                          errors='replace') as f:
+                    content = f.read()
+                if wanted in _sheet_file_refs(sibling, content):
+                    return True
+            except OSError:
+                continue
     except OSError:
         pass
     return False
+
+
+def is_project_root(file_path: str) -> bool:
+    """True when a .kicad_sch has a ``<stem>.kicad_pro`` of its own, or a project in its
+    folder declares it as a top-level sheet."""
+    me = os.path.abspath(file_path)
+    if os.path.isfile(os.path.splitext(me)[0] + '.kicad_pro'):
+        return True
+    parent_dir = os.path.dirname(me)
+    try:
+        pro_files = [f for f in os.listdir(parent_dir) if f.endswith('.kicad_pro')]
+    except OSError:
+        return False
+    return any(os.path.normcase(d["path"]) == os.path.normcase(me)
+               for f in pro_files
+               for d in declared_top_level_sheets(os.path.join(parent_dir, f)))
 
 
 _SHEETFILE_ANY = re.compile(r'\(property\s+"Sheet ?file"\s+"([^"]*)"', re.IGNORECASE)
@@ -472,13 +500,14 @@ def discover_root_schematic(target_path: str) -> str | None:
     Strategy:
     1. Same directory: look for .kicad_pro, take its declared top-level
        sheets (else <project>.kicad_sch) as root candidates.
-       When multiple .kicad_pro exist, verify each candidate's
-       sheet tree references the target.
-    2. Same directory: scan sibling .kicad_sch files for references.
-    3. Parent directories: walk up to 5 levels looking for
+       A candidate is taken only when its sheet tree references the target.
+    2. Parent directories: walk up to 5 levels looking for
        .kicad_pro whose root .kicad_sch references the target via a
        relative path (handles sheets/ subdirectory layouts).
+    3. Same directory: scan sibling .kicad_sch files for references and
+       climb to the sheet that no sibling references.
     4. Return None if nothing found.
+    Project files and siblings are read in name order.
     """
     target = os.path.abspath(target_path)
     parent_dir = os.path.dirname(target)
@@ -489,35 +518,13 @@ def discover_root_schematic(target_path: str) -> str | None:
     except OSError:
         entries = []
 
-    # Tier 1: .kicad_pro stem match (same directory)
-    # when multiple .kicad_pro exist, verify sheet-tree membership
-    pro_files = [f for f in entries if f.endswith('.kicad_pro')]
-
-    if len(pro_files) == 1:
-        roots = _project_roots(os.path.join(parent_dir, pro_files[0]))
-        if roots and target not in roots:
-            return next((r for r in roots if _root_references_target(r, target)), roots[0])
-    elif len(pro_files) > 1:
-        # Multiple projects — check which one's sheet tree references us
-        for pro in pro_files:
-            for candidate in _project_roots(os.path.join(parent_dir, pro)):
-                if candidate != target and _root_references_target(candidate, target):
-                    return candidate
-
-    # Tier 2: scan sibling .kicad_sch files for (sheet ...) blocks
-    siblings = [f for f in entries
-                if f.endswith('.kicad_sch') and f != target_basename]
-    for fname in siblings:
-        candidate = os.path.join(parent_dir, fname)
-        try:
-            with open(candidate, 'r', encoding='utf-8', errors='replace') as f:
-                content = f.read()
-            if os.path.normcase(target) in _sheet_file_refs(candidate, content):
+    # Tier 1: the root of a project in the same directory whose sheet tree references us
+    for pro in _by_name(entries, '.kicad_pro'):
+        for candidate in _project_roots(os.path.join(parent_dir, pro)):
+            if candidate != target and _root_references_target(candidate, target):
                 return candidate
-        except OSError:
-            continue
 
-    # Tier 3: walk up parent directories looking for .kicad_pro
+    # Tier 2: walk up parent directories looking for .kicad_pro
     # Handles sub-directory layouts (e.g., sheets/video.kicad_sch)
     search_dir = parent_dir
     for _ in range(5):
@@ -528,13 +535,32 @@ def discover_root_schematic(target_path: str) -> str | None:
             parent_entries = os.listdir(search_dir)
         except OSError:
             continue
-        for fname in parent_entries:
-            if fname.endswith('.kicad_pro'):
-                for candidate in _project_roots(os.path.join(search_dir, fname)):
-                    if _root_references_target(candidate, target):
-                        return candidate
+        for pro in _by_name(parent_entries, '.kicad_pro'):
+            for candidate in _project_roots(os.path.join(search_dir, pro)):
+                if _root_references_target(candidate, target):
+                    return candidate
 
-    return None
+    # Tier 3: scan sibling .kicad_sch files for (sheet ...) blocks
+    refs = {}
+    for fname in _sibling_schematics(entries, target_basename):
+        candidate = os.path.join(parent_dir, fname)
+        try:
+            with open(candidate, 'r', encoding='utf-8', errors='replace') as f:
+                refs[candidate] = _sheet_file_refs(candidate, f.read())
+        except OSError:
+            continue
+    # The sheet that references the target may itself be a sub-sheet
+    top, seen = target, {os.path.normcase(target)}
+    while True:
+        parent = next((c for c, named in refs.items()
+                       if os.path.normcase(top) in named and os.path.normcase(c) not in seen),
+                      None)
+        if parent is None:
+            break
+        top = parent
+        seen.add(os.path.normcase(top))
+
+    return top if top != target else None
 
 
 def _project_target(pro_path: str, target_ext: str) -> str:

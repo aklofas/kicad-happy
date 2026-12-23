@@ -152,6 +152,39 @@ class DeclaredTopLevelSheetsTest(unittest.TestCase):
         self.assertEqual([c["reference"] for c in result["components"]], ["R1"])
 
 
+class EqualRankNamesAcrossRootsTest(unittest.TestCase):
+    """A net that spans two top-level sheets and carries global labels of equal rank takes the
+    first name in name order, whichever sheet the project declares first (kicad-cli 10.0.8
+    netlist of this project in both orders)."""
+
+    def test_the_first_name_wins_in_both_declared_orders(self):
+        def root(file_uuid, refs, names):
+            body = []
+            for i, (ref, (kind, name)) in enumerate(zip(refs, names)):
+                x, n = 50 + 40 * i, 1000 * file_uuid + 10 * i
+                body += [resistor(u(n), ref, x, [(f"/{u(file_uuid)}", ref)]),
+                         labelled("global_label", f"N{i + 1}_SHARED", x, u(n + 1), u(n + 2)),
+                         f'({kind} "{name}" (at {x + 5} 46.19 0) (uuid "{u(n + 3)}"))',
+                         f'(global_label "SIG" (at {x} 53.81 0) (uuid "{u(n + 4)}"))']
+            return sch(u(file_uuid), " ".join(body))
+
+        files = {"tie.kicad_sch": root(301, ("R1", "R2", "R3"), (
+                     ("global_label", "N1_M"), ("global_label", "N2_A"), ("label", "N3_LM"))),
+                 "b.kicad_sch": root(302, ("R11", "R12", "R13"), (
+                     ("global_label", "N1_A"), ("global_label", "N2_M"), ("label", "N3_LA")))}
+        declared = [("tie.kicad_sch", "Main", u(301)), ("b.kicad_sch", "Aux", u(302))]
+        for order in (declared, declared[::-1]):
+            for name in files:
+                with self.subTest(first=order[0][0], named=name):
+                    result, _ = analyze(dict(files, **{"tie.kicad_pro": pro("tie", order)}), name)
+                    self.assertEqual(
+                        {net: sorted(f'{p["component"]}.{p["pin_number"]}' for p in v["pins"])
+                         for net, v in result["nets"].items() if v["pins"]},
+                        {"N1_A": ["R1.1", "R11.1"], "N2_A": ["R12.1", "R2.1"],
+                         "N3_SHARED": ["R13.1", "R3.1"],
+                         "SIG": ["R1.2", "R11.2", "R12.2", "R13.2", "R2.2", "R3.2"]})
+
+
 class ProjectInputTest(unittest.TestCase):
     def project(self, tmp, declared, files):
         write(tmp, dict({"proj.kicad_pro": pro("proj", [(f, "x", NIL) for f in declared])},

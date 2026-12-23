@@ -1569,8 +1569,11 @@ def _sheet_order_key(sheet: list) -> tuple:
 def detect_sub_sheet(root_tree: list, file_path: str = None) -> bool:
     """Detect whether a parsed schematic is a sub-sheet (not the root).
 
-    Uses a multi-tier heuristic:
-      1. symbol_instances present → ROOT (KiCad 7+ roots always have this)
+    A file that a sibling names as a sheet file is a sub-sheet, unless it has no
+    sheets of its own and either has a <stem>.kicad_pro of its own or is declared
+    as a top-level sheet by a project in the folder. (With symbol_instances, such a
+    file is a root even when it has sheets.) Otherwise a multi-tier heuristic decides:
+      1. symbol_instances present → ROOT (KiCad 6 writes it into root files)
       2. sheet blocks present AND not referenced by sibling → ROOT
          (intermediate nodes also have sheet blocks; check
          whether a sibling file references us as a child.)
@@ -1578,10 +1581,19 @@ def detect_sub_sheet(root_tree: list, file_path: str = None) -> bool:
          as a top-level sheet → ROOT
          (when multiple .kicad_pro exist, only match if ANY
          stem matches; don't blindly pick the first.)
+         Another file in a folder with a .kicad_pro → SUB-SHEET
       4. hierarchical_label presence → SUB-SHEET (original heuristic)
       5. Default: not a sub-sheet (standalone single-sheet design)
     """
-    # Tier 1: symbol_instances is definitive for KiCad 7+ roots
+    # The sibling's sheet block comes first: a KiCad 6 sheet saved on its own keeps
+    # (symbol_instances), and a leaf sheet with only global labels has nothing else to
+    # tell it from a flat design.
+    if file_path:
+        from kicad_core.project import is_project_root, is_referenced_as_child
+        if not is_project_root(file_path) and is_referenced_as_child(file_path):
+            return True
+
+    # Tier 1: symbol_instances marks a root KiCad 6 saved
     has_symbol_instances = find_first(root_tree, "symbol_instances") is not None
     if has_symbol_instances:
         return False
@@ -1593,7 +1605,6 @@ def detect_sub_sheet(root_tree: list, file_path: str = None) -> bool:
     has_sheet_blocks = len(find_all(root_tree, "sheet")) > 0
     if has_sheet_blocks:
         if file_path:
-            from kicad_core.project import is_referenced_as_child
             if is_referenced_as_child(file_path):
                 return True  # Intermediate node — has children but IS a child
         return False  # Has children, not referenced → root
@@ -1602,21 +1613,10 @@ def detect_sub_sheet(root_tree: list, file_path: str = None) -> bool:
     # when multiple .kicad_pro exist, check ALL of them.
     if file_path:
         parent_dir = os.path.dirname(os.path.abspath(file_path))
-        file_stem = os.path.splitext(os.path.basename(file_path))[0]
         try:
-            pro_stems = [fname[:-len('.kicad_pro')]
-                         for fname in os.listdir(parent_dir)
-                         if fname.endswith('.kicad_pro')]
-            if pro_stems:
-                if file_stem in pro_stems:
-                    return False  # This file IS a root
-                from kicad_core.project import declared_top_level_sheets
-                me = os.path.abspath(file_path)
-                for stem in pro_stems:
-                    pro_path = os.path.join(parent_dir, stem + '.kicad_pro')
-                    if any(d["path"] == me for d in declared_top_level_sheets(pro_path)):
-                        return False  # a top-level sheet the project declares
-                return True   # Project(s) exist but this isn't any of them
+            if any(fname.endswith('.kicad_pro') for fname in os.listdir(parent_dir)):
+                # Project(s) exist: this file is a root of one of them, or a sub-sheet
+                return not is_project_root(file_path)
         except OSError:
             pass
 

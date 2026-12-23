@@ -374,7 +374,7 @@ inputs, compat, assessments, diagnostics, kicad_version, file_version, title_blo
 bom, components, nets, subcircuits, ic_pin_analysis, transistor_pin_analysis,
 design_analysis, connectivity_issues, rail_voltages
 ```
-Optional (present when non-empty): `hierarchy_warning` (sub-sheet run without its root), `net_classifications`, `pdn_impedance`, `sleep_current_audit`, `power_budget`, `power_sequencing`, `bom_optimization`, `test_coverage`, `assembly_complexity`, `usb_compliance`, `inrush_analysis`, `sheets` (multi-sheet only), `missing_info`, `bom_lock`, `project_settings`
+Optional (present when non-empty): `hierarchy_warning` (sub-sheet run without its root, or the root that was read may not be the whole design), `net_classifications`, `pdn_impedance`, `sleep_current_audit`, `power_budget`, `power_sequencing`, `bom_optimization`, `test_coverage`, `assembly_complexity`, `usb_compliance`, `inrush_analysis`, `sheets` (multi-sheet only), `missing_info`, `bom_lock`, `project_settings`
 
 Key nested structures:
 - `statistics`: `{total_components, unique_parts, dnp_parts, total_nets, total_wires, total_no_connects, component_types, power_rails, missing_mpn, ...}`
