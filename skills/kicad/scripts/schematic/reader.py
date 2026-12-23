@@ -598,7 +598,7 @@ def _chain_flag(nodes: list, token: str) -> str | None:
 
 
 def _schematic_var(token: str, ctx: dict) -> str | None:
-    """SCHEMATIC::ResolveTextVar on the root sheet (page numbers and FILEPATH stay unresolved)."""
+    """SCHEMATIC::ResolveTextVar on the root sheet (FILEPATH stays unresolved)."""
     chain = ctx["sheet_chain"]
     if token == "SHEETPATH":
         return "/"
@@ -614,6 +614,61 @@ def _schematic_var(token: str, ctx: dict) -> str | None:
     if value is not None:
         return value
     return _project_var(token, ctx)
+
+
+def _page_text(path_node: list) -> str:
+    """The page number of one instance entry as KiCad's parser keeps it: blanks dropped, an
+    empty one read as "#"; "" when the entry names none."""
+    page = get_value(path_node, "page")
+    if page is None:
+        return ""
+    return "".join(ch for ch in str(page) if ch not in " \t\r\n") if page != "" else "#"
+
+
+def sheet_block_page(sheet: list, parent_path: str) -> str:
+    """The page number a sheet block gives its instance below *parent_path* (the KIID path of
+    the sheet that holds the block); "" when it names none."""
+    want = parent_path.rstrip("/").lower()
+    instances = find_first(sheet, "instances")
+    for project in find_all(instances, "project") if instances else ():
+        for path in find_all(project, "path"):
+            if len(path) > 1 and str(path[1]).rstrip("/").lower() == want:
+                return _page_text(path)
+    return ""
+
+
+def sheet_instance_pages(root_tree: list) -> dict:
+    """Listed path as written (lowercase, "" for "/") -> page number, from a root file's
+    (sheet_instances); the first entry of a path counts."""
+    pages: dict = {}
+    block = find_first(root_tree, "sheet_instances")
+    for path in find_all(block, "path") if block else ():
+        if len(path) > 1:
+            pages.setdefault(str(path[1]).rstrip("/").lower(), _page_text(path))
+    return pages
+
+
+# Tokens a label resolves from its own net; they stay as written.
+_LABEL_NET_TOKENS = ("NET_NAME", "SHORT_NET_NAME", "NET_CLASS", "CONNECTION_TYPE")
+
+
+def label_shown_name(name: str, ctx: dict | None, chain: list) -> str:
+    """A label's or sheet pin's net name with its text variables expanded on one sheet instance
+    (SCH_LABEL_BASE::GetShownText): sheet fields, title block, page numbers, the sheets above
+    and the project.  *chain* lists the sheet the name resolves on first, the root last (for a
+    sheet pin that is the sheet the pin belongs to).  A value is escaped as a net name.  Tokens
+    that need the label's own net, and cross references, stay as written."""
+    if ctx is None or not _has_text_vars(name):
+        return name
+    ctx = dict(ctx, sheet_chain=chain)
+
+    def var(token, depth):
+        if token in _LABEL_NET_TOKENS or ":" in token:
+            return None
+        value = _sheet_var(token, 0, depth + 1, ctx)
+        return None if value is None else net_name_escape(value)
+
+    return unescape_text_vars(resolve_text_vars(name, var))
 
 
 def _cross_reference(token: str, depth: int, ctx: dict) -> str | None:
@@ -638,6 +693,13 @@ def _sheet_var(token: str, k: int, depth: int, ctx: dict) -> str | None:
     value = _title_block_var(token, node["title_block"], ctx)
     if value is not None:
         return value
+    if token in ("#", "##"):
+        # ctx["sheet_pages"]() maps each sheet's instance path to its page number; without it
+        # (a multi-root project) both tokens stay as written
+        if not ctx.get("sheet_pages"):
+            return None
+        pages = ctx["sheet_pages"]()
+        return str(len(pages)) if token == "##" else pages.get(node.get("inst_path"))
     if token == "SHEETPATH":
         return _sheet_path_text(chain[k:])
     value = _chain_flag(chain[k:], token)
@@ -1496,6 +1558,11 @@ def parse_single_sheet(path: str, instance_uuid: str = "",
                                     variant=variant, instance_cache=instance_cache)
     wires = extract_wires(root)
     labels = extract_labels(root)
+    chain = text_ctx["sheet_chain"] if text_ctx is not None else []
+    for lbl in labels:
+        # a directive label names no net: its text stays as written
+        if lbl["type"] != "directive_label":
+            lbl["name"] = label_shown_name(lbl["name"], text_ctx, chain)
     junctions = extract_junctions(root)
     no_connects = extract_no_connects(root)
     text_annotations = extract_text_annotations(root)
@@ -1518,12 +1585,14 @@ def parse_single_sheet(path: str, instance_uuid: str = "",
         if variant is not None and instance_path is not None:
             overrides = variant_overrides(instance_variants(sheet, instance_path), variant,
                                           file_version)
-        sheet_fields.setdefault(get_value(sheet, "uuid") or "",
-                                sheet_block_fields(sheet, tilde_empty, overrides))
+        block = sheet_block_fields(sheet, tilde_empty, overrides)
+        block["inst_path"] = (instance_uuid + "/" + (get_value(sheet, "uuid") or "")).lower()
+        sheet_fields.setdefault(get_value(sheet, "uuid") or "", block)
         # Sheet file property name varies by KiCad version:
         # KiCad 6+: (property "Sheetfile" "filename.kicad_sch")
         # KiCad 7+: (property "Sheet file" "filename.kicad_sch")
         sheet_file = sheet_property(sheet, "SHEETFILE")
+        sub_path = None
         if sheet_file:
             # KiCad reads a backslash in a sheet file name as a path separator
             sub_path = base_dir / expand_sheet_file(sheet_file, path).replace("\\", "/")
@@ -1538,10 +1607,18 @@ def parse_single_sheet(path: str, instance_uuid: str = "",
         # Tag with _sheet_uuid so the traversal loop can namespace them per
         # instance (multi-instance hierarchical net isolation).
         sheet_uuid_for_pins = get_value(sheet, "uuid") or ""
+        pin_chain = None
         for pin in find_all(sheet, "pin"):
             if len(pin) < 2:
                 continue
             pin_name = pin[1] if isinstance(pin[1], list) else label_net_name(pin[1])
+            if text_ctx is not None and isinstance(pin_name, str) and _has_text_vars(pin_name):
+                # A sheet pin resolves on the sheet it belongs to, as that sheet's own
+                # hierarchical label does (SCH_LABEL_BASE::ResolveTextVar).
+                if pin_chain is None:
+                    pin_chain = [_pin_sheet_node(sheet_uuid_for_pins, sheet_fields, sub_path),
+                                 *chain]
+                pin_name = label_shown_name(pin_name, text_ctx, pin_chain)
             at = get_at(pin)
             if at:
                 labels.append({
@@ -1557,6 +1634,18 @@ def parse_single_sheet(path: str, instance_uuid: str = "",
     return SheetData(root, components, wires, labels, junctions, no_connects,
                      sub_sheet_paths, lib_symbols, text_annotations, bus_elements, title_block,
                      sheet_fields, missing_sheets)
+
+
+def _pin_sheet_node(uuid: str, sheet_fields: dict, sub_path: Path | None) -> dict:
+    """The text-variable chain node of the sheet a sheet pin belongs to, with the title block
+    of the sheet's file (read here: the file itself is parsed later)."""
+    node = sheet_chain_node(uuid, sheet_fields.get(uuid))
+    if sub_path is not None and sub_path.is_file():
+        try:
+            node["title_block"] = extract_title_block(parse_file(str(sub_path)))
+        except ValueError:
+            pass  # an empty file: the hierarchy walk skips the sheet and says so
+    return node
 
 
 def _sheet_order_key(sheet: list) -> tuple:

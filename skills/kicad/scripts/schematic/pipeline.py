@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from kicad_core.diagnostics import merge, record
-from kicad_core.sexp import find_first, parse_file_checked
+from kicad_core.sexp import find_first, parse_file_checked, unescape_string
 from kicad_core.project import parse_input_problem
 from kicad_core.values import snap_to_mil_grid as _snap_mil
 from kicad_core.netnames import (_P_DECIMAL, _clean_hierarchical_name, is_vss_name, names_own_pin,
@@ -1580,6 +1580,8 @@ def analyze_schematic(path: str, project_root: str | None = None,
                          bus_elements=merged_bus, diagnostics=pipeline_diagnostics,
                          sheet_paths=parsed.get("sheet_paths"))
 
+    _resolve_pin_net_values(all_components, nets)
+
     # Generate BOM
     bom = generate_bom(all_components)
 
@@ -1649,6 +1651,34 @@ def _mark_unread_source_heuristic(result: dict) -> None:
     for finding in result.get("findings") or []:
         if finding.get("rule_id") == "RS-001":
             finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
+
+
+_SHORT_NET_NAME = re.compile(r"\$\{SHORT_NET_NAME\(([^(){}]+)\)\}")
+
+
+def _resolve_pin_net_values(components: list[dict], nets: dict) -> None:
+    """A Value written as ``${SHORT_NET_NAME(pin)}`` shows the name of the net on that pin of
+    the symbol, without its sheet path, in place (SCH_SYMBOL::ResolveTextVar).  The token
+    stays as written where KiCad shows a name the analyzer does not have (its generated
+    ``Net-(...)`` name for a net with no label, "NC" for an unconnected pin), for a pin the
+    symbol does not have, and where symbols that share a reference put the pin on more than
+    one net."""
+    tagged = [c for c in components
+              if isinstance(c.get("value"), str) and "${SHORT_NET_NAME(" in c["value"]]
+    if not tagged:
+        return
+    pin_nets: dict = {}
+    for name, info in nets.items():
+        for pin in info["pins"]:
+            pin_nets.setdefault((pin["component"], pin["pin_number"]), set()).add(name)
+    for c in tagged:
+        def shown(match, ref=c["reference"]):
+            on = pin_nets.get((ref, match.group(1)), ())
+            net = next(iter(on)) if len(on) == 1 else "__unnamed_"
+            if net.startswith("__unnamed_"):
+                return match.group(0)
+            return unescape_string(net.rsplit("/", 1)[-1])
+        c["value"] = _SHORT_NET_NAME.sub(shown, c["value"])
 
 
 def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecycle: bool,

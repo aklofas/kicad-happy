@@ -7,7 +7,9 @@ other declared top-level sheets of a multi-root project, each walked by parse_al
 from __future__ import annotations
 
 import os
+import re
 import sys
+from functools import cmp_to_key
 from pathlib import Path
 
 from kicad_core.diagnostics import record
@@ -23,6 +25,8 @@ from schematic.reader import (
     extract_symbol_instances,
     parse_single_sheet,
     rename_legacy_power_symbols,
+    sheet_block_page,
+    sheet_instance_pages,
     sheet_property,
     sheet_chain_node,
     text_context,
@@ -32,6 +36,9 @@ from schematic.reader import (
 _POWER_RENAME_BEFORE = 20230221
 # KiCad applies the root's (symbol_instances) only when the root file predates this version.
 _SYMBOL_INSTANCES_BEFORE = 20221002
+# From this version KiCad takes the root's page from the (sheet_instances) entry "/" while it
+# reads the file; every other entry is applied after the sheets are put in page order.
+_ROOT_PAGE_ON_READ = 20221110
 
 
 def _renames_legacy_power_symbols(file_version) -> bool:
@@ -50,11 +57,12 @@ def _applies_symbol_instances(file_version) -> bool:
         return True
 
 
-def _sheet_list(root_path: str, root_tree: list) -> dict:
+def _sheet_list(root_path: str, root_tree: list, blocks: dict | None = None) -> dict:
     """Sheet path (below the root, lowercase) -> (index, sheet file) in KiCad's sheet list as
     built when KiCad 6 instance data is applied: depth first, child sheets sorted by position,
     then uuid (SCH_SHEET_LIST::BuildSheetList, SCH_SCREEN::GetSheets); page numbers are not
-    set yet."""
+    set yet.  *blocks*, when given, receives sheet path -> (its sheet block, the path of the
+    sheet that holds the block)."""
     order: dict = {}
     trees = {}
 
@@ -64,8 +72,8 @@ def _sheet_list(root_path: str, root_tree: list) -> dict:
         for sheet in find_all(tree, "sheet"):
             fname = sheet_property(sheet, "SHEETFILE")
             at = get_at(sheet) or (0, 0, 0)
-            kids.append((at[0], at[1], (get_value(sheet, "uuid") or "").lower(), fname))
-        for _x, _y, suuid, fname in sorted(kids, key=lambda k: k[:3]):
+            kids.append((at[0], at[1], (get_value(sheet, "uuid") or "").lower(), fname, sheet))
+        for _x, _y, suuid, fname, sheet in sorted(kids, key=lambda k: k[:3]):
             if not fname:
                 continue
             sub = str((Path(file_path).parent
@@ -77,11 +85,99 @@ def _sheet_list(root_path: str, root_tree: list) -> dict:
                     trees[sub] = parse_file(sub)
                 except Exception:
                     continue
+            if blocks is not None:
+                blocks.setdefault((path + "/" + suuid).lower(), (sheet, path))
             walk(trees[sub], sub, path + "/" + suuid, ancestors | {sub})
 
     root_abs = str(Path(root_path).resolve())
     walk(root_tree, root_abs, "", {root_abs})
     return order
+
+
+def _str_num_cmp(a: str, b: str) -> int:
+    """StrNumCmp (string_utils.cpp), case-sensitive: runs of digits compare by value, other
+    characters one by one."""
+    digits = "0123456789"
+    i = j = 0
+    while i < len(a) and j < len(b):
+        c1, c2 = a[i], b[j]
+        if c1 in digits and c2 in digits:
+            n1 = n2 = 0
+            while i < len(a) and a[i] in digits:
+                n1 = n1 * 10 + int(a[i])
+                i += 1
+            while j < len(b) and b[j] in digits:
+                n2 = n2 * 10 + int(b[j])
+                j += 1
+            if n1 != n2:
+                return -1 if n1 < n2 else 1
+            c1 = a[i] if i < len(a) else ""
+            c2 = b[j] if j < len(b) else ""
+        if c1 != c2:
+            return -1 if c1 < c2 else 1
+        if i < len(a):
+            i += 1
+        if j < len(b):
+            j += 1
+    return (i < len(a)) - (j < len(b))
+
+
+def _compare_pages(a: str, b: str) -> int:
+    """SCH_SHEET::ComparePageNum: integers by value, before any other text; other text by
+    _str_num_cmp (a sheet with no page number sorts first among those)."""
+    int_a, int_b = (re.fullmatch(r"[+-]?[0-9]+", page) is not None for page in (a, b))
+    if int_a and int_b:
+        return (int(a) > int(b)) - (int(a) < int(b))
+    if int_a or int_b:
+        return -1 if int_a else 1
+    return _str_num_cmp(a, b)
+
+
+def _page_numbers(root_path: str, root_tree: list, root_kiid: str, file_version) -> dict:
+    """Sheet path (below the root, lowercase; "" for the root) -> the page number KiCad 10
+    shows for ${#}.  A sheet block's instance on the path of the sheet that holds it gives the
+    number.  An entry of the root file's (sheet_instances) sets the page of the sheet whose
+    full path it equals: KiCad puts the root's uuid in front of the listed path in a file
+    older than _SYMBOL_INSTANCES_BEFORE (a KiCad 6 root lists every sheet as "/<sheet>") and
+    takes it as written in a later one; from _ROOT_PAGE_ON_READ the entry "/" is the root's
+    page (SCH_IO_KICAD_SEXPR_PARSER::parseSchSheetInstances,
+    SCH_SHEET_LIST::UpdateSheetInstanceData).  On load KiCad puts the sheets in page order
+    (equal pages in sheet-list order), applies the listed entries, and then repairs: with no
+    number anywhere the sheets count from 1 (SCH_SHEET_LIST::SetInitialPageNumbers); else the
+    first sheet to use a number keeps it and every sheet with none, or with one already taken,
+    gets the lowest free integer (SCH_SHEET_LIST::RepairPageNumbers, in KiCad since 10.0.5)."""
+    blocks: dict = {}
+    order = list(_sheet_list(root_path, root_tree, blocks))
+    try:
+        root_on_read = int(file_version) >= _ROOT_PAGE_ON_READ
+    except (TypeError, ValueError):
+        root_on_read = False
+    root = root_kiid.lower()
+    front = root if _applies_symbol_instances(file_version) else ""
+    listed = {front + path: page for path, page in sheet_instance_pages(root_tree).items()}
+    pages = {"": listed.pop("", "") if root_on_read else ""}
+    for path, (sheet, parent) in blocks.items():
+        pages[path] = sheet_block_page(sheet, root_kiid + parent)
+    index = {path: n for n, path in enumerate(order)}
+    order.sort(key=cmp_to_key(lambda p, q: _compare_pages(pages[p], pages[q])
+                              or index[p] - index[q]))
+    for path in pages:
+        if root + path in listed:
+            pages[path] = listed[root + path]
+    if not any(pages.values()):
+        return {path: str(n) for n, path in enumerate(order, 1)}
+    reserved = {page for page in pages.values() if page}
+    taken: set = set()
+    free = 1
+    for path in order:
+        if pages[path] and pages[path] not in taken:
+            taken.add(pages[path])
+            continue
+        while str(free) in reserved or str(free) in taken:
+            free += 1
+        pages[path] = str(free)
+        taken.add(str(free))
+    return pages
 
 
 def _settle_kicad6_values(symbol_instances: dict, root_path: str, root_tree: list) -> dict:
@@ -256,6 +352,17 @@ def parse_all_sheets(root_path: str, root_tree: list | None = None,
     registry = TextVarRegistry()
     text_shared = text_context(pro, project_name if has_pro else "",
                                os.path.basename(root_path), registry)
+    # ${#} and ${##}: the page table is built when a text first asks for it.  Page numbers
+    # and the sheet count of a multi-root project run over every top-level sheet; they are
+    # not worked out there, and both tokens stay as written.
+    pages: dict = {}
+
+    def sheet_pages() -> dict:
+        if not pages:
+            pages.update(_page_numbers(root_path, root_tree, root_kiid, file_version))
+        return pages
+    if not multi_root_sheets(project_path, pro):
+        text_shared["sheet_pages"] = sheet_pages
     pending = []
 
     all_components = []
@@ -272,9 +379,9 @@ def parse_all_sheets(root_path: str, root_tree: list | None = None,
 
     # Each queue entry carries the chain of sheet files above it: a sheet that
     # names one of its own ancestors would otherwise expand forever.
-    to_parse = [(str(Path(root_path).resolve()), "", (),
-                 (_top_sheet_node(root_path, root_uuid, pro,
-                                  project_name if has_pro else "Root"),))]
+    top_node = _top_sheet_node(root_path, root_uuid, pro, project_name if has_pro else "Root")
+    top_node["inst_path"] = ""
+    to_parse = [(str(Path(root_path).resolve()), "", (), (top_node,))]
     parsed = set()
     skipped = set()
 
