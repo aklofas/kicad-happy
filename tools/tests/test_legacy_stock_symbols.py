@@ -12,6 +12,7 @@ Oracle for the pin positions asserted below: `Regulator_Linear.lib` and `Regulat
 of kicad-symbols 5.1.0 to 5.1.12 (AMS1117-3.3 is an ALIAS of AP1117-15: GND 1 at 0 -300, VO 2 at
 300 0, VI 3 at -300 0; LM3150MH has hidden power-input pins 9 and 15 named SGND at -100 -600, under
 the visible pin 5)."""
+import hashlib
 import json
 import os
 import re
@@ -397,13 +398,34 @@ class StockTable(unittest.TestCase):
                 kept[library][name] = pins
         self.assertEqual(gen.render(kept, source), text)
 
+    def test_file_is_the_one_generated_from_the_libraries(self):
+        # sha256 of the generated file; regenerating the table means updating it
+        path = ROOT / "skills" / "kicad" / "scripts" / "schematic" / "legacy_stock_symbols.py"
+        self.assertEqual(hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest(),
+                         "41a196f8153847fcecc60ecaf028ed04f4be5fc9017c81150fb921265bbd0355")
+
     def test_notices_name_the_file_and_count_its_ids(self):
         notices = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
         self.assertIn("skills/kicad/scripts/schematic/legacy_stock_symbols.py", notices)
         count = re.search(r"of ([\d,]+) regulator symbols", notices).group(1)
         self.assertEqual(int(count.replace(",", "")), len(self.TABLE))
-        self.assertIn("THIRD-PARTY-NOTICES.md", legacy_stock_symbols.__doc__)
+        self.assertIn("THIRD-PARTY-NOTICES.md beside this file", " ".join(legacy_stock_symbols.__doc__.split()))
         self.assertIn("THIRD-PARTY-NOTICES.md", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_notices_beside_the_file_are_the_top_level_ones(self):
+        top = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+        beside = (Path(legacy_stock_symbols.__file__).parent / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+        for notices in (top, beside):
+            self.assertEqual(len(re.findall(r"of [\d,]+ regulator symbols", notices)), 1)
+            self.assertEqual(notices.count("```text\n"), 1)
+        licence = [notices.split("```text\n")[1].split("```")[0] for notices in (top, beside)]
+        self.assertIn("Creative Commons", licence[0])
+        self.assertEqual(licence[0], licence[1])
+        counts = [re.search(r"of ([\d,]+) regulator symbols", notices).group(1) for notices in (top, beside)]
+        self.assertEqual(counts[0], counts[1])
+        # the whole text is the same; only the way to the repository's own licence differs
+        self.assertEqual(top.replace("](LICENSE)", "](../../../../LICENSE)"), beside)
+        self.assertTrue((Path(legacy_stock_symbols.__file__).parent / "../../../../LICENSE").resolve().is_file())
 
 
 def symbol(name, pins, aliases=(), units=1):
@@ -448,7 +470,8 @@ class Generator(unittest.TestCase):
             generated = {}
             exec(compile(texts[0], out, "exec"), generated)
             with open(report, encoding="utf-8") as f:
-                left_out = {library: info["left_out"] for library, info in json.load(f)["libraries"].items()}
+                self.report = json.load(f)["libraries"]
+        left_out = {library: info["left_out"] for library, info in self.report.items()}
         return generated["STOCK_REGULATOR_PINS"], left_out, texts[0]
 
     def test_id_with_the_same_pins_in_every_snapshot_is_kept(self):
@@ -473,6 +496,81 @@ class Generator(unittest.TestCase):
                 self.assertEqual(sorted(table), ["Regulator_Linear:KEPT", "Regulator_Switching:SW"])
                 self.assertEqual(left_out["Regulator_Linear"],
                                  {"REG": "pins differ between 1.0 and 1.1", "REG-A": "pins differ between 1.0 and 1.1"})
+
+    def test_hidden_not_connected_pin_that_moved_keeps_the_id_with_the_newest_position(self):
+        def reg(*pin):
+            return symbol("REG", IN_OUT + [pin], aliases=("REG-A",))
+        table, left_out, _text = self.run_generator({
+            "1.0": reg("NC", "3", 300, -100, "N", 1, "N"), "1.1": reg("NC", "3", 300, -100, "N", 1, "N"),
+            "1.2": reg("NC", "3", 200, -100, "N", 1, "N")})
+        self.assertEqual(table["Regulator_Linear:REG"],
+                         (("1", "IN", "power_in", -300, 0, False), ("2", "OUT", "power_out", 300, 0, False),
+                          ("3", "NC", "unconnected", 200, -100, True)))
+        self.assertEqual(table["Regulator_Linear:REG-A"], table["Regulator_Linear:REG"])
+        self.assertEqual(left_out["Regulator_Linear"], {})
+        self.assertEqual(self.report["Regulator_Linear"]["kept_with_a_difference"],
+                         {"REG": gen.MOVED, "REG-A": gen.MOVED})
+        self.assertEqual(self.report["Regulator_Switching"]["kept_with_a_difference"], {})
+        # only a hidden not-connected pin, and only off every visible pin's point (OUT is at 300 0)
+        for what, old, new in (
+                ("a visible pin", ("NC", "3", 300, -100, "N"), ("NC", "3", 200, -100, "N")),
+                ("a hidden pin of another type", ("NC", "3", 300, -100, "P", 1, "N"),
+                 ("NC", "3", 200, -100, "P", 1, "N")),
+                ("from a visible pin's point", ("NC", "3", 300, 0, "N", 1, "N"), ("NC", "3", 200, -100, "N", 1, "N")),
+                ("onto a visible pin's point", ("NC", "3", 200, -100, "N", 1, "N"), ("NC", "3", 300, 0, "N", 1, "N")),
+                ("moved and renamed", ("NC", "3", 300, -100, "N", 1, "N"), ("N.C.", "3", 200, -100, "N", 1, "N")),
+                ("moved and shown", ("NC", "3", 300, -100, "N", 1, "N"), ("NC", "3", 200, -100, "N"))):
+            with self.subTest(what):
+                table, left_out, _text = self.run_generator({"1.0": reg(*old), "1.1": reg(*new)})
+                self.assertEqual(sorted(table), ["Regulator_Switching:SW"])
+                self.assertEqual(left_out["Regulator_Linear"]["REG"], "pins differ between 1.0 and 1.1")
+
+    def test_input_pin_that_is_passive_in_another_snapshot_keeps_the_id_with_the_newest_type(self):
+        def reg(letter):
+            return symbol("REG", IN_OUT + [("BST", "3", 300, -100, letter)])
+        for old, new, newest in (("I", "P", "passive"), ("P", "I", "input")):
+            with self.subTest(old + new):
+                table, left_out, _text = self.run_generator({"1.0": reg(old), "1.1": reg(new)})
+                self.assertEqual(table["Regulator_Linear:REG"][2], ("3", "BST", newest, 300, -100, False))
+                self.assertEqual(left_out["Regulator_Linear"], {})
+                self.assertEqual(self.report["Regulator_Linear"]["kept_with_a_difference"], {"REG": gen.RETYPED})
+
+    def test_other_type_changes_leave_the_id_out(self):
+        # among them the open-emitter pins that later releases type as power or passive pins
+        for old, new in (("E", "W"), ("E", "w"), ("E", "P"), ("I", "O"), ("I", "U"), ("P", "W")):
+            with self.subTest(old + new):
+                table, left_out, _text = self.run_generator({
+                    "1.0": symbol("REG", IN_OUT + [("SW", "3", 300, -100, old)]),
+                    "1.1": symbol("REG", IN_OUT + [("SW", "3", 300, -100, new)])})
+                self.assertEqual(sorted(table), ["Regulator_Switching:SW"])
+                self.assertEqual(left_out["Regulator_Linear"], {"REG": "pins differ between 1.0 and 1.1"})
+        # and a pin that changes between input and passive and moves, or is hidden
+        for what, changed in (("moves", ("BST", "3", 200, -100, "P")),
+                              ("is hidden", ("BST", "3", 300, -100, "P", 1, "N"))):
+            with self.subTest(what):
+                table, left_out, _text = self.run_generator({
+                    "1.0": symbol("REG", IN_OUT + [("BST", "3", 300, -100, "I")]),
+                    "1.1": symbol("REG", IN_OUT + [changed])})
+                self.assertEqual(left_out["Regulator_Linear"], {"REG": "pins differ between 1.0 and 1.1"})
+
+    def test_id_with_both_kinds_of_difference_is_left_out(self):
+        def reg(nc_x, letter):
+            return symbol("REG", IN_OUT + [("NC", "3", nc_x, -100, "N", 1, "N"), ("BST", "4", 0, -300, letter)])
+        table, left_out, _text = self.run_generator({"1.0": reg(300, "I"), "1.1": reg(200, "I"),
+                                                     "1.2": reg(200, "P")})
+        self.assertEqual(sorted(table), ["Regulator_Switching:SW"])
+        self.assertEqual(left_out["Regulator_Linear"], {"REG": "pins differ between 1.1 and 1.2"})
+        table, left_out, _text = self.run_generator({"1.0": reg(300, "I"), "1.1": reg(200, "P")})
+        self.assertEqual(left_out["Regulator_Linear"], {"REG": "pins differ between 1.0 and 1.1"})
+        self.assertEqual(self.report["Regulator_Linear"]["kept_with_a_difference"], {})
+
+    def test_id_that_gains_or_loses_a_pin_is_left_out(self):
+        more = IN_OUT + [("ZZ", "9", 0, -300, "I")]
+        for what, old, new in (("gains", IN_OUT, more), ("loses", more, IN_OUT)):
+            with self.subTest(what):
+                table, left_out, _text = self.run_generator({"1.0": symbol("REG", old), "1.1": symbol("REG", new)})
+                self.assertEqual(sorted(table), ["Regulator_Switching:SW"])
+                self.assertEqual(left_out["Regulator_Linear"], {"REG": "pins differ between 1.0 and 1.1"})
 
     def test_id_left_out_stays_out_when_a_later_snapshot_agrees_again(self):
         table, left_out, _text = self.run_generator({

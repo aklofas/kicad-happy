@@ -1,6 +1,6 @@
 # Third-party notices
 
-kicad-happy is MIT-licensed (see [LICENSE](LICENSE)), with one exception. `skills/kicad/scripts/schematic/legacy_stock_symbols.py` holds pin tables (number, name, electrical type, position, hidden flag) of 1,952 regulator symbols generated from the KiCad symbol libraries (kicad-symbols `5.1.0` to `5.1.12`, https://gitlab.com/kicad/libraries/kicad-symbols), © the KiCad Libraries Team and contributors, CC-BY-SA 4.0 with the KiCad library exception (https://www.kicad.org/libraries/license/). Changes made: only pin data was extracted. That file is distributed under the same licence as its source.
+kicad-happy is MIT-licensed (see [LICENSE](LICENSE)), with one exception. `skills/kicad/scripts/schematic/legacy_stock_symbols.py` holds pin tables (number, name, electrical type, position, hidden flag) of 2,135 regulator symbols generated from the KiCad symbol libraries (kicad-symbols `5.1.0` to `5.1.12`, https://gitlab.com/kicad/libraries/kicad-symbols), © the KiCad Libraries Team and contributors, CC-BY-SA 4.0 with the KiCad library exception (https://www.kicad.org/libraries/license/). Changes made: only pin data was extracted. That file is distributed under the same licence as its source.
 
 The libraries' own licence file, `LICENSE.md` of kicad-symbols 5.1.12, is reproduced below as it stands. The earlier 5.1 releases carry the same text with the link to the licence page written as `http://kicad-pcb.org/libraries/license`.
 
