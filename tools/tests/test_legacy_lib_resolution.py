@@ -693,7 +693,7 @@ class LegacySheetRefs(unittest.TestCase):
             tmp = os.path.realpath(tmp)
             write_tree(tmp, {name: sch() for name in on_disk})
             path, refs = self.refs(tmp, sch(blocks))
-            read = {os.path.normcase(p) for p, _stamp in
+            read = {os.path.normcase(p) for p, _stamp, _name in
                     legacy_reader._parse_legacy_single_sheet(path)[5]}
             self.assertEqual(len(read), len(on_disk) - 2)   # not first.sch, not notes.txt
             self.assertEqual({r for r in refs if os.path.isfile(r)}, read)

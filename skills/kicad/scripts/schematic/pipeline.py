@@ -1038,8 +1038,9 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     sheets_parsed = []
     all_sch_lines = {}  # path -> LIBS: lines for lib resolution
     parse_diagnostics: list = []
+    sheet_paths = []  # KiCad's readable sheet path of each sheet instance
 
-    for sheet_path, inst_path, parsed_sheet in walk_legacy_sheets(
+    for sheet_path, inst_path, parsed_sheet, human_path in walk_legacy_sheets(
             path, parse_diagnostics, "schematic.pipeline.analyze_legacy_schematic"):
         components, wires, labels, junctions, no_connects, sub_sheets, lib_lines, _missing = parsed_sheet
 
@@ -1069,6 +1070,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
         all_junctions.extend(junctions)
         all_no_connects.extend(no_connects)
         sheets_parsed.append(sheet_path)
+        sheet_paths.append(human_path)
 
     # Resolve .lib files and parse pin data
     root_path = str(Path(path).resolve())
@@ -1196,7 +1198,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     nets = build_net_map(all_components, all_wires, all_labels, power_symbols, all_junctions,
                          all_no_connects,
                          sheet_names=[Path(p).stem for p in sheets_parsed],
-                         diagnostics=parse_diagnostics)
+                         diagnostics=parse_diagnostics,
+                         sheet_paths=sheet_paths, kicad5_names=True)
 
     stats = compute_statistics(all_components, nets, bom, all_wires, all_no_connects)
 

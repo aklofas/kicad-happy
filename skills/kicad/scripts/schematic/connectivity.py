@@ -593,7 +593,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                   sheet_names: list[str] | None = None,
                   bus_elements: dict | None = None,
                   diagnostics: list | None = None,
-                  sheet_paths: list[str] | None = None) -> dict[str, Net]:
+                  sheet_paths: list[str] | None = None,
+                  kicad5_names: bool = False) -> dict[str, Net]:
     """Build a connectivity map using union-find on coordinates.
 
     Groups all electrically connected points into nets, then names them
@@ -616,6 +617,10 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     sheet names net-name escaped); with it, equal-rank labels on different sheets
     tie-break as KiCad does (see the driver loop).  Without it the sheet index
     stands in for the path.
+
+    ``kicad5_names`` names the nets in the order of KiCad 4.0.3 to 5.1 (see
+    ``_kicad5_driver_rank``), for a schematic those versions wrote.  It needs
+    ``sheet_paths``: without it every sheet ranks at the root's depth.
     """
     def is_root_sheet(sheet):
         """A top-level sheet: "/" in sheet_paths (a multi-root project has several), else index 0."""
@@ -1246,7 +1251,11 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 else:
                     continue
                 if cand_name:
-                    if not sheet_scoped:
+                    if kicad5_names:
+                        # the whole rank, the priority included, in KiCad 5's order
+                        p, *tie = _kicad5_driver_rank(_NET_NAME_PRIORITY, p, sheet_scoped,
+                                                      tie_name, sheet_paths, m_sheet)
+                    elif not sheet_scoped:
                         tie = (-1, _driver_sort_name(tie_name))
                     elif sheet_paths and 0 <= m_sheet < len(sheet_paths):
                         sp = sheet_paths[m_sheet]
@@ -1372,6 +1381,32 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
 def _driver_sort_name(name: str) -> str:
     """The text KiCad sorts equal-rank drivers by: the name escaped as a net name."""
     return name.replace("/", "{slash}").replace("\n", "").replace("\r", "")
+
+
+def _kicad5_driver_rank(priority: dict, p: int, sheet_scoped: bool, name: str,
+                        sheet_paths: list[str] | None, sheet: int) -> tuple:
+    """The rank KiCad 4.0.3 to 5.1 gives a name on a net, lowest first, in the three places
+    of the driver loop's ``(priority, tiebreak_sheet, tiebreak_name)``
+    (netlist_object_list.cpp, evalLabelsPriority and findBestNetNameForEachNet).
+
+    A global label is before a power symbol, and both are before every label of a sheet;
+    among equals the lower text wins.  The labels of a sheet go by the sheet's depth, there
+    a hierarchical label before a local one, then the lower text, then the lower readable
+    sheet path.  Text is compared as the file has it, without the net-name escape.  KiCad 5
+    takes no name from a sheet pin; here it ranks last, so that a net with no other name
+    keeps the one it has.  KiCad 5 also offers the name of a part's hidden power-input pin,
+    at a power symbol's rank; no such name is offered here.
+
+    *p* is the source's value in *priority* (the driver loop's table); *name* and
+    *sheet_paths* carry '/' as ``{slash}``.
+    """
+    text = name.replace("{slash}", "/")
+    if not sheet_scoped:
+        return (0, p, text)
+    path = sheet_paths[sheet] if sheet_paths and 0 <= sheet < len(sheet_paths) else "/"
+    kind = 0 if p == priority["hierarchical_label"] else 1
+    return (2 if p == priority["sheet_pin"] else 1, (path.count("/"), kind, text),
+            path.replace("{slash}", "/"))
 
 
 def _record_near_misses(near_buckets, near_wires, wire_segments, find, sheet_names, diagnostics):

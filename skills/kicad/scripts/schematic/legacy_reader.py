@@ -1121,20 +1121,22 @@ def apply_instance_reference(components: list[dict], inst_path: str) -> None:
 
 
 def walk_legacy_sheets(path: str, diagnostics: list, source: str):
-    """Yield ``(sheet_path, inst_path, parsed)`` for every instance of every sheet below
-    the root, breadth first; *parsed* is :func:`_parse_legacy_single_sheet`'s tuple. A sheet
-    naming one of its own ancestors is skipped with one diagnostic, and so is a sheet file
-    that does not exist."""
-    to_parse = [(str(Path(path).resolve()), "", ())]
+    """Yield ``(sheet_path, inst_path, parsed, human_path)`` for every instance of every
+    sheet below the root, breadth first; *parsed* is :func:`_parse_legacy_single_sheet`'s
+    tuple, *human_path* KiCad's readable sheet path ("/", "/Power/": the sheet names below
+    the root, each escaped as a net name, between plain separators). A sheet naming one of
+    its own ancestors is skipped with one diagnostic, and so is a sheet file that does not
+    exist."""
+    to_parse = [(str(Path(path).resolve()), "", (), "/")]
     parsed = set()
     skipped = set()
     while to_parse:
-        sheet_path, inst_path, ancestors = to_parse.pop(0)
+        sheet_path, inst_path, ancestors, human_path = to_parse.pop(0)
         if (sheet_path, inst_path) in parsed:
             continue
         parsed.add((sheet_path, inst_path))
         result = _parse_legacy_single_sheet(sheet_path)
-        yield sheet_path, inst_path, result
+        yield sheet_path, inst_path, result, human_path
         for missing in result[7]:
             if missing not in skipped:
                 skipped.add(missing)
@@ -1143,7 +1145,7 @@ def walk_legacy_sheets(path: str, diagnostics: list, source: str):
                                          f"{os.path.basename(sheet_path)} does not exist"),
                        "missing sheet skipped")
         chain = ancestors + (sheet_path,)
-        for sub_path, sub_ts in result[5]:
+        for sub_path, sub_ts, sub_name in result[5]:
             if sub_path in chain:
                 if sub_path not in skipped:
                     skipped.add(sub_path)
@@ -1154,7 +1156,8 @@ def walk_legacy_sheets(path: str, diagnostics: list, source: str):
                 continue
             child_path = inst_path + "/" + sub_ts if sub_ts else inst_path
             if (sub_path, child_path) not in parsed:
-                to_parse.append((sub_path, child_path, chain))
+                to_parse.append((sub_path, child_path, chain,
+                                 human_path + net_name_escape(sub_name) + "/"))
 
 
 def read_legacy_symbols(path: str, recursive: bool = True) -> list[dict]:
@@ -1163,7 +1166,8 @@ def read_legacy_symbols(path: str, recursive: bool = True) -> list[dict]:
     file order, empty ones included) and ``source_file``. With *recursive* False only
     the root sheet."""
     out = []
-    for sheet_path, inst_path, parsed in walk_legacy_sheets(path, [], "schematic.legacy_reader.read_legacy_symbols"):
+    for sheet_path, inst_path, parsed, _human_path in walk_legacy_sheets(
+            path, [], "schematic.legacy_reader.read_legacy_symbols"):
         if not recursive and inst_path:
             continue
         components = parsed[0]
@@ -1190,9 +1194,10 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
     """Parse a single legacy .sch file and return raw extracted data.
 
     Returns: (components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines,
-    missing_sheets) where sub_sheet_paths is a list of (resolved path, sheet timestamp) for
-    $Sheet references, lib_lines is a list of raw 'LIBS:...' lines from the file header, and
-    missing_sheets lists the absolute path of each sheet file named that does not exist.
+    missing_sheets) where sub_sheet_paths is a list of (resolved path, sheet timestamp,
+    sheet name) for $Sheet references, lib_lines is a list of raw 'LIBS:...' lines from the
+    file header, and missing_sheets lists the absolute path of each sheet file named that
+    does not exist.
     Sheet pins come back as hierarchical labels carrying ``_sheet_uuid``; a component's
     ``AR`` records come back as ``_ar`` = {upper-cased path: (reference, unit)}.
     """
@@ -1361,6 +1366,7 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
         # Hierarchical sheet block — subsheet filename, timestamp and pins
         elif line == "$Sheet":
             sheet_file = None
+            sheet_name = ""
             sheet_ts = ""
             sheet_pins = []
             i += 1
@@ -1370,6 +1376,9 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                 sq = _quoted(sl, 2) if re.match(r'F1\s', sl) else None
                 if sq and sq[0].strip(MANDATORY_STRIP).endswith(".sch"):
                     sheet_file = sq[0].strip(MANDATORY_STRIP)
+                nq = _quoted(sl, 2) if re.match(r'F0\s', sl) else None
+                if nq:
+                    sheet_name = nq[0]
                 um = re.match(r'U\s+([0-9A-Fa-f]+)', sl)
                 if um:
                     sheet_ts = um.group(1).upper()
@@ -1393,7 +1402,7 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                 # KiCad stores a sheet file name with '/' separators (SCH_SHEET::SetFileName)
                 sub_path = base_dir / sheet_file.replace("\\", "/")
                 if os.path.exists(sub_path):
-                    sub_sheet_paths.append((str(sub_path.resolve()), sheet_ts))
+                    sub_sheet_paths.append((str(sub_path.resolve()), sheet_ts, sheet_name))
                 else:
                     missing_sheets.append(os.path.abspath(sub_path))
 
