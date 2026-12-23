@@ -348,6 +348,15 @@ class SheetReadAloneUsesProjectCache(unittest.TestCase):
                  "mid.sch": sch(sheet_block("sub.sch", "5F0A0002")), "sub.sch": self.SUB}
         self.assertEqual(pin_xy(analyze_tree(files, "sub.sch"), "U1"), self.AT_300)
 
+    def test_sheet_named_with_backslashes_gets_root_cache(self):
+        # the root finds the sheet, and the sheet read alone finds the root
+        for name in ("sheets\\sub.sch", "sheets\\\\sub.sch"):
+            files = {"root.sch": sch(sheet_block(name)), "root-cache.lib": self.CACHE,
+                     "sheets/sub.sch": self.SUB}
+            for target in ("root.sch", "sheets/sub.sch"):
+                with self.subTest(name=name, target=target):
+                    self.assertEqual(pin_xy(analyze_tree(files, target), "U1"), self.AT_300)
+
     def test_own_cache_wins(self):
         own = lib(PIN_NAMED.format(name="PART", pin1="A").replace("300", "200"))
         files = {"root.sch": sch(sheet_block("sub.sch")), "root-cache.lib": self.CACHE,
@@ -670,9 +679,11 @@ class LegacySheetRefs(unittest.TestCase):
                   + sheet_block("missing.sch", "5F0A0006")
                   + sheet_block("first.sch", "5F0A0007").replace(
                       "$EndSheet", 'F1 "second.sch" 50\n$EndSheet')
-                  + sheet_block("notes.txt", "5F0A0008"))
+                  + sheet_block("notes.txt", "5F0A0008")
+                  + sheet_block("sheets\\back.sch", "5F0A0009")
+                  + sheet_block("sheets\\\\twice.sch", "5F0A000A"))
         on_disk = ["plain.sch", "two words.sch", "sheets/below.sch", "padded.sch",
-                   "first.sch", "second.sch", "notes.txt"]
+                   "first.sch", "second.sch", "notes.txt", "sheets/back.sch", "sheets/twice.sch"]
         absent = {"missing.sch"}
         if os.name == "nt":   # a quote cannot be in a Windows file name
             absent.add('quo"te.sch')

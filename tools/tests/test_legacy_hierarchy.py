@@ -167,6 +167,80 @@ class RecursionTest(unittest.TestCase):
         self.assertEqual(sorted(c["reference"] for c in r["components"]), ["R1", "R2"])
 
 
+class MissingSheetTest(unittest.TestCase):
+    """A sheet file that a `$Sheet` block names and that does not exist is reported once; KiCad
+    keeps a sheet file name with `/` separators (KiCad 5.1 source, SCH_SHEET::SetFileName)."""
+
+    def run_tree(self, files):
+        """(result, missing-sheet diagnostics, stderr) of *files*, the first one the root."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in files.items():
+                path = os.path.join(tmp, *name.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(HEAD + body + "$EndSCHEMATC\n")
+            err = StringIO()
+            with redirect_stderr(err):
+                r = analyze_legacy_schematic(os.path.join(tmp, next(iter(files))))
+        return r, [d for d in r["diagnostics"] if d["effect"] == "missing sheet skipped"], err.getvalue()
+
+    def test_missing_sheet_is_one_diagnostic_and_one_stderr_line(self):
+        r, missing, err = self.run_tree({"t.sch": comp("R1", 1000, 1000, "5B000001")
+                                         + sheet("5A000001", "gone", "gone.sch")})
+        self.assertEqual(missing, [{
+            "source": "schematic.pipeline.analyze_legacy_schematic",
+            "exception": "FileNotFoundError",
+            "message": "sheet file gone.sch named in t.sch does not exist",
+            "effect": "missing sheet skipped"}])
+        self.assertEqual(err.count("missing sheet skipped"), 1)
+        self.assertEqual(r["sheets_parsed"], 1)
+        self.assertEqual([c["reference"] for c in r["components"]], ["R1"])
+
+    def test_file_named_more_than_once_is_reported_once(self):
+        # twice in the root, and by a sheet that is itself used twice
+        _r, missing, err = self.run_tree({
+            "t.sch": (sheet("5A000001", "g1", "gone.sch") + sheet("5A000002", "g2", "./gone.sch")
+                      + sheet("5A000003", "a1", "a.sch") + sheet("5A000004", "a2", "a.sch")),
+            "a.sch": sheet("5A000005", "g3", "gone.sch")})
+        self.assertEqual([d["message"] for d in missing],
+                         ["sheet file gone.sch named in t.sch does not exist"])
+        self.assertEqual(err.count("missing sheet skipped"), 1)
+
+    def test_each_missing_file_is_reported_in_file_order(self):
+        _r, missing, _err = self.run_tree({
+            "t.sch": sheet("5A000001", "z", "z.sch") + sheet("5A000002", "sub", "sub/a.sch")
+                     + sheet("5A000003", "m", "m.sch"),
+            "sub/a.sch": sheet("5A000004", "z", "z.sch")})
+        self.assertEqual([d["message"] for d in missing],
+                         ["sheet file z.sch named in t.sch does not exist",
+                          "sheet file m.sch named in t.sch does not exist",
+                          "sheet file z.sch named in a.sch does not exist"])
+
+    def test_file_name_too_long_for_the_system_is_a_missing_sheet(self):
+        r, missing, _err = self.run_tree({"t.sch": sheet("5A000001", "long", "x" * 300 + ".sch")})
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(r["sheets_parsed"], 1)
+
+    def test_existing_sheet_is_not_reported(self):
+        r, missing, err = self.run_tree({"t.sch": sheet("5A000001", "a", "sub/a.sch"),
+                                         "sub/a.sch": comp("R2", 1000, 1000, "5C000001")})
+        self.assertEqual((missing, r["sheets_parsed"]), ([], 2))
+        self.assertNotIn("does not exist", err)
+
+    def test_backslash_in_a_sheet_file_name_is_a_separator(self):
+        for name in ("sub\\a.sch", "sub\\\\a.sch"):   # as KiCad reads both: `\\` is one backslash
+            with self.subTest(name=name):
+                r, missing, _err = self.run_tree({"t.sch": sheet("5A000001", "a", name),
+                                                  "sub/a.sch": comp("R2", 1000, 1000, "5C000001")})
+                self.assertEqual((missing, r["sheets_parsed"]), ([], 2))
+                self.assertEqual([c["reference"] for c in r["components"]], ["R2"])
+
+    def test_missing_backslash_name_is_reported_by_its_file_name(self):
+        _r, missing, _err = self.run_tree({"t.sch": sheet("5A000001", "a", "sub\\gone.sch")})
+        self.assertEqual([d["message"] for d in missing],
+                         ["sheet file gone.sch named in t.sch does not exist"])
+
+
 class NamespaceHelperTest(unittest.TestCase):
     def test_labels_and_sheet_pins(self):
         from schematic.hierarchy import namespace_hierarchical_labels

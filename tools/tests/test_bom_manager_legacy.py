@@ -85,6 +85,17 @@ class LegacyBom(unittest.TestCase):
         self.assertEqual(self.refs(report), ["R1", "R2"])
         self.assertEqual(err.getvalue().count("recursive sheet skipped"), 1)
 
+    def test_missing_sheet_is_one_warning(self):
+        self.write("child.sch", comp("R2", "5F000010") + sheet("5F0000B1", "gone.sch"))
+        root = self.write("root.sch", comp("R1", "5F000001") + sheet("5F0000A1", "child.sch")
+                          + sheet("5F0000A2", "gone.sch"))
+        err = StringIO()
+        with redirect_stderr(err):
+            report = bom_manager.analyze(root, recursive=True)
+        self.assertEqual(self.refs(report), ["R1", "R2"])
+        self.assertEqual(err.getvalue().count("sheet file gone.sch named in root.sch does not exist"), 1)
+        self.assertEqual(err.getvalue().count("missing sheet skipped"), 1)
+
     def test_units_of_one_part_are_one_line(self):
         root = self.write("a.sch",
                           comp("U1", "5F000001", value="", footprint="", unit=1, lib="Device:Q")

@@ -1123,7 +1123,8 @@ def apply_instance_reference(components: list[dict], inst_path: str) -> None:
 def walk_legacy_sheets(path: str, diagnostics: list, source: str):
     """Yield ``(sheet_path, inst_path, parsed)`` for every instance of every sheet below
     the root, breadth first; *parsed* is :func:`_parse_legacy_single_sheet`'s tuple. A sheet
-    naming one of its own ancestors is skipped with one diagnostic."""
+    naming one of its own ancestors is skipped with one diagnostic, and so is a sheet file
+    that does not exist."""
     to_parse = [(str(Path(path).resolve()), "", ())]
     parsed = set()
     skipped = set()
@@ -1134,6 +1135,13 @@ def walk_legacy_sheets(path: str, diagnostics: list, source: str):
         parsed.add((sheet_path, inst_path))
         result = _parse_legacy_single_sheet(sheet_path)
         yield sheet_path, inst_path, result
+        for missing in result[7]:
+            if missing not in skipped:
+                skipped.add(missing)
+                record(diagnostics, source,
+                       FileNotFoundError(f"sheet file {os.path.basename(missing)} named in "
+                                         f"{os.path.basename(sheet_path)} does not exist"),
+                       "missing sheet skipped")
         chain = ancestors + (sheet_path,)
         for sub_path, sub_ts in result[5]:
             if sub_path in chain:
@@ -1181,9 +1189,10 @@ _SHEET_PIN_ANGLE = {"L": 180, "R": 0, "T": 90, "B": 270}
 def _parse_legacy_single_sheet(path: str) -> tuple:
     """Parse a single legacy .sch file and return raw extracted data.
 
-    Returns: (components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines)
-    where sub_sheet_paths is a list of (resolved path, sheet timestamp) for $Sheet
-    references, and lib_lines is a list of raw 'LIBS:...' lines from the file header.
+    Returns: (components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines,
+    missing_sheets) where sub_sheet_paths is a list of (resolved path, sheet timestamp) for
+    $Sheet references, lib_lines is a list of raw 'LIBS:...' lines from the file header, and
+    missing_sheets lists the absolute path of each sheet file named that does not exist.
     Sheet pins come back as hierarchical labels carrying ``_sheet_uuid``; a component's
     ``AR`` records come back as ``_ar`` = {upper-cased path: (reference, unit)}.
     """
@@ -1196,6 +1205,7 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
     junctions = []
     no_connects = []
     sub_sheet_paths = []
+    missing_sheets = []
 
     MIL_TO_MM = _MIL_MM
     base_dir = Path(path).parent
@@ -1380,9 +1390,12 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                                "x": _snap_mil(px * MIL_TO_MM), "y": _snap_mil(py * MIL_TO_MM),
                                "angle": pin_angle, "_sheet_uuid": sheet_ts})
             if sheet_file:
-                sub_path = base_dir / sheet_file
-                if sub_path.exists():
+                # KiCad stores a sheet file name with '/' separators (SCH_SHEET::SetFileName)
+                sub_path = base_dir / sheet_file.replace("\\", "/")
+                if os.path.exists(sub_path):
                     sub_sheet_paths.append((str(sub_path.resolve()), sheet_ts))
+                else:
+                    missing_sheets.append(os.path.abspath(sub_path))
 
         # Wire
         elif line.split()[:3] == ["Wire", "Wire", "Line"]:
@@ -1457,4 +1470,5 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
     # Collect LIBS: directives from header for lib resolution
     lib_lines = [l.strip() for l in lines if l.strip().startswith("LIBS:")]
 
-    return components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines
+    return (components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines,
+            missing_sheets)

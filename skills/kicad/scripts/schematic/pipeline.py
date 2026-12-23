@@ -1041,7 +1041,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
 
     for sheet_path, inst_path, parsed_sheet in walk_legacy_sheets(
             path, parse_diagnostics, "schematic.pipeline.analyze_legacy_schematic"):
-        components, wires, labels, junctions, no_connects, sub_sheets, lib_lines = parsed_sheet
+        components, wires, labels, junctions, no_connects, sub_sheets, lib_lines, _missing = parsed_sheet
 
         all_sch_lines[sheet_path] = lib_lines
 
