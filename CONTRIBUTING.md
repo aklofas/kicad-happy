@@ -11,7 +11,7 @@ skills/
 │   ├── scripts/     # Python analysis scripts (zero-dep, Python 3.10+)
 │   └── references/  # Deep methodology guides (20 files)
 ├── datasheets/      # Structured extraction pipeline — per-MPN cache, quality scoring, consumer API
-├── emc/             # EMC pre-compliance (44 rules, 18 categories)
+├── emc/             # EMC pre-compliance (45 rules, 18 categories)
 ├── spice/           # SPICE simulation (ngspice; explicit-only LTspice/Xyce/PSpice external-deck runner)
 ├── bom/             # BOM management
 ├── digikey/         # DigiKey API integration
@@ -64,7 +64,7 @@ Each skill has a `SKILL.md` with YAML frontmatter (name, description, triggers) 
 | `kicad/scripts/kicad_core/render.py` | ~80 | Severity normaliser (`normalize_severity`, `severity_bucket`) and text-report fragments |
 | `kicad/scripts/kicad_core/cli.py` | ~50 | Shared argparse declarations (`--stage`/`--audience`, `--output`, `--schema`, `--compact`, `--text`, `--config`, `--only-deterministic`) |
 | `kicad/scripts/analyzer_envelope.py` | ~295 | Typed envelope dataclasses (Finding, Assessment, TrustSummary, InputsBlock, CompatBlock) — single source of truth for analyzer output shape |
-| `emc/scripts/emc_rules.py` | ~4,530 | 44 EMC rule implementations |
+| `emc/scripts/emc_rules.py` | ~4,530 | 45 EMC rule implementations |
 | `emc/scripts/emc_formulas.py` | ~1,390 | Radiation formulas, harmonic analysis, PDN impedance |
 | `emc/scripts/emc_spice.py` | ~710 | SPICE-enhanced PDN impedance, harmonic FFT |
 | `datasheets/scripts/datasheet_extract_cache.py` | ~540 | Per-MPN extraction cache manager |

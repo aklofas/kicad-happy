@@ -398,6 +398,7 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
     if return_path is not None:  # [] = checked, no gaps; absent = not run
         result["return_path_continuity"] = return_path
         result["reference_plane_changes"] = facts.reference_changes
+        result["rf_inner_layer_planes"] = facts.rf_inner_layer_planes
     if gp001_samples is not None:
         result["_gp001_debug_samples"] = gp001_samples
 

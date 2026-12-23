@@ -21,11 +21,11 @@ No external tools required — all checks work with analytical formulas alone. W
 
 ## Check Categories
 
-44 rule IDs across 18 categories:
+45 rule IDs across 18 categories:
 
 | Category | Rule IDs | What it detects | Requires |
 |----------|----------|-----------------|----------|
-| **Ground plane integrity** | GP-001 to GP-005 | Signal crossing voids, zone fragmentation, missing ground planes, low fill ratio, multiple ground domains | PCB |
+| **Ground plane integrity** | GP-001 to GP-006 | Signal crossing voids, zone fragmentation, missing ground planes, low fill ratio, multiple ground domains, RF trace on an inner layer not between two planes | PCB |
 | **Decoupling** | DC-001 to DC-003 | Cap too far from IC, IC with no decoupling cap, cap too far from via (connection inductance) | PCB |
 | **I/O filtering** | IO-001, IO-002 | Connector without filtering, insufficient ground pins for signal count | PCB + schematic |
 | **Switching EMC** | SW-001 to SW-003 | Harmonic overlap with test bands, switching node copper area, input cap loop area | Schematic + PCB |

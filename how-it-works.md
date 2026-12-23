@@ -102,7 +102,7 @@ Being honest about limitations is more useful than pretending they don't exist.
 
 - **Layout parasitics.** The PCB analyzer measures trace widths and via counts, and the `--proximity` flag does spatial analysis to flag signal nets running close together (crosstalk risk). When both schematic and PCB data are available, the low-pass RC-filter testbench can insert the output net's PCB trace resistance and via inductance. But full impedance matching and return path analysis require dedicated SI tools.
 
-- **Full EMC compliance.** The **emc** skill now performs pre-compliance risk analysis (44 rule checks, PDN impedance, switching harmonics, diff pair skew — see the [EMC guide](emc-precompliance.md)), but it's analytical, not a substitute for pre-compliance testing with actual test equipment.
+- **Full EMC compliance.** The **emc** skill now performs pre-compliance risk analysis (45 rule checks, PDN impedance, switching harmonics, diff pair skew — see the [EMC guide](emc-precompliance.md)), but it's analytical, not a substitute for pre-compliance testing with actual test equipment.
 
 - **Mechanical fit.** Board outline dimensions are extracted, but interference with enclosures, connector mating height, thermal clearance to adjacent boards — these require 3D mechanical context the analyzer doesn't have.
 

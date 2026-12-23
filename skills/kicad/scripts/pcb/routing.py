@@ -5,7 +5,7 @@ import heapq
 import math
 
 from kicad_core.netnames import (is_ground_name, is_pin_guarded_signal, is_power_net_name,
-                                 is_virtual_ground_name, net_leaf)
+                                 is_rf_line_name, is_virtual_ground_name, net_leaf)
 from pcb.geometry import CopperPresence, _arc_length_3pt
 
 
@@ -354,6 +354,14 @@ def analyze_pad_to_pad_distances(footprints, tracks, vias, net_names):
     return results
 
 
+def _plane_zone_idxs(zones, power_rails=None, pin_signals=frozenset()) -> set[int]:
+    """Indices of the zones that act as a reference plane: those on a ground or power net."""
+    return {i for i, z in enumerate(zones)
+            if (name := z.get("net_name") or "")
+            and (is_ground_name(name)
+                 or (name not in pin_signals and is_power_net_name(name, power_rails)))}
+
+
 def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
                                     signal_nets=None, ref_layer_map=None,
                                     footprints=None, radius_mm=0.5,
@@ -413,13 +421,8 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
     if not zone_fills.has_data:
         return []
 
-    from kicad_core.netnames import is_power_net_name, is_ground_name
-
     cp = CopperPresence(zone_fills, None, None)
-    ref_idxs = {i for i, z in enumerate(zones)
-                if (name := z.get("net_name") or "")
-                and (is_ground_name(name)
-                     or (name not in pin_signals and is_power_net_name(name, power_rails)))}
+    ref_idxs = _plane_zone_idxs(zones, power_rails, pin_signals)
     if stackup is not None:
         ref_layer_map = _build_reference_layer_map(stackup, zone_fills.fill_layers(ref_idxs))
 
@@ -624,6 +627,67 @@ def _plane_net_changes(segs, min_run_mm):
             layer, ref_layer, sa = by_net[a]
             changes.append((layer, ref_layer, sa, by_net[b][2], key[1], key[2]))
     return changes
+
+
+RF_LINE_STEP_MM = 0.25  # spacing of the points checked along an RF line
+
+
+def analyze_rf_inner_layer_planes(tracks, net_names, zones, zone_fills, copper_order,
+                                  radius_mm=0.5, power_rails=None, pin_signals=frozenset()):
+    """How much of each RF line on an inner layer has another net's copper before a plane.
+
+    A buried RF line is a stripline: its field lies between a plane above and a plane below
+    (Pozar, Microwave Engineering, section 3.7). From points along the line, looks outward on
+    each side, layer by layer, and stops at the first copper there: a ground or power zone
+    fill within radius_mm is a plane, as in analyze_return_path_continuity; another net's
+    trace or fill over the line's width is not. A side with no copper up to the board surface
+    is an embedded microstrip and does not count. Pads and the line's own copper are ignored.
+
+    Returns:
+        [{net, layer, length_mm, unshielded_above_mm, unshielded_below_mm}], worst first
+    """
+    ref_idxs = _plane_zone_idxs(zones, power_rails, pin_signals)
+    planes = CopperPresence(zone_fills, None, None)
+    segments = tracks.get("segments", [])
+    lines = []
+    for net_id, net_name in sorted(net_names.items()):
+        if not is_rf_line_name(net_name):
+            continue
+        by_layer: dict[str, list] = {}
+        for seg in segments:
+            if seg["net"] == net_id and seg["layer"] in copper_order[1:-1]:
+                by_layer.setdefault(seg["layer"], []).append(seg)
+        if not by_layer:
+            continue
+        others = CopperPresence(zone_fills, [s for s in segments if s["net"] != net_id], None)
+        other_idxs = {i for i, z in enumerate(zones) if i not in ref_idxs and z.get("net") != net_id}
+
+        for layer, segs in sorted(by_layer.items()):
+            k = copper_order.index(layer)
+            outward = {"above": copper_order[:k][::-1], "below": copper_order[k + 1:]}
+            length = 0.0
+            unshielded = dict.fromkeys(outward, 0.0)
+            for seg in segs:
+                dx, dy = seg["x2"] - seg["x1"], seg["y2"] - seg["y1"]
+                seg_mm = math.hypot(dx, dy)
+                length += seg_mm
+                n = max(1, round(seg_mm / RF_LINE_STEP_MM))
+                for j in range(n):
+                    x, y = seg["x1"] + dx * (j + 0.5) / n, seg["y1"] + dy * (j + 0.5) / n
+                    for side, layers in outward.items():
+                        for lyr in layers:
+                            if planes.has_coverage_near(x, y, lyr, radius_mm=radius_mm,
+                                                        zone_idxs=ref_idxs, fills_only=True):
+                                break
+                            if others.has_coverage_near(x, y, lyr, radius_mm=seg["width"] / 2,
+                                                        zone_idxs=other_idxs):
+                                unshielded[side] += seg_mm / n
+                                break
+            lines.append({"net": net_name, "layer": layer, "length_mm": round(length, 1),
+                          "unshielded_above_mm": round(unshielded["above"], 1),
+                          "unshielded_below_mm": round(unshielded["below"], 1)})
+    lines.sort(key=lambda e: e["unshielded_above_mm"] + e["unshielded_below_mm"], reverse=True)
+    return lines
 
 
 def _safe_num(val, default=0):

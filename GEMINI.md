@@ -17,7 +17,7 @@ AI-powered electronics design review skills for KiCad 5-10. This document is aut
 |-------|---------|
 | kicad | Core analysis — schematic parsing, PCB layout review, Gerber verification, thermal, diff, what-if |
 | datasheets | Structured datasheet extraction — per-MPN cache, quality scoring, consumer API for other skills |
-| emc | EMC pre-compliance — 44 rules across 18 categories |
+| emc | EMC pre-compliance — 45 rules across 18 categories |
 | spice | SPICE simulation — auto-generated testbenches, Monte Carlo tolerance |
 | bom | BOM management — multi-supplier pricing, order file export |
 | digikey | DigiKey API — component search, datasheet download, `--mpn-list` batch mode |
@@ -60,7 +60,7 @@ All scripts are zero-dependency (Python 3.10+ stdlib only). No `pip install` nee
 - `skills/kicad/scripts/analyzer_envelope.py` — Typed envelope dataclasses (Finding, Assessment, TrustSummary, InputsBlock, CompatBlock) — single source of truth for analyzer output shape
 - `skills/kicad/scripts/finding_schema.py` — Rich finding factory, `Det` constants, consumer helpers, trust_summary aggregation
 - `skills/kicad/scripts/cross_analysis.py` — Schematic + PCB cross-domain checks (~1,200 LOC)
-- `skills/emc/scripts/emc_rules.py` — 44 EMC rule implementations (~4,600 LOC)
+- `skills/emc/scripts/emc_rules.py` — 45 EMC rule implementations (~4,600 LOC)
 - `skills/kicad/scripts/kicad_types.py` — `AnalysisContext` dataclass shared by all detectors; build it with `build_analysis_context(...)`
 - `skills/kicad/references/` — 20 methodology and reference guides
 - `skills/datasheets/` — Extraction pipeline + v1.4 typed `lookup()` entry point with `datasheet_types/` access layer (DatasheetFacts, SpecValue, Pin, Pinout, trust_gating helpers)

@@ -25,6 +25,7 @@ The EMC analyzer is a **consumer** of the kicad skill's analysis output. It does
 - `zones` → ground plane zones, fill ratios, island counts
 - `tracks` (with --full) → per-track coordinates for return path analysis
 - `return_path_continuity` (with --full) → per-net reference plane coverage
+- `rf_inner_layer_planes` (with --full) → RF traces on inner layers and the planes on each side
 - `decoupling_placement` → IC-to-cap distances
 - `net_lengths` → per-net routing length and layer distribution
 - `setup.stackup` → layer ordering, dielectric thickness, εr
@@ -36,7 +37,7 @@ The EMC analyzer is a **consumer** of the kicad skill's analysis output. It does
 ## Check Categories
 
 ### Category 1: Ground Plane Integrity (rules GP-xxx)
-The highest-value checks. A signal crossing a ground plane void has a near-100% correlation with EMC failure. Uses `return_path_continuity` data for per-net coverage, and `zones` data for overall plane quality.
+The highest-value checks. A signal crossing a ground plane void has a near-100% correlation with EMC failure. Uses `return_path_continuity` data for per-net coverage, `zones` data for overall plane quality, and `rf_inner_layer_planes` data for RF traces on inner layers.
 
 ### Category 2: Decoupling Effectiveness (rules DC-xxx)
 Uses `decoupling_placement` data to check cap-to-IC distances and identify ICs without nearby decoupling.

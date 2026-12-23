@@ -529,6 +529,33 @@ def is_vss_name(net_name: str | None) -> bool:
     return shown_leaf(net_name).upper().startswith(("VSS", "AVSS", "DVSS"))
 
 
+# A radio's RF port or antenna feed (RF_OUT, RFIO, TXRF0, ANT1, LNA_IN), and the words that say
+# which one (port, band, radio).
+_RF_PORT = re.compile(r"(?:RF|ANT|ANTENNA|LNA)\d?|RF(?:I|O|IO|IN|OUT|C|COM|P|N|ANT)\d?|TXRF\d?")
+_RF_PORT_QUALIFIER = re.compile(
+    r"IN|OUT|IO|COM|[PN]|MAIN|DIV|AUX|[HL][FP]|LE|BLE|BT|WIFI|WLAN|GPS|GNSS|LORA|LTE|GSM|UWB|SUBG"
+    r"|\d{0,2}G\d?|\d{1,3}")
+_PIN_NET = re.compile(r"NET-\((?P<ref>[A-Z]+\d+[A-Z]*)-(?P<pin>.+)\)")
+_ANTENNA_REF = re.compile(r"(?:AE|ANT)\d+")
+
+
+def is_rf_line_name(net_name: str | None) -> bool:
+    """True for a net named as a radio's RF port or antenna feed (RF_OUT, LORA_ANT, RF_BLE),
+    or that KiCad names after such a pin or an antenna (Net-(U1-ANT), Net-(AE1-A)).
+
+    Every word of the name must be an RF port word or a port, band or radio word, so the
+    control, data and supply nets of a radio (RF_EN, ANT_SEL, RF_MOSI, RFID_INT, VDD_RF) are
+    not RF lines. RF_TX and RF_RX are left out: they often are UART lines to a radio module.
+    """
+    leaf = shown_leaf(net_name or "").upper()
+    pin_net = _PIN_NET.fullmatch(leaf)
+    if pin_net and _ANTENNA_REF.fullmatch(pin_net["ref"]):
+        return True
+    words = re.findall(r"[A-Z0-9]+", pin_net["pin"] if pin_net else leaf)
+    return (any(_RF_PORT.fullmatch(w) for w in words)
+            and all(_RF_PORT.fullmatch(w) or _RF_PORT_QUALIFIER.fullmatch(w) for w in words))
+
+
 # The negative half of a split supply named in pairs, and the twin that must be in the design
 # for the name to count: alone, 1V5_N, 230V_N (mains neutral) or F-15V (a word and a voltage)
 # are only names. 5V_NEG beside 5V_POS is not a form: the pair also names the two terminals of

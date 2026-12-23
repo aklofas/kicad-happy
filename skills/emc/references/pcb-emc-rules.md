@@ -33,6 +33,15 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 - **Rationale:** Multiple ground domains require careful single-point connection to avoid ground loops. Unintentional splits create return current detours and loop antennas.
 - **Fix:** Verify domains connect at a single intentional point (e.g., near the ADC for analog/digital split). Ensure no signal traces cross the domain boundary.
 
+### GP-006: RF trace on an inner layer is not between two planes
+- **Severity:** error
+- **Threshold:** On one side of the trace, another net's copper comes before any ground or power plane over at least λ/20 at 2.45 GHz in FR-4 (2.9 mm)
+- **What is measured:** From points every 0.25 mm along the trace, the analyzer looks outward on each side, layer by layer, and stops at the first copper. A ground or power zone within 0.5 mm is a plane, as in GP-001. Another net's trace or zone over the trace's width is not. A side with no copper up to the board surface is an embedded microstrip and is not reported. Pads are ignored. Data source: the PCB analyzer's `rf_inner_layer_planes` key (`--full`, filled zones).
+- **Which nets:** By name only: an antenna or RF word on its own or with a port qualifier (`RF_OUT`, `BLE_ANT`, `ANT1`), or a net KiCad names after an antenna pin (`Net-(U1-ANT)`). Control and bus nets (`RF_EN`, `ANT_SEL`, `RF_MOSI`, `RF_TX`) are not RF lines. An RF trace with another name is not checked.
+- **Rationale:** A buried RF trace is a stripline: its field lies between a plane above and a plane below. With copper of another net in place of one plane, the impedance rises and the RF signal couples into that net.
+- **Source:** Pozar, D.M. *Microwave Engineering*, Section 3.7 (stripline). Threshold: from the input impedance of a terminated line, a λ/20 section whose impedance is 30 % too high reflects under 1 % of the power (return loss above 21 dB), so a shorter one is not reported.
+- **Fix:** Route the RF trace on an outer layer over a solid ground plane (microstrip or grounded coplanar waveguide), or put a ground plane on both sides of it along its whole length.
+
 ## Decoupling
 
 ### DC-001: Decoupling cap distance
