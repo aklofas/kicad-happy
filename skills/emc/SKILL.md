@@ -2,7 +2,7 @@
 name: emc
 description: >-
   EMC pre-compliance risk analysis for KiCad PCB designs — 18 check categories,
-  44 rule IDs covering ground planes, decoupling, I/O filtering, switching
+  45 rule IDs covering ground planes, decoupling, I/O filtering, switching
   harmonics, clock routing, differential pair skew, board edge radiation, PDN
   impedance, return paths, crosstalk, ESD protection, shielding, and magnetic
   leakage from switching inductors. Produces
@@ -106,11 +106,11 @@ Read the JSON report and incorporate findings into the design review. Each findi
 
 ## What Gets Checked
 
-44 rule IDs across 18 categories. Each rule has a specific threshold, rationale, and source citation — see `references/pcb-emc-rules.md` for full details.
+45 rule IDs across 18 categories. Each rule has a specific threshold, rationale, and source citation — see `references/pcb-emc-rules.md` for full details.
 
 | Category | Rules | What it detects |
 |----------|-------|-----------------|
-| **Ground plane** | GP-001 to GP-005 | Signal crossing voids or plane splits, zone fragmentation, missing ground planes, low fill ratio, multiple ground domains |
+| **Ground plane** | GP-001 to GP-006 | Signal crossing voids or plane splits, zone fragmentation, missing ground planes, low fill ratio, multiple ground domains, RF trace on an inner layer not between two planes |
 | **Decoupling** | DC-001 to DC-003 | Cap too far from IC, IC with no decoupling cap, cap too far from via |
 | **I/O filtering** | IO-001, IO-002 | Connector without filtering, insufficient ground pins |
 | **Switching EMC** | SW-001 to SW-003 | Harmonic overlap, switching node copper area, input cap loop area |

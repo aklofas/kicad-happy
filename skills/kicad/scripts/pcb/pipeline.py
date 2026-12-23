@@ -44,6 +44,7 @@ from pcb.routing import (
     analyze_power_nets,
     analyze_pad_to_pad_distances,
     analyze_return_path_continuity,
+    analyze_rf_inner_layer_planes,
     _build_reference_layer_map,
     _copper_order_from_stackup,
     analyze_net_lengths,
@@ -267,6 +268,7 @@ class PcbFacts:
     gp001_samples: Any
     keepout_zones: Any
     reference_changes: Any = None
+    rf_inner_layer_planes: Any = None
     power_rails: Any = None
     pin_signals: Any = frozenset()
 
@@ -444,6 +446,7 @@ def run_facts(board: BoardData, *, include_trace_segments: bool, return_path_rad
     return_path = None
     gp001_samples = [] if gp001_debug else None
     reference_changes = None
+    rf_inner_layer_planes = None
     if include_trace_segments and zone_fills.has_data:
         reference_changes = []
         return_path = analyze_return_path_continuity(
@@ -458,6 +461,10 @@ def run_facts(board: BoardData, *, include_trace_segments: bool, return_path_rad
             pin_signals=pin_signals,
             stackup=_stackup,
             reference_changes=reference_changes)
+        rf_inner_layer_planes = analyze_rf_inner_layer_planes(
+            tracks, net_names, zones, zone_fills, _copper_order_from_stackup(_stackup),
+            radius_mm=return_path_radius_mm, power_rails=_resolved_power_rails,
+            pin_signals=pin_signals)
 
     keepout_zones = _extract_keepout_zones(
         zones + reader.extract_footprint_rule_areas(root), footprints)
@@ -488,6 +495,7 @@ def run_facts(board: BoardData, *, include_trace_segments: bool, return_path_rad
         gp001_samples=gp001_samples,
         keepout_zones=keepout_zones,
         reference_changes=reference_changes,
+        rf_inner_layer_planes=rf_inner_layer_planes,
         power_rails=_resolved_power_rails,
         pin_signals=pin_signals,
     )

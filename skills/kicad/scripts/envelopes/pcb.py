@@ -400,6 +400,14 @@ class PCBEnvelope:
                        "zone fills. Items: net, total_trace_mm, "
                        "samples_checked, samples_with_reference_plane, "
                        "reference_plane_coverage_pct, gap_note; worst first."})
+    rf_inner_layer_planes: Optional[list[dict]] = field(default=None, metadata={
+        "description": "RF lines on an inner layer and how much of each has another "
+                       "net's copper before any ground or power plane, on each side; "
+                       "[] when no RF line is on an inner layer. Emitted in --full mode "
+                       "on boards with zone fills, with return_path_continuity. RF lines "
+                       "are recognised by net name. A side with no copper up to the "
+                       "board surface counts as 0; pads are ignored. Items: net, layer, "
+                       "length_mm, unshielded_above_mm, unshielded_below_mm; worst first."})
 
     # --- Optional analysis bags (gated on content) ---
     thermal_analysis: Optional[dict] = field(default=None, metadata={

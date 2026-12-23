@@ -713,6 +713,48 @@ def check_ground_domains(pcb: Dict) -> List[Dict]:
     return findings
 
 
+RF_LINE_FREQ_HZ = 2.45e9  # Wi-Fi, Bluetooth and Zigbee; a net name seldom tells the band
+
+
+def check_rf_inner_layer_planes(pcb: Dict) -> List[Dict]:
+    """GP-006: an RF trace on an inner layer that is not between two planes.
+
+    Uses the PCB analyzer's rf_inner_layer_planes data (requires --full). A buried RF trace
+    is a stripline, which needs a plane above and below (Pozar, Microwave Engineering,
+    section 3.7). Reported where another net's copper comes before any plane over at least
+    1/20 wavelength: a shorter section whose impedance is 30 % too high reflects under 1 %
+    of the power.
+    """
+    findings = []
+    min_mm = lambda_over_20(RF_LINE_FREQ_HZ) * 1000
+    for entry in (pcb or {}).get('rf_inner_layer_planes') or []:
+        sides = [(side, entry[f'unshielded_{side}_mm']) for side in ('above', 'below')]
+        bare = [f'{mm:.1f} mm {side}' for side, mm in sides if mm >= min_mm]
+        if not bare:
+            continue
+        net_name, layer = entry['net'], entry['layer']
+        findings.append(_make_finding(
+            'ground_plane', 'HIGH', rule_id='GP-006', detector='emc_ground_plane',
+            title='RF trace on an inner layer is not between two planes',
+            description=(
+                f'Net {net_name} runs {entry["length_mm"]:.1f} mm on {layer}. Another net\'s '
+                f'copper comes before any ground or power plane over {" and ".join(bare)} it. '
+                f'A buried RF trace needs a plane on both sides: along that length its '
+                f'impedance is off and it couples into the other net.'
+            ),
+            nets=[net_name],
+            recommendation=(
+                'Route the RF trace on an outer layer over a solid ground plane (microstrip or '
+                'grounded coplanar waveguide), or put a ground plane on both sides of it along '
+                'its whole length.'
+            ),
+            confidence='heuristic',
+            layer=layer,
+            schema_era="v3.0",
+        ))
+    return findings
+
+
 # ---------------------------------------------------------------------------
 # Category 2: Decoupling Effectiveness
 # ---------------------------------------------------------------------------
@@ -4880,6 +4922,7 @@ def run_all_checks(schematic: Optional[Dict], pcb: Optional[Dict],
         all_findings.extend(check_return_path_coverage(pcb))
         all_findings.extend(check_ground_zone_coverage(pcb))
         all_findings.extend(check_ground_domains(pcb))
+        all_findings.extend(check_rf_inner_layer_planes(pcb))
         all_findings.extend(check_decoupling_distance(pcb))
         all_findings.extend(check_missing_decoupling(pcb, schematic))
         all_findings.extend(check_decoupling_via_distance(pcb))

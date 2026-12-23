@@ -105,7 +105,7 @@ See the **[GitHub Action setup guide](github-action.md)** for workflow examples,
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **kicad**      | ⚡ Parse and analyze KiCad schematics, PCB layouts, Gerbers, and PDF reference designs. Automated subcircuit detection, design review, DFM.                                                                                                           |
 | **spice**      | 🔬 SPICE simulation — generates testbenches for detected subcircuits, validates filter frequencies, opamp gains, divider ratios. Monte Carlo tolerance analysis. ngspice; explicit-only LTspice, Xyce and PSpice runner for complete external decks. |
-| **emc**        | 📡 EMC pre-compliance — 44 rule checks for radiated emission risks, PDN impedance, diff pair skew, ESD paths. FCC/CISPR/automotive/military.                                                                                                         |
+| **emc**        | 📡 EMC pre-compliance — 45 rule checks for radiated emission risks, PDN impedance, diff pair skew, ESD paths. FCC/CISPR/automotive/military.                                                                                                         |
 | **datasheets** | 📄 Extract structured specs from datasheet PDFs — pinouts, electrical characteristics, peripherals, topology. Per-MPN caching with quality scoring. Consumed by kicad/emc/spice/thermal.                                                             |
 | **bom**        | 📋 Full BOM lifecycle — analyze, source, price, export tracking CSVs, generate per-supplier order files.                                                                                                                                             |
 | **digikey**    | 🔎 Search DigiKey for components and download datasheets via API.                                                                                                                                                                                    |
@@ -177,7 +177,7 @@ Requires ngspice (auto-detected; LTspice, Xyce and PSpice run only complete exte
 
 > "Check my differential pairs for skew-induced common-mode radiation"
 
-The **emc** skill predicts the most common causes of EMC test failures — ground plane voids, insufficient decoupling, unfiltered I/O cables, switching regulator harmonics, differential pair skew, and more. Its 44 rule checks run on the schematic and PCB analyzer output, using geometric checks and analytical emission formulas (Ott, Paul, Bogatin). With `--spice-enhanced` and a simulator, the PDN impedance check runs an AC sweep of the same network (PDN findings stay heuristic) — otherwise analytical models are used.
+The **emc** skill predicts the most common causes of EMC test failures — ground plane voids, insufficient decoupling, unfiltered I/O cables, switching regulator harmonics, differential pair skew, and more. Its 45 rule checks run on the schematic and PCB analyzer output, using geometric checks and analytical emission formulas (Ott, Paul, Bogatin). With `--spice-enhanced` and a simulator, the PDN impedance check runs an AC sweep of the same network (PDN findings stay heuristic) — otherwise analytical models are used.
 
 ```
 EMC risk score: 68.5/100
