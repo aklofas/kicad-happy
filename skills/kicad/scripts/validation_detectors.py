@@ -1849,7 +1849,8 @@ def _across_supply(ctx: AnalysisContext, ref: str, string: list[str], e1: str, e
     sheet can limit that current.  Not so for a rail at or below the string's forward
     voltage (each LED's lowest, by colour), nor for a rail of unknown voltage that only
     connectors, jumpers, test points or mounting holes feed on the sheet into three or more
-    LEDs (a supply off the sheet sets that current)."""
+    LEDs (a supply off the sheet sets that current).  Pins with no anode or cathode name
+    are taken as forward."""
     if len(ctx.ref_pins.get(ref, {})) != 2:
         return False
     rail = next((r for r, g in ((e1, e2), (e2, e1))

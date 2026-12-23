@@ -994,6 +994,11 @@ def _record_library_gaps(components: list[dict], missing: list, projects: list,
                "cache copy used, as KiCad 10's rescue default keeps it")
 
 
+# KiCad 4 libraries number LED either way round, and DIODESCH the other way round
+# from the built-in symbol
+_BUILTIN_POLARITY_UNKNOWN = frozenset({"LED", "DIODESCH"})
+
+
 def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
                              power_rails_config: dict | None = None) -> dict:
     """Parse a KiCad 5 legacy .sch file and return the same structure as analyze_schematic.
@@ -1113,6 +1118,10 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
             if sym_def.get("is_power") and comp.get("type") != "power_symbol":
                 comp["_global_power_part"] = True
             comp["pins"] = compute_pin_positions(comp, {lib_id: sym_def})
+            if sym_def.get("_builtin") and lib_id in _BUILTIN_POLARITY_UNKNOWN:
+                # the built-in pin numbers stand; which one is the anode is not known
+                for pin in comp["pins"]:
+                    pin["name"] = ""
             comp["_unit_count"] = sym_def.get("unit_count", 1)
             comp["_pin_source"] = "builtin" if sym_def.get("_builtin") else _pin_src
             # Store unit-valid pin numbers for pin_nets filtering
