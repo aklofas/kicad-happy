@@ -68,6 +68,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 5 schematics: a library that lies beside the project as `<nickname>.lib` is read when the project's library table has no entry for that nickname; a symbol the project's symbol cache holds under that nickname keeps the cache's definition.
 - KiCad 5 schematics without their libraries: most KiCad 5.1 stock regulators get their stock symbol's pins, unless the part's wires show it was drawn with another symbol.
 - KiCad 4 schematics without their libraries: the built-in symbols used for the library ids `LED` and `DIODESCH` (no library nickname) no longer name their pins A and K, because KiCad 4 libraries number `LED` either way round and `DIODESCH` the other way round from the built-in symbol; where LR-001 judges such an LED drawn straight across a supply, it takes it as forward-biased, whichever way round it is drawn.
+- KiCad 5 schematics: a power symbol with one pin that is not at the symbol's origin now names the net at its pin, when the project's symbol cache holds the symbol under the symbol's library id and the library that the project's table gives for that id, if any, does not define its pin or its power flag differently.
 
 ## v3.0.3 — 2026-12-19
 

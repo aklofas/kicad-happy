@@ -638,7 +638,9 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
 
     Returns:
         (symbols, resolution_info) where resolution_info describes which strategy
-        was used and how many symbols came from parsed vs built-in sources.
+        was used and how many symbols came from parsed vs built-in sources.  A symbol the
+        cache holds is marked ``_in_cache``, whether its definition is the cache's or that of
+        a sym-lib-table library with the same pins.
     """
     base = Path(sch_path)
     base_dir = base.parent
@@ -659,10 +661,16 @@ def _resolve_legacy_libs(sch_path: str, all_sch_lines: dict, missing: list | Non
             theirs = _parse_legacy_lib(str(other.parent / f"{other.stem}-cache.lib"))
             symbols = {name: sym_def for name, sym_def in symbols.items()
                        if theirs.get(name) == sym_def}
+        for sym_def in symbols.values():
+            sym_def["_in_cache"] = True
         # Project libraries the cache does not hold, addressed as nick:name
         table_nicks: set = set()
         for nick, lib_path in _read_sym_lib_table(project_dir, missing, table_nicks):
             for name, sym_def in _parse_legacy_lib(str(lib_path)).items():
+                cached = symbols.get(f"{nick}_{name}")
+                if cached and cached["pins"] == sym_def["pins"]:
+                    # aliases share one definition, and the cache need not hold them all
+                    sym_def = {**sym_def, "_in_cache": True}
                 symbols.setdefault(f"{nick}:{name}", sym_def)
         _add_folder_libs(symbols, project_dir, nicknames - table_nicks)
         # Also add standard library fallbacks for anything missing

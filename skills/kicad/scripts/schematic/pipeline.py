@@ -999,6 +999,22 @@ def _record_library_gaps(components: list[dict], missing: list, projects: list,
 _BUILTIN_POLARITY_UNKNOWN = frozenset({"LED", "DIODESCH"})
 
 
+def _power_symbol_point(comp: dict, lib_symbols: dict) -> dict:
+    """Where a KiCad 5 power symbol names its net: its pin, or the symbol itself (its origin).
+
+    KiCad connects a symbol at its pins only (KiCad 5.1 sch_component.cpp GetNetListItem). The
+    pin is used for a power-flagged symbol with one pin that the project's cache holds under the
+    symbol's own library id: the cache is the copy the sheet was drawn with. Any other library's
+    symbol of that name may have its pin elsewhere.
+    """
+    lib_id = comp.get("lib_id", "")
+    # exact, then as the cache spells it: the order in which the pins were looked up
+    sym_def = lib_symbols.get(lib_id) or lib_symbols.get(lib_id.replace(":", "_")) or {}
+    if sym_def.get("_in_cache") and sym_def["is_power"] and len(sym_def["pins"]) == 1:
+        return comp["pins"][0]
+    return comp
+
+
 def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
                              power_rails_config: dict | None = None) -> dict:
     """Parse a KiCad 5 legacy .sch file and return the same structure as analyze_schematic.
@@ -1160,10 +1176,11 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     power_symbols = []
     for comp in all_components:
         if comp["type"] == "power_symbol":
+            at = _power_symbol_point(comp, lib_symbols)
             ps = {
                 "net_name": comp["value"],
-                "x": comp["x"],
-                "y": comp["y"],
+                "x": at["x"],
+                "y": at["y"],
                 "lib_id": comp["lib_id"],
             }
             if "_sheet" in comp:
