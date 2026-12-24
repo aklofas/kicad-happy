@@ -70,49 +70,49 @@ def _conn_2xN(n):
 _STANDARD_LIB_PINS = {
     # --- Passives (most common: ±150 mils vertical) ---
     "R": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 150 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -150 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 150 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -150 * _M]},
     ],
     "C": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 150 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -150 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 150 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -150 * _M]},
     ],
     "L": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 150 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -150 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 150 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -150 * _M]},
     ],
     "CP": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 150 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -150 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 150 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -150 * _M]},
     ],
     "CP1": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 150 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -150 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 150 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -150 * _M]},
     ],
     "C_Polarized": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 150 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -150 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 150 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -150 * _M]},
     ],
     "INDUCTOR": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 300 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -300 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 300 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -300 * _M]},
     ],
     # --- Small passives (±100 mils vertical) ---
     "C_Small": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 100 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -100 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 100 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -100 * _M]},
     ],
     "R_Small": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 100 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -100 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 100 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -100 * _M]},
     ],
     "L_Small": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [0, 100 * _M]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [0, -100 * _M]},
+        {"number": "1", "name": "", "type": "passive", "offset": [0, 100 * _M]},
+        {"number": "2", "name": "", "type": "passive", "offset": [0, -100 * _M]},
     ],
     "INDUCTOR_SMALL": [
-        {"number": "1", "name": "~", "type": "passive", "offset": [-250 * _M, 0]},
-        {"number": "2", "name": "~", "type": "passive", "offset": [250 * _M, 0]},
+        {"number": "1", "name": "", "type": "passive", "offset": [-250 * _M, 0]},
+        {"number": "2", "name": "", "type": "passive", "offset": [250 * _M, 0]},
     ],
     # --- Diodes (±150 mils horizontal, A=anode K=cathode) ---
     "D": [

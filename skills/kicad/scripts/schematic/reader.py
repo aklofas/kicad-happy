@@ -152,6 +152,9 @@ def extract_lib_symbols(root: list) -> dict:
         pin_num_node = find_first(pin, "number")
         pin_name = str(pin_name_node[1]) if pin_name_node and len(pin_name_node) > 1 and pin_name_node[1] is not None else ""
         pin_num = str(pin_num_node[1]) if pin_num_node and len(pin_num_node) > 1 and pin_num_node[1] is not None else ""
+        # KiCad reads a "~" pin name as empty in files older than 20250318.
+        if tilde_empty and pin_name == "~":
+            pin_name = ""
         # Detect hidden pins — KiCad uses (hide yes) inside pin node
         hidden = has_flag(pin, "hide")
         parsed = {
@@ -166,8 +169,7 @@ def extract_lib_symbols(root: list) -> dict:
                 for c in pin if isinstance(c, list) and len(c) >= 2 and c[0] == "alternate"}
         if alts:
             parsed["_alternates"] = alts
-            # KiCad reads a "~" pin name as empty in files older than 20250318.
-            parsed["_alt_base"] = "" if tilde_empty and pin_name == "~" else pin_name
+            parsed["_alt_base"] = pin_name
         return parsed
 
     def _extract_pins_from_node(node):
