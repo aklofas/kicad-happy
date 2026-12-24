@@ -13,11 +13,13 @@ from functools import cmp_to_key
 from pathlib import Path
 
 from kicad_core.diagnostics import record
+from kicad_core.instances import newer_than_kicad_10
 from kicad_core.sexp import (find_all, get_at, get_value, net_name_escape, parse_file,
                              parse_file_checked)
 from kicad_core.project import (declared_top_level_sheets, empty_input_error, expand_sheet_file,
                                  find_project_settings_file, load_kicad_pro, parse_input_problem,
                                  project_bus_aliases)
+from schematic.connectivity import expand_alias_members
 from schematic.reader import (
     TextVarRegistry,
     extract_components,
@@ -579,3 +581,19 @@ def merge_top_level_sheets(parsed: dict, path: str, *,
             parsed["bus_elements"].setdefault(key, []).extend(items)
         parsed["lib_symbols"].update(sub["lib_symbols"])
     parsed["power_symbols"] = extract_power_symbols(parsed["components"])
+
+
+def nest_bus_aliases(parsed: dict, path: str) -> None:
+    """Give *parsed*, the merged analysis of *path*, the bus aliases KiCad 11 uses, in place, when
+    *path* is in a KiCad 11 format: the project's alias table alone when it has one that is not
+    empty (KiCad 11 then skips the sheets' own aliases, parseBusAlias), and each member that names
+    an alias expanded (expand_alias_members)."""
+    if not newer_than_kicad_10(parsed["file_version"]):
+        return
+    bus = parsed["bus_elements"]
+    pro = load_kicad_pro(path)
+    sch = pro.get("schematic") if isinstance(pro, dict) else None
+    table = sch.get("bus_aliases") if isinstance(sch, dict) else None
+    if isinstance(table, dict) and table:
+        bus["bus_aliases"] = project_bus_aliases(pro)
+    bus["bus_aliases"] = expand_alias_members(bus["bus_aliases"])

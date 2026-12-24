@@ -62,6 +62,7 @@ from schematic.hierarchy import (
     set_instance_paths,
     parse_all_sheets,
     merge_top_level_sheets,
+    nest_bus_aliases,
 )
 from schematic.ic_analysis import (
     analyze_ic_pinouts,
@@ -1547,6 +1548,7 @@ def analyze_schematic(path: str, project_root: str | None = None,
                               variant=variant)
 
     merge_top_level_sheets(parsed, path, diagnostics=pipeline_diagnostics, variant=variant)
+    nest_bus_aliases(parsed, path)
 
     all_components = parsed["components"]
     all_wires = parsed["wires"]

@@ -231,6 +231,48 @@ def expand_bus_name(name, aliases=None, _depth=0):
     return members or None
 
 
+def expand_alias_members(aliases):
+    """Bus aliases as KiCad 11 reads them: a member that names another alias stands for that
+    alias's members (conn_bus.cpp SCHEMA_PARSER::expandMember). The list stays as read when an
+    alias leads back to itself, where KiCad 11 makes no bus of the label, or is defined in two
+    different ways, where the definition KiCad uses depends on the order it loads the sheets in."""
+    table = {}
+    for alias in aliases:
+        if table.setdefault(alias["name"], alias["members"]) != alias["members"]:
+            return aliases
+
+    def alias_key(member):
+        return unescape_string(member).replace("\\ ", " ").strip()
+
+    def named(member):
+        """The aliases *member* names, itself or inside a group."""
+        key = alias_key(member)
+        group = None if key in table else _parse_bus_group(unescape_string(member))
+        return ({key, *group[1]} if group else {key}) & table.keys()
+
+    links = {name: {n for m in members for n in named(m)} for name, members in table.items()}
+
+    def leads_back(name):
+        seen, todo = set(), [name]
+        while todo:
+            new = links[todo.pop()] - seen
+            seen |= new
+            todo.extend(new)
+        return name in seen
+
+    if any(map(leads_back, table)):
+        return aliases
+
+    def flat(members):
+        out = []
+        for member in members:
+            key = alias_key(member)
+            out.extend(flat(table[key]) if key in table else [member])
+        return out
+
+    return [dict(a, members=flat(a["members"])) for a in aliases]
+
+
 def _local_member_names(name, members):
     """A group bus's members without the group prefix (KiCad LocalName)."""
     group = _parse_bus_group(unescape_string(name)) if isinstance(name, str) else None
