@@ -167,8 +167,8 @@ _STANDARD_LIB_PINS = {
     ],
     "Q_PNP_BEC": [
         {"number": "1", "name": "B", "type": "input", "offset": [-200 * _M, 0]},
-        {"number": "2", "name": "E", "type": "passive", "offset": [100 * _M, 200 * _M]},
-        {"number": "3", "name": "C", "type": "passive", "offset": [100 * _M, -200 * _M]},
+        {"number": "2", "name": "E", "type": "passive", "offset": [100 * _M, -200 * _M]},
+        {"number": "3", "name": "C", "type": "passive", "offset": [100 * _M, 200 * _M]},
     ],
     "Q_NMOS_GSD": [
         {"number": "1", "name": "G", "type": "input", "offset": [-200 * _M, 0]},
@@ -177,8 +177,8 @@ _STANDARD_LIB_PINS = {
     ],
     "Q_PMOS_GSD": [
         {"number": "1", "name": "G", "type": "input", "offset": [-200 * _M, 0]},
-        {"number": "2", "name": "S", "type": "passive", "offset": [100 * _M, 200 * _M]},
-        {"number": "3", "name": "D", "type": "passive", "offset": [100 * _M, -200 * _M]},
+        {"number": "2", "name": "S", "type": "passive", "offset": [100 * _M, -200 * _M]},
+        {"number": "3", "name": "D", "type": "passive", "offset": [100 * _M, 200 * _M]},
     ],
     "MOSFET_N": [
         {"number": "1", "name": "G", "type": "input", "offset": [-200 * _M, 0]},
