@@ -12,6 +12,19 @@ from kicad_core.pin_maps import pin_map_override
 from kicad_core.sexp import _iter_properties, find_first, get_at, get_value
 
 
+# The schematic format KiCad 10 writes
+KICAD_10_FORMAT = 20260306
+
+
+def newer_than_kicad_10(file_version) -> bool:
+    """True for a file in a format newer than KiCad 10 writes, which only KiCad 11 can open and
+    which is read by KiCad 11's rules (unreadable versions count as old)."""
+    try:
+        return int(file_version) > KICAD_10_FORMAT
+    except (TypeError, ValueError):
+        return False
+
+
 def tilde_is_empty(file_version) -> bool:
     """True when a ``"~"`` field text means empty: files older than 20250318 (unreadable
     versions count as old)."""

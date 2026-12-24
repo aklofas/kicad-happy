@@ -1,13 +1,19 @@
-"""KiCad 10 schematic rule areas: a symbol whose body or pins touch an area takes the area's
-dnp / in_bom no / on_board no / exclude_from_sim flags, in analyze_schematic and bom_manager.
+"""KiCad 10 schematic rule areas: a symbol whose body, pins or visible field text touch an area
+takes the area's dnp / in_bom no / on_board no / exclude_from_sim flags, in analyze_schematic;
+bom_manager goes by the body and pins alone.
 
 Expected values follow KiCad 10 (SCH_RULE_AREA::RefreshContainedItemsAndDirectives collides
 the area polygon with SCH_SYMBOL::GetBoundingBox; SCH_ITEM::ResolveDNP and its siblings OR
 the area's flags over the symbol's own) and match kicad-cli 10.0.8's netlist on the same
 layouts: body graphics grown by half their stroke, a visible pin's line plus the 15 mil end
 marker around its connection point (none on a no_connect or free pin), touching counts.  A
-symbol whose only overlap with an area is its field text stays fitted here (KiCad counts the
-visible fields; their extents need KiCad's stroke font)."""
+visible field of plain ASCII text in KiCad's stroke font counts by KiCad's text box
+(SCH_FIELD::GetBoundingBox); any other visible field counts by its anchor point, so a symbol
+that only such a text reaches stays fitted here (KiCad marks it).
+
+In a file newer than KiCad 10 writes, the flags of an area that a sheet symbol touches reach the
+sheet's symbols and a design variant can set an area's flags (kicad-cli 11.0.0-rc1 netlists);
+analyze_schematic only."""
 import io, json, os, shutil, sys, tempfile, unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -70,32 +76,36 @@ class _Ids:
         return f"00000000-0000-4000-8000-0a1f{self.n:08d}"
 
 
-def _field(name, text, x, y, hide=False):
+def _field(name, text, x, y, hide=False, font=""):
     h = " (hide yes)" if hide else ""
-    return f'(property "{name}" "{text}" (at {x:.4f} {y:.4f} 90){h} (effects (font (size 1.27 1.27))))'
+    return f'(property "{name}" "{text}" (at {x:.4f} {y:.4f} 90){h} (effects (font{font} (size 1.27 1.27))))'
 
 
 def _part(uid, ref, x, y, *, path, lib_id="Device:R", angle=0, mirror="", desc="Resistor", ref_at=None,
-          dnp="no", in_bom="yes", variant="", pins=("1", "2")):
-    """A placed symbol; its Reference / Value text sits 12 mm away unless *ref_at* says where."""
+          dnp="no", in_bom="yes", variant="", pins=("1", "2"), value="1k", value_at=None, value_hide=False,
+          value_font=""):
+    """A placed symbol; its Reference / Value text sits 12 mm away unless *ref_at* / *value_at*
+    say where."""
     rx, ry = ref_at if ref_at else (x + 12, y + 12)
+    vx, vy = value_at if value_at else (x + 14, y + 14)
     mir = f" (mirror {mirror})" if mirror else ""
     var = f" (variant (name \"A\") {variant})" if variant else ""
     pin_list = " ".join(f'(pin "{p}" (uuid "{uid()}"))' for p in pins)
     return (f'(symbol (lib_id "{lib_id}") (at {x:.4f} {y:.4f} {angle}){mir} (unit 1) (body_style 1)'
             f' (exclude_from_sim no) (in_bom {in_bom}) (on_board yes) (in_pos_files yes) (dnp {dnp})'
-            f' (uuid "{uid()}") {_field("Reference", ref, rx, ry)} {_field("Value", "1k", x + 14, y + 14)}'
+            f' (uuid "{uid()}") {_field("Reference", ref, rx, ry)}'
+            f' {_field("Value", value, vx, vy, value_hide, value_font)}'
             f' {_field("Footprint", FP, x, y, True)} {_field("Datasheet", "", x, y, True)}'
             f' {_field("Description", desc, x, y, True)} {pin_list}'
             f' (instances (project "ra" (path "{path}" (reference "{ref}") (unit 1){var}))))')
 
 
-def _area(uid, pts, **flags):
+def _area(uid, pts, instances="", **flags):
     f = {"exclude_from_sim": "no", "in_bom": "yes", "on_board": "yes", "dnp": "no"}
     f.update(flags)
     xy = " ".join(f"(xy {x} {y})" for x, y in pts)
     return (f'(rule_area (exclude_from_sim {f["exclude_from_sim"]}) (in_bom {f["in_bom"]})'
-            f' (on_board {f["on_board"]}) (dnp {f["dnp"]})'
+            f' (on_board {f["on_board"]}) (dnp {f["dnp"]}){instances}'
             f' (polyline (pts {xy}) (stroke (width 0) (type dash)) (fill (type none)) (uuid "{uid()}")))')
 
 
@@ -103,9 +113,13 @@ def _rect(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
-def _doc(uuid, items, libs=(LIB_R,), root=True):
+# The format KiCad 10 writes, and one KiCad 11 writes
+KICAD_10, KICAD_11 = 20260306, 20261130
+
+
+def _doc(uuid, items, libs=(LIB_R,), root=True, version=KICAD_10):
     tail = '\n(sheet_instances (path "/" (page "1")))' if root else ""
-    return (f'(kicad_sch (version 20260306) (generator "eeschema") (generator_version "10.0")'
+    return (f'(kicad_sch (version {version}) (generator "eeschema") (generator_version "10.0")'
             f' (uuid "{uuid}") (paper "A1")\n(lib_symbols {" ".join(libs)})\n' + "\n".join(items) + f"{tail})\n")
 
 
@@ -123,10 +137,10 @@ class _Sheet(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def write(self, items, libs=(LIB_R,), files=None):
+    def write(self, items, libs=(LIB_R,), files=None, version=KICAD_10):
         path = os.path.join(self.tmp, "ra.kicad_sch")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(_doc(ROOT_UUID, items, libs))
+            f.write(_doc(ROOT_UUID, items, libs, version=version))
         for name, text in (files or {}).items():
             with open(os.path.join(self.tmp, name), "w", encoding="utf-8") as f:
                 f.write(text)
@@ -239,22 +253,70 @@ class RuleAreaFlagsTest(_Sheet):
         self.assertEqual(comps["R31"]["description"], "sim=Excluded from simulation")
         self.assertTrue(is_fitted(comps["R31"]))
 
-    def test_sheet_symbol_in_a_dnp_area_leaves_its_children_fitted(self):
+    def sheet_in_an_area(self, version, **flags):
+        """R81 on a sub-sheet whose sheet symbol lies in an area with *flags*; R82 beside it in
+        the same area."""
         sheet = (f'(sheet (at 360 260) (size 30 30) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no)'
                  f' (uuid "{SHEET_UUID}") (property "Sheetname" "child" (at 360 259 0))'
                  f' (property "Sheetfile" "child.kicad_sch" (at 360 291 0))'
                  f' (instances (project "ra" (path "{self.rp}" (page "2")))))')
         child = _doc(CHILD_UUID, [_part(self.uid, "R81", 100, 100, path=f"{self.rp}/{SHEET_UUID}")],
-                     root=False)
-        path = self.write([_area(self.uid, _rect(340, 240, 420, 320), dnp="yes"), sheet,
+                     root=False, version=version)
+        return self.write([_area(self.uid, _rect(340, 240, 420, 320), **flags), sheet,
                            _part(self.uid, "R82", 400, 310, path=self.rp)],
-                          files={"child.kicad_sch": child})
+                          files={"child.kicad_sch": child}, version=version)
+
+    def test_sheet_symbol_in_a_dnp_area_leaves_its_children_fitted(self):
+        path = self.sheet_in_an_area(KICAD_10, dnp="yes")
         comps, _ = self.comps(path)
         self.assertFalse(comps["R81"]["dnp"])
         self.assertTrue(comps["R82"]["dnp"])
         bom = self.bom(path)
         self.assertFalse(bom["R81"]["dnp"])
         self.assertTrue(bom["R82"]["dnp"])
+
+    def test_kicad_11_sheet_symbol_in_an_area_passes_the_flags_to_its_children(self):
+        # kicad-cli 11.0.0-rc1: the netlist marks R81 dnp / exclude_from_bom and leaves it out
+        # when the area is on_board no
+        for flag, value, key, want in (("dnp", "yes", "dnp", True), ("in_bom", "no", "in_bom", False),
+                                       ("on_board", "no", "on_board", False)):
+            with self.subTest(flag=flag):
+                comps, _ = self.comps(self.sheet_in_an_area(KICAD_11, **{flag: value}))
+                self.assertEqual((comps["R81"][key], comps["R82"][key]), (want, want))
+
+    def test_kicad_10_file_keeps_the_sheets_children_out_of_every_area_flag(self):
+        # kicad-cli 10.0.8 on the same sheets in the format KiCad 10 writes
+        for flag, value, key, want in (("dnp", "yes", "dnp", False), ("in_bom", "no", "in_bom", True),
+                                       ("on_board", "no", "on_board", True)):
+            with self.subTest(flag=flag):
+                comps, _ = self.comps(self.sheet_in_an_area(KICAD_10, **{flag: value}))
+                self.assertEqual((comps["R81"][key], comps["R82"][key]), (want, not want))
+
+    def area_with_a_variant(self, version):
+        """R51 in an area at the default flags that variant A makes dnp and in_bom no."""
+        pro = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
+                          "schematic": {"variants": [{"name": "A", "description": "a"}]}})
+        instances = (f' (instances (project "ra" (path "{self.rp}"'
+                     f' (variant (name "A") (dnp yes) (in_bom no)))))')
+        return self.write([_area(self.uid, _rect(150, 250, 200, 300), instances=instances),
+                           _part(self.uid, "R51", 175, 275, path=self.rp),
+                           _part(self.uid, "R52", 175, 320, path=self.rp)],
+                          files={"ra.kicad_pro": pro}, version=version)
+
+    def test_kicad_11_variant_sets_an_areas_flags(self):
+        # kicad-cli 11.0.0-rc1 --variant: R51 is dnp and out of the BOM; without it nothing moves
+        path = self.area_with_a_variant(KICAD_11)
+        comps, _ = self.comps(path, variant="A")
+        self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (True, False))
+        self.assertEqual((comps["R52"]["dnp"], comps["R52"]["in_bom"]), (False, True))
+        comps, _ = self.comps(path)
+        self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (False, True))
+
+    def test_kicad_10_file_ignores_a_variant_on_an_area(self):
+        path = self.area_with_a_variant(KICAD_10)
+        comps, _ = self.comps(path, variant="A")
+        self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (False, True))
+        self.assertFalse(self.bom(path, variant="A")["R51"]["dnp"])
 
     def test_triangle_whose_box_covers_the_part_but_not_its_polygon(self):
         path = self.write([_area(self.uid, [(50, 150), (100, 150), (50, 200)], dnp="yes"),
@@ -273,13 +335,38 @@ class RuleAreaFlagsTest(_Sheet):
                          (False, True, True, "fit="))
         self.assertFalse(self.bom(path)["R51"]["dnp"])
 
-    def test_field_only_overlap_stays_fitted(self):
+    def test_field_only_overlap_marks_the_symbol(self):
         # the body is 4.86 mm right of the area; only the Reference text crosses its edge
         path = self.write([self.dnp_area(),
                            _part(self.uid, "R3", 106, 75, path=self.rp, ref_at=(99.5, 75))])
         comps, _ = self.comps(path)
-        self.assertFalse(comps["R3"]["dnp"])
+        self.assertTrue(comps["R3"]["dnp"])
+        # bom_manager goes by the body and pins
         self.assertFalse(self.bom(path)["R3"]["dnp"])
+
+    def test_field_text_that_reaches_the_area_from_an_anchor_outside_it(self):
+        # Vertical 1.27 mm text is 2.04 mm wide across: anchored 0.3 mm right of the area it
+        # reaches in.  R4's Value is plain ASCII and is laid out; R5's has a character outside
+        # ASCII, R6's an outline font, so each counts by its anchor (KiCad marks all three);
+        # R7's is hidden and R8's text ends 1 mm short of the area.
+        path = self.write([self.dnp_area(),
+                           _part(self.uid, "R4", 106, 55, path=self.rp, value_at=(100.3, 55)),
+                           _part(self.uid, "R5", 106, 65, path=self.rp, value_at=(100.3, 65), value="1k\u03a9"),
+                           _part(self.uid, "R6", 106, 75, path=self.rp, value_at=(100.3, 75),
+                                 value_font=' (face "Arial")'),
+                           _part(self.uid, "R7", 106, 85, path=self.rp, value_at=(99, 85), value_hide=True),
+                           _part(self.uid, "R8", 106, 95, path=self.rp, value_at=(102.1, 95))])
+        comps, _ = self.comps(path)
+        self.assertEqual({r: comps[r]["dnp"] for r in ("R4", "R5", "R6", "R7", "R8")},
+                         {"R4": True, "R5": False, "R6": False, "R7": False, "R8": False})
+
+    def test_field_that_is_not_laid_out_counts_by_its_anchor(self):
+        path = self.write([self.dnp_area(),
+                           _part(self.uid, "R5", 106, 65, path=self.rp, value_at=(99.9, 65), value="1k\u03a9"),
+                           _part(self.uid, "R6", 106, 75, path=self.rp, value_at=(99.9, 75),
+                                 value_font=' (face "Arial")')])
+        comps, _ = self.comps(path)
+        self.assertEqual((comps["R5"]["dnp"], comps["R6"]["dnp"]), (True, True))
 
     def test_variant_that_clears_dnp_keeps_the_area_dnp(self):
         pro = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
@@ -321,6 +408,237 @@ class RuleAreaFlagsTest(_Sheet):
         bom = self.bom(path)
         self.assertEqual({r: bom[r]["dnp"] for r in ("U1", "U2", "U3", "U4")},
                          {"U1": True, "U2": False, "U3": True, "U4": False})
+
+
+# A Value text per row with one edge of its box 0.03 mm inside or outside the edge at 100 mm of
+# the area (50..100, 50..100), the body far outside it: (text, height, width, thickness, justify,
+# text angle, symbol angle, mirror, text x, text y, symbol x, symbol y, dnp in the netlists of
+# kicad-cli 10.0.8, 10.0.9 and 11.0.0-rc1)
+FIELD_SWEEP = [
+    ("1k", 1.27, 1.27, 0, "right", 0, 0, "", 102.43, 52, 130, 52, True),
+    ("1k", 1.27, 1.27, 0, "right", 0, 0, "", 102.49, 54.5, 130, 54.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 0, "", 105.998, 57, 130, 57, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 0, "", 106.058, 59.5, 130, 59.5, False),
+    ("10uF/25V X7R", 1.27, 1.27, 0, "right", 0, 0, "", 114.3437, 62, 130, 62, True),
+    ("10uF/25V X7R", 1.27, 1.27, 0, "right", 0, 0, "", 114.4037, 64.5, 130, 64.5, False),
+    ("Hello, World! (1%)", 1.27, 1.27, 0, "right", 0, 0, "", 117.7908, 67, 130, 67, True),
+    ("Hello, World! (1%)", 1.27, 1.27, 0, "right", 0, 0, "", 117.8508, 69.5, 130, 69.5, False),
+    ("il.il.il", 1.27, 1.27, 0, "right", 0, 0, "", 105.212, 72, 130, 72, True),
+    ("il.il.il", 1.27, 1.27, 0, "right", 0, 0, "", 105.272, 74.5, 130, 74.5, False),
+    ("a b  c", 1.27, 1.27, 0, "right", 0, 0, "", 106.4818, 77, 130, 77, True),
+    ("a b  c", 1.27, 1.27, 0, "right", 0, 0, "", 106.5418, 79.5, 130, 79.5, False),
+    ("WWWW", 2, 1.5, 0.3, "right", 0, 0, "", 107.4272, 82, 130, 82, True),
+    ("WWWW", 2, 1.5, 0.3, "right", 0, 0, "", 107.4872, 84.5, 130, 84.5, False),
+    ("10uF/25V X7R", 2, 1.5, 0.3, "right", 0, 0, "", 117.2844, 87, 130, 87, True),
+    ("10uF/25V X7R", 2, 1.5, 0.3, "right", 0, 0, "", 117.3444, 89.5, 130, 89.5, False),
+    ("1k", 1.27, 1.27, 0, "left", 90, 0, "", 92, 102.43, 92, 130, True),
+    ("1k", 1.27, 1.27, 0, "left", 90, 0, "", 94.5, 102.49, 94.5, 130, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 90, 0, "", 52, 105.998, 52, 142, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 90, 0, "", 54.5, 106.058, 54.5, 142, False),
+    ("Hello, World! (1%)", 1.27, 1.27, 0, "left", 90, 0, "", 57, 117.7908, 57, 142, True),
+    ("Hello, World! (1%)", 1.27, 1.27, 0, "left", 90, 0, "", 59.5, 117.8508, 59.5, 142, False),
+    ("Wg", 1.27, 1.27, 0, "", 0, 0, "", 62, 100.9916, 62, 142, True),
+    ("Wg", 1.27, 1.27, 0, "", 0, 0, "", 64.5, 101.0516, 64.5, 142, False),
+    ("Wg", 1.27, 1.27, 0, "top", 0, 0, "", 67, 100.2669, 67, 142, True),
+    ("Wg", 1.27, 1.27, 0, "top", 0, 0, "", 69.5, 100.3269, 69.5, 142, False),
+    ("Wg", 1.27, 1.27, 0, "bottom", 0, 0, "", 72, 101.7164, 72, 142, True),
+    ("Wg", 1.27, 1.27, 0, "bottom", 0, 0, "", 74.5, 101.7764, 74.5, 142, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 90, "", 100.9916, 77, 142, 77, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 90, "", 101.0516, 79.5, 142, 79.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 90, "", 100.9916, 82, 142, 82, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 90, "", 101.0516, 84.5, 142, 84.5, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 180, "", 105.998, 87, 142, 87, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 180, "", 106.058, 89.5, 142, 89.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 180, "", 99.97, 92, 142, 92, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 180, "", 100.03, 94.5, 142, 94.5, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 270, "", 100.9917, 52, 154, 52, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 270, "", 101.0517, 54.5, 154, 54.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 270, "", 100.9917, 57, 154, 57, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 270, "", 101.0517, 59.5, 154, 59.5, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 0, "x", 99.97, 62, 154, 62, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 0, "x", 100.03, 64.5, 154, 64.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 0, "x", 105.998, 67, 154, 67, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 0, "x", 106.058, 69.5, 154, 69.5, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 0, "y", 105.998, 72, 154, 72, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 0, "y", 106.058, 74.5, 154, 74.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 0, "y", 99.97, 77, 154, 77, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 0, "y", 100.03, 79.5, 154, 79.5, False),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 90, "x", 100.9916, 82, 154, 82, True),
+    ("WWWW", 1.27, 1.27, 0, "left", 0, 90, "x", 101.0516, 84.5, 154, 84.5, False),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 90, "x", 100.9916, 87, 154, 87, True),
+    ("WWWW", 1.27, 1.27, 0, "right", 0, 90, "x", 101.0516, 89.5, 154, 89.5, False),
+]
+
+
+def _swept(uid, ref, row, path):
+    text, height, width, thickness, justify, text_angle, angle, mirror, fx, fy, x, y, _dnp = row
+    thick = f" (thickness {thickness})" if thickness else ""
+    just = f" (justify {justify})" if justify else ""
+    mir = f" (mirror {mirror})" if mirror else ""
+    return (f'(symbol (lib_id "Device:R") (at {x} {y} {angle}){mir} (unit 1) (body_style 1)'
+            f' (exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes) (dnp no) (uuid "{uid()}")'
+            f' (property "Reference" "{ref}" (at {x} {y} 0) (hide yes) (effects (font (size 1.27 1.27))))'
+            f' (property "Value" "{text}" (at {fx} {fy} {text_angle})'
+            f' (effects (font (size {height} {width}){thick}){just}))'
+            f' {_field("Footprint", FP, x, y, True)} {_field("Datasheet", "", x, y, True)}'
+            f' (pin "1" (uuid "{uid()}")) (pin "2" (uuid "{uid()}"))'
+            f' (instances (project "ra" (path "{path}" (reference "{ref}") (unit 1)))))')
+
+
+class FieldTextSweepTest(_Sheet):
+    def test_text_box_edge_matches_kicad_within_30_um(self):
+        items = [self.dnp_area()]
+        items += [_swept(self.uid, f"T{n}", row, self.rp) for n, row in enumerate(FIELD_SWEEP, 1)]
+        comps, _ = self.comps(self.write(items))
+        got = {ref: c["dnp"] for ref, c in comps.items()}
+        self.assertEqual(got, {f"T{n}": row[-1] for n, row in enumerate(FIELD_SWEEP, 1)})
+
+
+# Two units, each a 2 mm square with one pin
+LIB_DUAL = '''(symbol "Test:DUAL" (pin_names (offset 0)) (exclude_from_sim no) (in_bom yes) (on_board yes)
+  (property "Reference" "U" (at 0 2 0)) (property "Value" "DUAL" (at 0 -2 0))
+  (property "Footprint" "" (at 0 0 0) (hide yes)) (property "Datasheet" "" (at 0 0 0) (hide yes))
+  (symbol "DUAL_1_1" (rectangle (start -1 -1) (end 1 1) (stroke (width 0.254) (type default)) (fill (type none)))
+   (pin passive line (at 0 3.81 270) (length 2.54) (name "A") (number "1")))
+  (symbol "DUAL_2_1" (rectangle (start -1 -1) (end 1 1) (stroke (width 0.254) (type default)) (fill (type none)))
+   (pin passive line (at 0 3.81 270) (length 2.54) (name "B") (number "2"))))'''
+
+
+def _lib_box(name, left):
+    """A body from x = *left* to 1 mm, 2 mm high, with one pin to the right."""
+    return (f'(symbol "Test:{name}" (pin_names (offset 0)) (exclude_from_sim no) (in_bom yes) (on_board yes)'
+            f' (property "Reference" "B" (at 0 2 0)) (property "Value" "{name}" (at 0 -2 0))'
+            f' (property "Footprint" "" (at 0 0 0) (hide yes)) (property "Datasheet" "" (at 0 0 0) (hide yes))'
+            f' (symbol "{name}_1_1" (rectangle (start {left} -1) (end 1 1) (stroke (width 0.254) (type default))'
+            f' (fill (type none))) (pin passive line (at 3.54 0 180) (length 2.54) (name "A") (number "1"))))')
+
+
+def _shown(uid, refs, y, text_x, *, paths, field="Reference", stored=None, lib_id="Device:R", x=190, variant=""):
+    """A symbol far right of the area whose one visible field, *field*, is right-justified
+    horizontal text ending at *text_x*.  *refs* are its references on *paths*; the Reference
+    field holds *stored* (the first reference when None) and a Value field under test holds
+    *stored* too."""
+    stored = refs[0] if stored is None else stored
+    hidden = '(hide yes) (effects (font (size 1.27 1.27)))'
+    tested = f'(property "{field}" "{stored}" (at {text_x} {y} 0) (effects (font (size 1.27 1.27)) (justify right)))'
+    other = "Value" if field == "Reference" else "Reference"
+    insts = " ".join(f'(path "{p}" (reference "{r}") (unit 1){variant})' for p, r in zip(paths, refs))
+    return (f'(symbol (lib_id "{lib_id}") (at {x} {y} 0) (unit 1) (body_style 1) (exclude_from_sim no) (in_bom yes)'
+            f' (on_board yes) (in_pos_files yes) (dnp no) (uuid "{uid()}") {tested}'
+            f' (property "{other}" "{refs[0] if other == "Reference" else "V"}" (at {x} {y} 0) {hidden})'
+            f' (property "Footprint" "" (at {x} {y} 0) {hidden}) (property "Datasheet" "" (at {x} {y} 0) {hidden})'
+            f' (pin "1" (uuid "{uid()}")) (instances (project "ra" {insts})))')
+
+
+class ShownTextTest(_Sheet):
+    """The text KiCad shows in a field when it tests the areas.  Each position puts the box of
+    the named text 0.03 mm inside the area's edge at 100 mm; the verdicts are the netlists of
+    kicad-cli 10.0.8, 10.0.9 and 11.0.0-rc1, and a part is marked here only where all the
+    builds that open the file mark it."""
+
+    def dnp(self, path, variant=None):
+        return {ref: c["dnp"] for ref, c in self.comps(path, variant)[0].items()}
+
+    def test_text_with_a_leading_space_counts_by_its_anchor(self):
+        # KiCad's box of " lead" is narrower than the five glyphs
+        path = self.write([self.dnp_area(),
+                           _shown(self.uid, ["X1"], 60, 105.2118, paths=[self.rp], field="Value", stored=" lead")])
+        self.assertEqual(self.dnp(path), {"X1": False})
+
+    def test_top_sheet_reference_is_the_instances_not_the_stored_text(self):
+        path = self.write([self.dnp_area(),
+                           _shown(self.uid, ["R777"], 60, 105.0909, paths=[self.rp], stored="R?"),
+                           _shown(self.uid, ["R779"], 70, 109.8686, paths=[self.rp], stored="LONGREF9")])
+        self.assertEqual(self.dnp(path), {"R777": True, "R779": False})
+
+    def test_unit_letter_counts_only_in_a_file_newer_than_kicad_10_writes(self):
+        # U191's text reaches the area as "U191A", U193's as "U193": KiCad 11 shows the letter,
+        # KiCad 10 does not, and both open a file in KiCad 10's format
+        for version, want in ((KICAD_10, False), (KICAD_11, True)):
+            with self.subTest(version=version):
+                path = self.write([self.dnp_area(),
+                                   _shown(self.uid, ["U191"], 60, 106.24, paths=[self.rp], lib_id="Test:DUAL"),
+                                   _shown(self.uid, ["U193"], 70, 105.1514, paths=[self.rp], lib_id="Test:DUAL")],
+                                  libs=(LIB_R, LIB_DUAL), version=version)
+                self.assertEqual(self.dnp(path), {"U191": want, "U193": True})
+
+    def sub_sheets(self, parts, uuids):
+        sheets = [f'(sheet (at {300 + 40 * n} 200) (size 20 10) (exclude_from_sim no) (in_bom yes) (on_board yes)'
+                  f' (dnp no) (uuid "{uuid}") (property "Sheetname" "s{n}" (at 300 199 0))'
+                  f' (property "Sheetfile" "child.kicad_sch" (at 300 211 0))'
+                  f' (instances (project "ra" (path "{self.rp}" (page "{n + 2}")))))' for n, uuid in enumerate(uuids)]
+        child = _doc(CHILD_UUID, [self.dnp_area()] + parts, libs=(LIB_R, LIB_DUAL), root=False)
+        return self.write(sheets, files={"child.kicad_sch": child})
+
+    def test_sub_sheet_reference_is_its_instances_without_the_unit_letter(self):
+        one = [f"{self.rp}/{SHEET_UUID}"]
+        path = self.sub_sheets([
+            _shown(self.uid, ["RS901"], 60, 106.3004, paths=one, stored="R?"),
+            _shown(self.uid, ["RS904"], 64, 109.8686, paths=one, stored="LONGREF9"),
+            # as "US223A", "US224" and "US225" (0.03 mm outside)
+            _shown(self.uid, ["US223"], 68, 107.4495, paths=one, lib_id="Test:DUAL"),
+            _shown(self.uid, ["US224"], 72, 106.3609, paths=one, lib_id="Test:DUAL"),
+            _shown(self.uid, ["US225"], 76, 106.4209, paths=one, lib_id="Test:DUAL")], [SHEET_UUID])
+        self.assertEqual(self.dnp(path), {"RS901": True, "RS904": False, "US223": False, "US224": True,
+                                          "US225": False})
+
+    def test_reference_on_a_sheet_used_twice_counts_by_its_anchor(self):
+        # KiCad 10 shows the first instance's reference there and KiCad 11 the last one's
+        second = "00000000-0000-4000-8000-0a1f0000005f"
+        path = self.sub_sheets([_shown(self.uid, ["RT231", "RT2319"], 60, 106.0585,
+                                       paths=[f"{self.rp}/{SHEET_UUID}", f"{self.rp}/{second}"])],
+                               [SHEET_UUID, second])
+        self.assertEqual(self.dnp(path), {"RT231": False, "RT2319": False})
+
+    def test_variant_text_marks_only_where_both_texts_reach(self):
+        # kicad-cli 11.0.0-rc1 --variant marks a symbol whose box reaches the area with and
+        # without the variant's text; KiCad 10 goes by the text without it
+        pro = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
+                          "schematic": {"variants": [{"name": "A", "description": "a"}]}})
+        longer = ' (variant (name "A") (field (name "Value") (value "LONG-VARIANT-TEXT")))'
+        shorter = ' (variant (name "A") (field (name "Value") (value "1")))'
+
+        def part(ref, y, text_x, stored, variant):
+            return _shown(self.uid, [ref], y, text_x, paths=[self.rp], field="Value", stored=stored, variant=variant)
+        path = self.write([self.dnp_area(),
+                           part("V1", 55, 102.43, "1k", longer),                # "1k" reaches
+                           part("V2", 60, 120.0287, "1k", longer),              # only the variant's text
+                           part("V3", 65, 117.3071, "LONG-BASE-TEXT", shorter),  # only the base text
+                           part("V4", 70, 101.4019, "LONG-BASE-TEXT", shorter),  # "1" reaches
+                           part("V5", 75, 101.4619, "LONG-BASE-TEXT", shorter)],  # "1" is 0.03 mm short
+                          files={"ra.kicad_pro": pro})
+        self.assertEqual(self.dnp(path), {"V1": True, "V2": False, "V3": True, "V4": True, "V5": True})
+        self.assertEqual(self.dnp(path, variant="A"),
+                         {"V1": True, "V2": False, "V3": False, "V4": True, "V5": False})
+
+    def test_alternate_symbol_marks_only_where_both_bodies_reach(self):
+        # kicad-cli 11.0.0-rc1 --variant: the body edge is 0.03 mm inside the area unless noted
+        pro = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
+                          "schematic": {"variants": [{"name": "A", "description": "a"}]}})
+        libs = (LIB_R, _lib_box("BOXS", -1), _lib_box("BOXM", -10), _lib_box("BOXL", -20))
+
+        def part(ref, y, x, base, alt):
+            return _shown(self.uid, [ref], y, x, paths=[self.rp], field="Value", stored="V", x=x,
+                          lib_id=f"Test:{base}", variant=f' (variant (name "A") (symbol_override "Test:{alt}"))'
+                          ).replace("(effects (font (size 1.27 1.27)) (justify right))",
+                                    "(hide yes) (effects (font (size 1.27 1.27)))")
+        path = self.write([self.dnp_area(),
+                           part("B1", 55, 120.097, "BOXS", "BOXL"),   # only the alternate's body
+                           part("B2", 60, 120.097, "BOXL", "BOXS"),   # only the symbol's body
+                           part("B3", 65, 110.097, "BOXL", "BOXM"),
+                           part("B4", 70, 110.097, "BOXM", "BOXL"),
+                           part("B5", 75, 110.157, "BOXL", "BOXM")],  # the alternate's is 0.03 mm short
+                          libs=libs, files={"ra.kicad_pro": pro}, version=KICAD_11)
+        self.assertEqual(self.dnp(path), {"B1": False, "B2": True, "B3": True, "B4": True, "B5": True})
+        self.assertEqual(self.dnp(path, variant="A"),
+                         {"B1": False, "B2": False, "B3": True, "B4": True, "B5": False})
+
+
+class FormatPredicateTest(unittest.TestCase):
+    def test_only_a_file_newer_than_kicad_10_writes_takes_the_kicad_11_reading(self):
+        from kicad_core.instances import newer_than_kicad_10
+        self.assertEqual([newer_than_kicad_10(v) for v in (20260306, 20260307, "20260307", None, "x")],
+                         [False, True, True, False, False])
 
 
 class PlacedBoxTest(unittest.TestCase):

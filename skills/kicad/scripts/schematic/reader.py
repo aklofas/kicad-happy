@@ -14,10 +14,12 @@ from kicad_core.sexp import (find_all, find_first, find_deep, get_value, get_pro
 from kicad_core.classify import classify_component, classify_connector, classify_ic_function
 from kicad_core.fields import DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, pick_field, pick_mpn
 from kicad_core.instances import (alternate_symbol_fields, index_instances, inline_instances,
-                                  instance_variants, resolve_indexed, tilde_is_empty, variant_overrides)
+                                  instance_variants, newer_than_kicad_10, resolve_indexed,
+                                  tilde_is_empty, variant_overrides)
 from kicad_core.pin_maps import lib_pin_maps, pad_map, pin_map_override
 from kicad_core.project import expand_sheet_file
-from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
+from kicad_core.rule_areas import (body_box, field_box, flagged_areas, merge_boxes, placed_box,
+                                   sheet_box, symbol_flags, symbol_transform)
 from kicad_core.model import Component, Pin, SheetData
 from kicad_core.textvars import resolve_text_vars, unescape_text_vars
 
@@ -924,6 +926,34 @@ def _instance_record(sym: list, uuid_val: str, si_by_uuid: dict, root_kiid: str,
     return (sym, index_instances(candidates), si_vf, inline_v, inline_f)
 
 
+def _fields_box(sym: list, shown: dict | None, tilde_empty: bool, transform: tuple):
+    """Box of a placed symbol's visible fields as KiCad has them when it tests the rule areas.
+    *shown* maps a case-folded field name to the text KiCad shows there, None when that is not
+    known; every other field shows its own text (*shown* None: no text is known).  Left out:
+    a name the symbol carries twice (which of the two KiCad keeps depends on its version) and
+    the simulation fields KiCad rewrites when it loads the file."""
+    props = []
+    for child in sym:
+        if isinstance(child, list) and len(child) >= 3 and child[0] == "property":
+            off = 1 if is_keyword(child[1], "private") else 0
+            if len(child) >= 3 + off:
+                props.append((str(child[1 + off]).casefold(), child[2 + off], child))
+    names = [name for name, _token, _node in props]
+    box = None
+    for name, token, node in props:
+        if names.count(name) > 1 or name.startswith(("sim.", "sim_", "spice_")):
+            continue
+        if shown is None:
+            text = None
+        elif name in shown:
+            text = shown[name]
+        else:
+            # KiCad shows a brace escape as its character: the text is laid out only as written
+            text = None if "{" in raw_text(token) else _field(str(token), tilde_empty)
+        box = merge_boxes(box, field_box(node, text, transform))
+    return box
+
+
 def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
                        symbol_instances: dict | None = None, *,
                        instance_path: str | None = None, root_kiid: str = "",
@@ -970,8 +1000,8 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         sym_records = cache.setdefault("symbols", {})
 
     # Rule areas that set a flag reach the symbols they touch (KiCad 10); a design variant may
-    # name an alternate library symbol (KiCad 11)
-    areas = flagged_areas(root)
+    # set an area's flags and name an alternate library symbol (KiCad 11)
+    areas = flagged_areas(root, instance_path, variant)
     lib_nodes = {}
     if areas or variant is not None:
         lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
@@ -1029,6 +1059,9 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         description = mandatory_field(mandatory_property(sym, "Description"), tilde_empty)
         uuid_val = get_value(sym, "uuid") or ""
         overrides = {}
+        # For the rule-area box: the references of the symbol's instances and the fields an
+        # instance replaces
+        instance_refs, replaced = None, set()
 
         if instance_path is not None:
             # Keyed by id() but holding the symbol itself, so a reused id never matches
@@ -1042,9 +1075,12 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
             for got in (si_v, inline_v):
                 if got is not None:
                     value = got[0]
+                    replaced.add("value")
             for got in (si_f, inline_f):
                 if got is not None:
                     footprint = got[0]
+                    replaced.add("footprint")
+            instance_refs = {cand["reference"] for cand in index["by_path"].values()}
             hit = resolve_indexed(index, instance_path, project_name)
             if hit is not None:
                 if hit["reference"]:
@@ -1092,10 +1128,12 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         if tilde_empty:
             _props = {k: _field(v, True) for k, v in _props.items()}
         sym_def = (lib_symbols.get(lib_name) if lib_name else None) or lib_symbols.get(lib_id, {})
-        # A power symbol keeps its own Value: KiCad 10 names its net without the variant (KiCad 11
-        # names it by the variant's or the alternate's Value, conn_facts.cpp)
-        var_fields = {} if sym_def.get("is_power") else overrides.get("fields", {})
-        if overrides.get("symbol_override") and not sym_def.get("is_power"):
+        # A power symbol keeps its own Value in a file of KiCad 10's format: KiCad 10 names its
+        # net without the variant, KiCad 11 by the variant's or the alternate's Value
+        # (conn_facts.cpp)
+        fixed_value = sym_def.get("is_power") and not newer_than_kicad_10(file_version)
+        var_fields = {} if fixed_value else overrides.get("fields", {})
+        if overrides.get("symbol_override") and not fixed_value:
             # The variant's alternate library symbol supplies each field the variant does not
             # set (SCH_SYMBOL::GetFieldText); pins and connectivity stay this symbol's
             var_fields = {**alternate_symbol_fields(lib_nodes, lib_id, overrides["symbol_override"],
@@ -1117,18 +1155,52 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         exclude_from_sim = overrides.get("exclude_from_sim", get_value(sym, "exclude_from_sim") == "yes")
         # The part is classified with this in_bom: an area changes its flags, never what it is
         symbol_in_bom = in_bom
+        unit_count = sum(1 for u in (sym_def.get("unit_pins") or {}) if u > 0)
         if areas:
             # An area adds its flags over the symbol's and its variant's, never clears one
             # (SCH_ITEM::ResolveDNP and ResolveExcludedFrom*)
             lib_node = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(lib_id)
             box = body_box(lib_node, 1 if unit_num is None else unit_num, body_style) if lib_node else None
-            area_flags = symbol_flags(areas, box and placed_box(box, x, y, angle, mirror_x, mirror_y))
+            boxes = [box and placed_box(box, x, y, angle, mirror_x, mirror_y)]
+            if boxes[0]:
+                # KiCad's box of a symbol also covers its visible fields, with the texts they have
+                # when it tests the areas: while the file loads, with no variant
+                # (EESCHEMA_HELPERS::LoadSchematic).  The top sheet's symbols show their
+                # reference, with the unit in KiCad 11 only; a sub-sheet's show the reference of
+                # its first (KiCad 10) or last (KiCad 11) instance, without the unit; KiCad 10
+                # has renumbered the power symbols by then.
+                transform = symbol_transform(angle, mirror_x, mirror_y)
+                shown = dict.fromkeys(replaced)
+                if sym_def.get("is_power"):
+                    shown["reference"] = None
+                elif not instance_uuid:
+                    shown["reference"] = ref + (_sub_reference(unit_num or 1, text_ctx or {})
+                                                if unit_count > 1 and newer_than_kicad_10(file_version)
+                                                else "")
+                else:
+                    shown["reference"] = instance_refs.pop() if len(instance_refs or ()) == 1 else None
+                alt_id = overrides.get("symbol_override")
+                if alt_id or overrides.get("fields"):
+                    # Under a variant KiCad 11 marks the symbol only where an area touches its
+                    # box without the variant and its box with it: the variant's field texts,
+                    # the alternate symbol's body (its field texts are not known here)
+                    var_box, var_shown = boxes[0], None
+                    if alt_id:
+                        var_box = lib_nodes.get(alt_id) and body_box(
+                            lib_nodes[alt_id], 1 if unit_num is None else unit_num, body_style)
+                        var_box = var_box and placed_box(var_box, x, y, angle, mirror_x, mirror_y)
+                    else:
+                        var_shown = {**shown, **{name.casefold(): text
+                                                 for name, text in overrides["fields"].items()}}
+                    boxes.append(var_box and merge_boxes(
+                        var_box, _fields_box(sym, var_shown, tilde_empty, transform)))
+                boxes[0] = merge_boxes(boxes[0], _fields_box(sym, shown, tilde_empty, transform))
+            area_flags = symbol_flags(areas, *boxes)
             if area_flags.get("dnp"):
                 dnp_token = "yes"
             in_bom = in_bom and area_flags.get("in_bom", True)
             on_board = on_board and area_flags.get("on_board", True)
             exclude_from_sim = exclude_from_sim or area_flags.get("exclude_from_sim", False)
-        unit_count = sum(1 for u in (sym_def.get("unit_pins") or {}) if u > 0)
         if text_ctx is not None:
             fields = [(name, var_fields.get(name, text))
                       for name, text in _symbol_fields(sym, value, footprint, tilde_empty)]
@@ -1202,10 +1274,26 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         # Determine component type from reference prefix, lib_id, and lib_symbol flags
         # lib_name is tried first for the lib_symbol lookup (sym_def above)
         is_power_sym = sym_def.get("is_power", False)
-        # A stacked pin ("[1-5]") counts once per contact, as in KiCad's netlist.
+        # Set before the pin map, which moves the groups onto the mapped pads
+        if sym_def.get("_jumper_groups") or sym_def.get("_dup_pin_jumpers"):
+            comp["_jumper_groups"] = (sym_def.get("_jumper_groups", []),
+                                      sym_def.get("_dup_pin_jumpers", False))
+        # KiCad 11 pin maps: the active variant's override, else the symbol's
+        ovr = overrides.get("pin_map_override") or pin_map_override(find_first(sym, "pin_map_override"))
+        if ovr and ovr["mode"] == "delegate":
+            delegates.append((comp, sym_def))
+        elif ovr or sym_def.get("_pin_maps"):
+            if ovr:
+                comp["_pin_ovr"] = ovr
+            _apply_pin_pads(comp, sym_def, ovr)
+        # A stacked pin ("[1-5]") counts once per contact, as in KiCad's netlist; so does a pin
+        # mapped onto a stacked pad in a file newer than KiCad 10 writes (a delegating unit's
+        # map is known only after the loop).
         lib_pins = sym_def.get("pins")
         if lib_pins is not None:
-            lib_pins = [p for p in lib_pins for _ in pin_numbers(p)]
+            pads = comp.get("_pin_pads", {}) if newer_than_kicad_10(file_version) else {}
+            lib_pins = [p for p in lib_pins for n in pin_numbers(p)
+                        for _ in (_expand_stacked(pads[n], True) if n in pads else (n,))]
         comp["type"] = classify_component(ref, lib_id, value, is_power_sym, footprint, in_bom=symbol_in_bom,
                                           description=description, pins=lib_pins)
         # Store ki_keywords for downstream analysis (e.g., P-channel detection)
@@ -1234,17 +1322,6 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         if dropped and comp["value"] == value_texts[-1]:
             comp["_dropped_values"] = dropped
 
-        if sym_def.get("_jumper_groups") or sym_def.get("_dup_pin_jumpers"):
-            comp["_jumper_groups"] = (sym_def.get("_jumper_groups", []),
-                                      sym_def.get("_dup_pin_jumpers", False))
-        # KiCad 11 pin maps: the active variant's override, else the symbol's
-        ovr = overrides.get("pin_map_override") or pin_map_override(find_first(sym, "pin_map_override"))
-        if ovr and ovr["mode"] == "delegate":
-            delegates.append((comp, sym_def))
-        elif ovr or sym_def.get("_pin_maps"):
-            if ovr:
-                comp["_pin_ovr"] = ovr
-            _apply_pin_pads(comp, sym_def, ovr)
         # Compute absolute pin positions
         comp["pins"] = compute_pin_positions(comp, lib_symbols)
         # Store unit-valid pin numbers for pin_nets filtering
@@ -1584,12 +1661,16 @@ def parse_single_sheet(path: str, instance_uuid: str = "",
     missing_sheets = []
     sheet_fields = {}
     base_dir = Path(path).parent
+    # In a file newer than KiCad 10 writes, the flags of a rule area that a sheet symbol touches
+    # reach the sheet's symbols
+    sheet_areas = flagged_areas(root, instance_path, variant) if newer_than_kicad_10(file_version) else []
     for sheet in sorted(find_all(root, "sheet"), key=_sheet_order_key):
         overrides = {}
         if variant is not None and instance_path is not None:
             overrides = variant_overrides(instance_variants(sheet, instance_path), variant,
                                           file_version)
         block = sheet_block_fields(sheet, tilde_empty, overrides)
+        block.update(symbol_flags(sheet_areas, sheet_box(sheet)))
         block["inst_path"] = (instance_uuid + "/" + (get_value(sheet, "uuid") or "")).lower()
         sheet_fields.setdefault(get_value(sheet, "uuid") or "", block)
         # Sheet file property name varies by KiCad version:

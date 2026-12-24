@@ -5,7 +5,7 @@ variant getters) and match kicad-cli 10.0.6 `sch export bom --variant A` on the 
 a variant block of a symbol instance overrides only what it names (dnp, in_bom, on_board,
 fields); a sheet's variant flags reach every symbol below it; before file version 20260306 a
 variant's in_bom is stored with the inverted meaning; without --variant the default variant
-(the symbol's own attributes and fields) is used.  Power nets keep the base Value: KiCad's
+(the symbol's own attributes and fields) is used.  Power nets keep the base Value: KiCad 10's
 connectivity does not apply variants.
 
 A KiCad 11 variant's symbol_override names an alternate library symbol: its non-empty fields
@@ -15,8 +15,8 @@ when the symbol has more than one body style, at least as many body styles
 (SCH_SYMBOL::GetVariantLibSymbol, variant_symbol_utils.cpp); pins and pin names stay the
 symbol's.  The expected fields match kicad-cli-nightly 10.99 `sch export netlist --variant A`
 and `sch export bom --variant A` on the same sheet.  A power symbol keeps its own Value under a
-variant, the KiCad 10 rule; KiCad 11 names the power net by the variant's or the alternate's
-Value instead."""
+variant in a file of the format KiCad 10 writes; in a newer file its net takes the variant's or
+the alternate's Value, as in kicad-cli 11.0.0-rc1's netlist."""
 import io, json, os, shutil, sys, tempfile, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -178,7 +178,7 @@ LIB_K11 = (LIB[:-1] + "\n " + "\n ".join([
 ]) + ")")
 
 
-def write_override_project(tmp):
+def write_override_project(tmp, version=20261025):
     """KiCad 11 variant A: Q10 swaps to Test:Q_NPN_ALT; Q11, Q13, Q14 to alternates whose pins
     differ (pin type, position, an extra pin); Q12 to Test:Q_NPN_ALT with its own Value field;
     Q15 (Test:Q_TWO, two units) to the one-unit Device:Q_NPN; Q16 to Test:Q_NPN_TURNED; Q17 to
@@ -210,7 +210,7 @@ def write_override_project(tmp):
              variant=swap("power:+12V")),
     ]
     with open(os.path.join(tmp, "vt.kicad_sch"), "w", encoding="utf-8") as f:
-        f.write(_doc(ROOT_UUID, 20261025, items, lib=LIB_K11))
+        f.write(_doc(ROOT_UUID, version, items, lib=LIB_K11))
     with open(os.path.join(tmp, "vt.kicad_pro"), "w", encoding="utf-8") as f:
         json.dump({"meta": {"filename": "vt.kicad_pro", "version": 3},
                    "schematic": {"variants": [{"name": "A", "description": "a"}]}}, f)
@@ -240,13 +240,13 @@ class _Project(unittest.TestCase):
         report = _quiet(bom_manager.analyze, Path(path or self.path), recursive=True, variant=variant)
         return {ref: e for e in report["bom"] for ref in e["references"]}
 
-    def override_path(self):
+    def override_path(self, version=20261025):
         k11 = os.path.join(self.tmp, "k11")
         os.makedirs(k11, exist_ok=True)
-        return write_override_project(k11)
+        return write_override_project(k11, version)
 
-    def override_comps(self, variant=None):
-        result = _quiet(analyze_schematic, self.override_path(), variant=variant)
+    def override_comps(self, variant=None, version=20261025):
+        result = _quiet(analyze_schematic, self.override_path(version), variant=variant)
         return {c["reference"]: c for c in result["components"]}, result
 
 
@@ -371,10 +371,18 @@ class AnalyzerVariantTest(_Project):
                 self.assertEqual((comps[ref]["value"], comps[ref]["footprint"], comps[ref]["description"]),
                                  ("Q_NPN", Q_FP, ""))
 
-    def test_power_symbol_keeps_its_value(self):
-        # The KiCad 10 rule: a power net keeps the symbol's own Value under a variant (KiCad 11
-        # names it by the alternate's)
+    def test_power_symbol_keeps_its_value_in_a_kicad_10_file(self):
+        # In the format KiCad 10 writes a power net keeps the symbol's own Value under a variant
+        _comps, result = self.override_comps("A", version=20260306)
+        self.assertIn("+5V", result["nets"])
+        self.assertNotIn("+12V", result["nets"])
+
+    def test_power_symbol_takes_the_alternates_value_in_a_newer_file(self):
+        # kicad-cli 11.0.0-rc1 names the net by the alternate symbol's Value
         _comps, result = self.override_comps("A")
+        self.assertIn("+12V", result["nets"])
+        self.assertNotIn("+5V", result["nets"])
+        _comps, result = self.override_comps()
         self.assertIn("+5V", result["nets"])
         self.assertNotIn("+12V", result["nets"])
 
@@ -385,6 +393,22 @@ class AnalyzerVariantTest(_Project):
                 analyze_schematic_cli.main([self.path, "--variant", "Nope"])
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("unknown variant 'Nope' (the project defines: A)", err.getvalue())
+
+
+class NewerFilePowerValueTest(_Project):
+    """In a file newer than KiCad 10 writes, a variant's Value on a power symbol names its net
+    (kicad-cli 11.0.0-rc1 netlist)."""
+    version = 20261025
+
+    def test_power_net_takes_the_variants_value(self):
+        _comps, result = self.comps("A")
+        self.assertIn("+12V", result["nets"])
+        self.assertNotIn("+5V", result["nets"])
+
+    def test_default_variant_keeps_the_base_value(self):
+        _comps, result = self.comps()
+        self.assertIn("+5V", result["nets"])
+        self.assertNotIn("+12V", result["nets"])
 
 
 class BomManagerVariantTest(_Project):

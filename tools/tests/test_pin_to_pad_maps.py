@@ -102,8 +102,8 @@ def _place(uid, lib_id, ref, x, y, footprint, pins, *, extra="", variant="", uni
     return [text] + labels
 
 
-def _doc(libs, items):
-    return (f'(kicad_sch (version 20261025) (generator "eeschema") (generator_version "10.99")'
+def _doc(libs, items, version=20261025):
+    return (f'(kicad_sch (version {version}) (generator "eeschema") (generator_version "10.99")'
             f' (uuid "{ROOT_UUID}") (paper "A3")\n(lib_symbols {" ".join(libs)})\n' + "\n".join(items)
             + '\n(sheet_instances (path "/" (page "1"))))\n')
 
@@ -142,10 +142,10 @@ class _Sheet(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def write(self, libs, items):
+    def write(self, libs, items, version=20261025):
         path = os.path.join(self.tmp, "pm.kicad_sch")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(_doc(libs, items))
+            f.write(_doc(libs, items, version))
         with open(os.path.join(self.tmp, "pm.kicad_pro"), "w", encoding="utf-8") as f:
             f.write('{"meta": {"filename": "pm.kicad_pro", "version": 3},'
                     ' "schematic": {"variants": [{"description": "alternate", "name": "ALT"}]},'
@@ -262,6 +262,28 @@ class PinToPadMaps(_Sheet):
         self.assertEqual(got["Q1"], {("1", "Q1_B"), ("2", "Q1_C"), ("3,4", "Q1_E"), ("5", "Q1_E")})
         self.assertEqual(got["JP1"], {("A", "JP1_1"), ("B,C", "JP1_1"), ("E", "JP1_3")})
         self.assertFalse([w for w in result.get("pin_coverage_warnings", []) if w["component"] == "Q1"])
+
+    def wide_diode(self, version):
+        """VD1: three pins, E mapped onto the four pads 3 to 6."""
+        lib = _lib("Test:VDX", {1: [_pin("B", Q_PINS["B"], pin_type="input"), _pin("C", Q_PINS["C"]),
+                                    _pin("E", Q_PINS["E"])]},
+                   f'(associated_footprints (footprint "{FP3}" (map "m")))'
+                   ' (pin_maps (pin_map "m" (entry "B" "1") (entry "C" "2") (entry "E" "[3-6]")))')
+        result = self.analyze(self.write((lib,), _place(self.uid, "Test:VDX", "VD1", 40, 40, FP3, Q_PINS),
+                                         version))
+        return self.component(result, "VD1"), self.pins_by_ref(result)["VD1"]
+
+    def test_part_is_classified_by_its_pads(self):
+        # kicad-cli 11.0.0-rc1 lists six nodes for VD1: more contacts than a diode on a VD
+        # reference has
+        vd1, pins = self.wide_diode(20261025)
+        self.assertEqual(len(pins), 6)
+        self.assertEqual(vd1["type"], "other")
+
+    def test_kicad_10_format_part_is_classified_by_its_symbol_pins(self):
+        vd1, pins = self.wide_diode(20260306)
+        self.assertEqual(len(pins), 6)
+        self.assertEqual(vd1["type"], "diode")
 
     def test_variant_without_an_override_keeps_the_symbols(self):
         items = _place(self.uid, "Device:Q_NPN", "Q1", 40, 40, FP1, Q_PINS,

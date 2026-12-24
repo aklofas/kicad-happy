@@ -4,17 +4,19 @@ sets on the symbols of its sheet whose bounding box touches it.
 KiCad (SCH_RULE_AREA::RefreshContainedItemsAndDirectives, SCH_ITEM::ResolveDNP and its
 siblings) ORs an area's flags onto a symbol when the area's polygon collides with the symbol's
 GetBoundingBox(): body graphics grown by half their stroke, visible pins with the end marker of
-a library pin, and the visible fields.  An area never clears a flag the symbol sets, and a sheet
-symbol inside an area passes nothing to the sheet's children (SCH_SHEET_PATH::GetDNP reads the
-sheet's own flag).
+a library pin, and the visible fields.  An area never clears a flag the symbol sets.  In KiCad 10
+a sheet symbol inside an area passes nothing to the sheet's children (SCH_SHEET_PATH::GetDNP
+reads the sheet's own flag); KiCad 11 passes the area's flags down (sheet_box).
 
-The box here is the body and pins part only: field text extents need KiCad's stroke-font
-metrics, so a symbol whose only overlap is a field keeps its own flags (KiCad marks it).  Every
-box here lies inside KiCad's, so an area never reaches a symbol KiCad leaves alone.
+The box here is the body and pins part plus the visible fields: a field of plain ASCII text in
+KiCad's stroke font gets KiCad's text box, any other visible field its anchor point only (an
+outline font's extents need the font file).  Every box here lies inside KiCad's, so an area
+never reaches a symbol KiCad leaves alone.
 """
 import math
 
 from kicad_core.coords import IU_PER_MM
+from kicad_core.instances import instance_variants, newer_than_kicad_10, variant_overrides
 from kicad_core.sexp import find_all, find_first, get_at, get_value, has_flag
 
 # TARGET_PIN_RADIUS (15 mil): a library pin's box covers the end marker around its connection point
@@ -31,19 +33,25 @@ def _points(node) -> list[tuple[float, float]]:
             if isinstance(p, list) and len(p) >= 3 and p[0] == "xy"]
 
 
-def flagged_areas(root: list) -> list[tuple[list[tuple[float, float]], dict]]:
-    """(polygon, flags) of every rule area on the sheet that sets a flag."""
+def flagged_areas(root: list, instance_path: str | None = None,
+                  variant: str | None = None) -> list[tuple[list[tuple[float, float]], dict]]:
+    """(polygon, flags) of every rule area on the sheet that sets a flag.  In a file newer than
+    KiCad 10 writes, design variant *variant* sets an area's dnp / in_bom / exclude_from_sim on
+    the sheet instance *instance_path* (SCH_RULE_AREA::getVariantAttribute; on_board has no
+    per-variant value)."""
     areas = []
+    file_version = get_value(root, "version")
+    by_variant = (variant is not None and instance_path is not None
+                  and newer_than_kicad_10(file_version))
     for node in find_all(root, "rule_area"):
-        flags = {}
-        if get_value(node, "dnp") == "yes":
-            flags["dnp"] = True
-        if get_value(node, "in_bom") == "no":
-            flags["in_bom"] = False
-        if get_value(node, "on_board") == "no":
-            flags["on_board"] = False
-        if get_value(node, "exclude_from_sim") == "yes":
-            flags["exclude_from_sim"] = True
+        own = {"dnp": get_value(node, "dnp") == "yes", "in_bom": get_value(node, "in_bom") != "no",
+               "on_board": get_value(node, "on_board") != "no",
+               "exclude_from_sim": get_value(node, "exclude_from_sim") == "yes"}
+        if by_variant:
+            overrides = variant_overrides(instance_variants(node, instance_path), variant, file_version)
+            own.update((k, overrides[k]) for k in ("dnp", "in_bom", "exclude_from_sim") if k in overrides)
+        # Only the flags an area sets: dnp and exclude_from_sim when true, the other two when false
+        flags = {k: v for k, v in own.items() if v != (k in ("in_bom", "on_board"))}
         # parseSchRuleArea keeps the last polyline it reads
         polylines = find_all(node, "polyline")
         poly = _points(polylines[-1]) if polylines else []
@@ -176,14 +184,126 @@ def body_box(lib_sym: list, unit: int, body_style: int):
     return box
 
 
-def placed_box(box, x, y, angle, mirror_x, mirror_y):
-    """Sheet-frame box of a library box under the symbol's placement (the pin transform of
-    schematic.reader.compute_pin_positions applied to the four corners)."""
+def sheet_box(sheet: list):
+    """Sheet-frame box of a sheet symbol's rectangle, its border width and fields left out (so
+    inside SCH_SHEET::GetBoundingBox); None without a position or size."""
+    at, size = get_at(sheet), find_first(sheet, "size")
+    if not at or not size or len(size) < 3:
+        return None
+    xs, ys = (at[0], at[0] + float(size[1])), (at[1], at[1] + float(size[2]))
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# Advance of each printable ASCII glyph (space first) of KiCad's stroke font in 1/21 of the text
+# width (newstroke_font.cpp: the second minus the first character of a glyph's string)
+_STROKE_ADVANCE = (
+    16, 10, 16, 21, 20, 24, 26, 10, 14, 14, 16, 26, 10, 26, 10, 22, 20, 20, 20, 20, 20, 20, 20, 20,
+    20, 20, 10, 10, 26, 26, 26, 18, 27, 18, 21, 21, 21, 19, 18, 21, 22, 10, 16, 21, 17, 24, 22, 22,
+    21, 22, 21, 20, 16, 22, 18, 24, 20, 18, 20, 14, 14, 14, 12, 16, 8, 19, 19, 18, 19, 18, 12, 19,
+    19, 10, 10, 17, 11, 28, 19, 19, 19, 19, 13, 17, 12, 19, 16, 22, 17, 16, 17, 14, 20, 14, 15)
+# EDA_TEXT::SetTextSize keeps a text size inside TEXT_MIN_SIZE_MM .. TEXT_MAX_SIZE_MM
+_TEXT_SIZE_MM = (0.001, 250.0)
+
+
+def _kiround(v: float) -> int:
+    """KiROUND: half away from zero."""
+    return int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
+
+
+def _stroke_text_size(text: str, width: int, height: int, pen: int):
+    """(width, height) in IU of one line of plain stroke-font text
+    (STROKE_FONT::GetTextAsGlyphs, FONT::StringBoundaryLimits); None for an empty text, one that
+    starts or ends with a space (KiCad's box is narrower), one with a brace (KiCad's escapes,
+    text variables and markup) or a character outside printable ASCII."""
+    if not text or text != text.strip() or "{" in text or "}" in text:
+        return None
+    cursor = 0
+    for ch in text:
+        i = ord(ch) - 32
+        if not 0 <= i < len(_STROKE_ADVANCE):
+            return None
+        cursor += _kiround(width * _STROKE_ADVANCE[i] / 21)
+    grow = 2 * _kiround(pen * 1.5)
+    return cursor - _kiround(width * 0.2) + grow, height + grow
+
+
+def field_box(prop: list, text: str | None, transform: tuple):
+    """Sheet-frame box of one field of a placed symbol (SCH_FIELD::GetBoundingBox over
+    EDA_TEXT::GetTextBox), None for a hidden one.  *text* is the text KiCad shows, None when it
+    is not known; *transform* is the symbol's (x1, y1, x2, y2).  A field KiCad would not lay
+    out as one line of plain ASCII in its stroke font at the size the file gives it yields its
+    anchor point alone, which lies in KiCad's box whatever the font."""
+    effects = find_first(prop, "effects") or []
+    if has_flag(prop, "hide") or has_flag(effects, "hide"):
+        return None
+    at = get_at(prop)
+    if not at:
+        return None
+    anchor = (at[0], at[1], at[0], at[1])
+    font = find_first(effects, "font") or []
+    size = find_first(font, "size")
+    # The last token of each direction counts; the file's default is centred both ways
+    h_just = v_just = "center"
+    for token in (find_first(effects, "justify") or [])[1:]:
+        if token in ("left", "right"):
+            h_just = token
+        elif token in ("top", "bottom"):
+            v_just = token
+        else:
+            h_just = None
+    try:
+        sizes = [float(v) for v in size[1:3]] if size and len(size) >= 3 else []
+        thickness = float(get_value(font, "thickness") or 0)
+    except (TypeError, ValueError):
+        return anchor
+    if (text is None or len(sizes) != 2 or not all(_TEXT_SIZE_MM[0] <= v <= _TEXT_SIZE_MM[1] for v in sizes)
+            or find_first(font, "face") or h_just is None or has_flag(prop, "show_name")
+            or has_flag(font, "bold") or has_flag(font, "italic")):
+        return anchor
+    height, width = (_kiround(v * IU_PER_MM) for v in sizes)
+    # EDA_TEXT::GetEffectiveTextPenWidth
+    pen = _kiround(thickness * IU_PER_MM)
+    if pen <= 1:
+        pen = _kiround(width / 8)
+    pen = min(pen, _kiround(min(width, height) * 0.25))
+    extent = _stroke_text_size(text, width, height, pen)
+    if extent is None:
+        return anchor
+    w, h = extent
+    fudge = _kiround(h * 0.17)
+    h += fudge
+    x0 = 0 if h_just == "left" else -w if h_just == "right" else -(w // 2)
+    y0 = -fudge if v_just == "top" else -h + fudge if v_just == "bottom" else -(h // 2)
+    a = math.radians(at[2])
+    x1, y1, x2, y2 = transform
+    xs, ys = [], []
+    for px, py in ((x0, y0), (x0 + w, y0 + h)):
+        # RotatePoint about the anchor, then the symbol's transform
+        rx, ry = px * math.cos(a) + py * math.sin(a), py * math.cos(a) - px * math.sin(a)
+        xs.append(at[0] + (x1 * rx + y1 * ry) / IU_PER_MM)
+        ys.append(at[1] + (x2 * rx + y2 * ry) / IU_PER_MM)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def symbol_transform(angle, mirror_x, mirror_y) -> tuple:
+    """KiCad's TRANSFORM (x1, y1, x2, y2) of a placed symbol."""
     x1, y1, x2, y2 = _ANGLE_TRANSFORM.get(int(angle) % 360, (1, 0, 0, 1))
     if mirror_x:
         x1, y1, x2, y2 = x1, y1, -x2, -y2
     if mirror_y:
         x1, y1, x2, y2 = -x1, -y1, x2, y2
+    return x1, y1, x2, y2
+
+
+def merge_boxes(a, b):
+    """The box around two boxes; either may be None."""
+    return _merge(a, b)
+
+
+def placed_box(box, x, y, angle, mirror_x, mirror_y):
+    """Sheet-frame box of a library box under the symbol's placement (the pin transform of
+    schematic.reader.compute_pin_positions applied to the four corners)."""
+    x1, y1, x2, y2 = symbol_transform(angle, mirror_x, mirror_y)
     xs, ys = [], []
     for px, py in ((box[0], box[1]), (box[0], box[3]), (box[2], box[1]), (box[2], box[3])):
         xs.append(x + (x1 * px - y1 * py))
@@ -238,12 +358,13 @@ def touches(poly, box) -> bool:
     return _inside(poly, (box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
 
 
-def symbol_flags(areas, box) -> dict:
-    """The flags the areas a placed box touches set: {"dnp": True, "in_bom": False, ...}."""
+def symbol_flags(areas, *boxes) -> dict:
+    """The flags set by the areas that touch every one of the placed *boxes*:
+    {"dnp": True, "in_bom": False, ...}."""
     out = {}
-    if box is None:
+    if not boxes or None in boxes:
         return out
     for poly, flags in areas:
-        if touches(poly, box):
+        if all(touches(poly, box) for box in boxes):
             out.update(flags)
     return out
