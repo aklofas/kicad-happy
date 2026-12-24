@@ -46,6 +46,22 @@ def pin_nets(body):
     return nets
 
 
+def turned_nets(lib_id, pins, matrix):
+    """Pin nets of one part when a labelled wire leaves every point of *pins* ({number: (x, y, dx, dy)}, mil,
+    y up as in a library: the point and the direction away from the body).  Format-derived: a point (x, y)
+    is drawn at (a*x + b*y, c*x + d*y) from the part's position, y down, with *matrix* "a b c d"."""
+    a, b, c, d = (int(v) for v in matrix.split())
+    body = part(lib_id, "U1", 5000, 5000, matrix)
+    for number, (x, y, dx, dy) in pins.items():
+        x1, y1 = 5000 + a * x + b * y, 5000 + c * x + d * y
+        body += wire(x1 + 100 * (a * dx + b * dy), y1 + 100 * (c * dx + d * dy), x1, y1, f"NET{number}")
+    return pin_nets(body)["U1"]
+
+
+# half turn, the two quarter turns, both mirrors, and a quarter turn mirrored
+TURNS = ("-1 0 0 1", "0 -1 -1 0", "0 1 1 0", "-1 0 0 -1", "1 0 0 1", "0 1 -1 0")
+
+
 class BuiltinTransistorRows(unittest.TestCase):
     def test_p_channel_mosfet_source_and_drain(self):
         # high-side switch: source on the supply, above the drain
@@ -74,6 +90,13 @@ class BuiltinTransistorRows(unittest.TestCase):
                         + wire(4700, 3000, 4800, 3000, "ONE") + wire(5100, 3300, 5100, 3200, "TWO")
                         + wire(5100, 2700, 5100, 2800, "THREE"))
                 self.assertEqual(pin_nets(body)["Q1"], {"1": "ONE", "2": "TWO", "3": "THREE"})
+
+    def test_turned_and_mirrored(self):
+        pins = {"1": (-200, 0, -1, 0), "2": (100, -200, 0, -1), "3": (100, 200, 0, 1)}
+        for lib_id in ("Device:Q_PMOS_GSD", "Device:Q_PNP_BEC"):
+            for matrix in TURNS:
+                with self.subTest(lib_id=lib_id, matrix=matrix):
+                    self.assertEqual(turned_nets(lib_id, pins, matrix), {n: f"NET{n}" for n in pins})
 
 
 class OtherBuiltinRows(unittest.TestCase):
