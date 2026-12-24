@@ -84,7 +84,8 @@ def analyze_connectivity(components: list[dict], nets: dict, no_connects: list[d
     single_pin_nets = []
     single_pin_net_findings: list[dict] = []
     for net_name, net_info in nets.items():
-        if len(net_info["pins"]) != 1 or net_info.get("no_connect"):
+        # a stacked pin counts once: ercCheckLabels (KiCad connection_graph.cpp) counts SCH_PIN items
+        if net_info.get("_symbol_pins", len(net_info["pins"])) != 1 or net_info.get("no_connect"):
             continue
         pin = net_info["pins"][0]
         pin_type = (pin.get("pin_type") or "").lower()

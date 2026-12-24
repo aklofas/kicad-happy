@@ -27,6 +27,7 @@ def _nets_for_output(nets):
         info.pop("_nc_touched", None)
         info.pop("_pwr_flags", None)
         info.pop("_nc_on_port", None)
+        info.pop("_symbol_pins", None)
     return nets
 
 
@@ -59,6 +60,8 @@ def _annotate_pin_nets(all_components, nets):
         _comp.pop("_dropped_values", None)
         _comp.pop("_pin_ovr", None)
         _comp.pop("_pin_pads", None)
+        for _pin in _comp.get("pins") or ():
+            _pin.pop("_pin", None)
 
 
 def _flatten_signal_findings(signal_analysis):

@@ -409,6 +409,7 @@ def compute_pin_positions(component: dict, lib_symbols: dict) -> list[Pin]:
         # KiCad 11 pin maps: the pin lands on its pad (several for a stacked pad text)
         pads = component.get("_pin_pads")
         numbers = _expand_stacked(pads[pin_num], True) if pads and pin_num in pads else pin_numbers(pin)
+        first = len(pin_positions)
         for number in numbers:
             entry = {
                 "number": number,
@@ -421,6 +422,9 @@ def compute_pin_positions(component: dict, lib_symbols: dict) -> list[Pin]:
                 entry["hidden"] = True
             if base_name is not None:
                 entry["base_name"] = base_name
+            if len(numbers) > 1:
+                # one symbol pin with several contacts: they share the index of the first
+                entry["_pin"] = first
             pin_positions.append(entry)
 
     return pin_positions

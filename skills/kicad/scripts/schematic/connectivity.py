@@ -882,7 +882,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     nc_pins: list[tuple] = []  # (own key, position key) of each NC-type pin
     # Add component pins. PWR_FLAG is an ERC marker, not a real connection —
     # still register its position so the net gets a has_pwr_flag annotation.
-    for comp in components:
+    for comp_index, comp in enumerate(components):
         pins = comp.get("pins") or []
         # a power symbol with only power-output pins is a PWR_FLAG whatever its Value
         is_pwr_flag = (comp.get("value") == "PWR_FLAG" or comp.get("type") == "power_flag"
@@ -890,7 +890,9 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                            and all(p.get("type") == "power_out" for p in pins)))
         sheet = comp.get("_sheet", 0)
         number_keys: dict[str, list] = {}
-        for pin in pins:
+        for pin_index, pin in enumerate(pins):
+            # the placed symbol's pin; the contacts of a stacked pin share it
+            symbol_pin = (comp_index, pin.get("_pin", pin_index))
             if not is_pwr_flag and pin["type"] in ("no_connect", "unconnected"):
                 # KiCad never joins an NC-type pin to anything at its position
                 # (SCH_PIN::ConnectionPropagatesTo): the pin is a net of its own.
@@ -904,6 +906,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                     "pin_number": pin["number"],
                     "pin_name": pin["name"],
                     "pin_type": pin["type"],
+                    "_pin": symbol_pin,
                 }]
                 nc_pins.append((k, pos))
                 continue
@@ -920,6 +923,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                     "pin_number": pin["number"],
                     "pin_name": pin["name"],
                     "pin_type": pin["type"],
+                    "_pin": symbol_pin,
                 }, sheet)
                 number_keys.setdefault(pin["number"], []).append(k)
         # KiCad 10 jumper symbols join, inside the placed symbol, the pins of each jumper
@@ -1767,6 +1771,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
 
         # Collect pin connections
         pin_connections = []
+        symbol_pins = set()
         for info in all_info:
             if info["source"] == "pin":
                 pin_connections.append({
@@ -1775,6 +1780,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                     "pin_name": info["pin_name"],
                     "pin_type": info["pin_type"],
                 })
+                symbol_pins.add(info["_pin"])
 
         # Keep nets that have pin connections, OR named nets (from labels/power symbols)
         # even without pins — this supports legacy files where pin positions aren't available
@@ -1784,6 +1790,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 "is_local": bool(best) and best[4],
                 "sheet": best[5] if best else 0,
                 "pins": pin_connections,
+                "symbol_pins": len(symbol_pins),
                 "point_count": len([m for m in members if m[0] != "bus"]),
                 "no_connect": has_nc_marker,
                 "has_pwr_flag": has_pwr_flag,
@@ -1841,6 +1848,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             shown = unescape_string(bare)
             if k != shown:
                 entry["display_name"] = shown
+            if e["symbol_pins"] != len(e["pins"]):
+                entry["_symbol_pins"] = e["symbol_pins"]  # a stacked pin lists each contact
             nets[k] = entry
     return nets
 

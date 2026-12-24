@@ -197,6 +197,11 @@ class PinToPadMaps(_Sheet):
         self.assertEqual(q7["pin_nets"]["3"], "Q7_E")
         self.assertEqual(q7["pin_nets"]["4"], "Q7_E")
         self.assertTrue(all(not k.startswith("_pin") for c in result["components"] for k in c))
+        # The stacked pad is one symbol pin, so its net is a single-pin net like the others
+        # (kicad-cli 11.0.0-rc1 ERC reports the label of each)
+        lone = {f["nets"][0]: f["pins"] for f in result["findings"] if f["rule_id"] == "NT-001"}
+        self.assertEqual(lone["Q7_E"], ["Q7.3"])
+        self.assertEqual(len(lone), 3 * len(PM))
 
     def test_symbol_without_maps_keeps_its_numbers(self):
         path = self.write((LIB_Q_PLAIN,), _place(self.uid, "Test:Q_PLAIN", "Q1", 40, 40, FP1, Q_PINS))
