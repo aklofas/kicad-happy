@@ -1963,16 +1963,41 @@ def validate_led_resistors(ctx: AnalysisContext) -> list[dict]:
             # leaves the sheet or is unconnected, or another LED or diode is not judged:
             # there is no model of what drives those ends, so silence does not mean safe.
             if _across_supply(ctx, ref, string, e1, e2):
+                # Polarity is unknown only when the symbol just numbers its pins: a name or a
+                # letter number may state it (+ / -), or say that it conducts both ways (AK / KA).
+                only_numbered = all(
+                    re.fullmatch(r'~|\d*', str(p.get('pin_name') or ''))
+                    and re.fullmatch(r'\d*', str(p.get('pin_number') or ''))
+                    for n in (n1, n2) for p in ctx.nets.get(n, {}).get('pins', []) if p['component'] == ref)
+                if not only_numbered:
+                    severity, confidence, provenance = 'error', lr_confidence, 'deterministic'
+                    summary = f'LED {ref}: no current-limiting resistor found'
+                    description = f'LED {ref} ({part_label(led)}) has no series current-limiting resistor.'
+                    recommendation = 'Add a current-limiting resistor (typically 330R-1k for 3.3V).'
+                    impact = 'LED overcurrent causes failure'
+                else:
+                    severity, confidence, provenance = 'warning', 'heuristic', 'heuristic'
+                    summary = f'LED {ref}: no current-limiting resistor found, polarity unverified'
+                    description = (
+                        f'LED {ref} ({part_label(led)}) has no series current-limiting resistor, and no anode '
+                        f'or cathode name was read from its pins, so its polarity is unverified. If its anode is on '
+                        f'the positive side, nothing on the sheet limits its current and it can burn out. If its '
+                        f'cathode is, it stays dark with up to the full supply voltage across it in reverse, '
+                        f'which can be more than LEDs are usually rated for (check the rating in the datasheet).')
+                    recommendation = (
+                        "Check the symbol's pin numbers against the footprint and the datasheet, and add a "
+                        "series current-limiting resistor (typically 330R-1k for 3.3V).")
+                    impact = 'LED can burn out, or stays dark if it is reversed'
                 findings.append(make_finding(
                     detector='validate_led_resistors', rule_id='LR-001', category='component_integrity',
-                    summary=f'LED {ref}: no current-limiting resistor found',
-                    description=f'LED {ref} ({part_label(led)}) has no series current-limiting resistor.',
-                    severity='error', confidence=lr_confidence, evidence_source=lr_evidence,
+                    summary=summary,
+                    description=description,
+                    severity=severity, confidence=confidence, evidence_source=lr_evidence,
                     components=[ref], nets=[n for n in (n1, n2) if n],
-                    recommendation='Add a current-limiting resistor (typically 330R-1k for 3.3V).',
+                    recommendation=recommendation,
                     fix_params={'type': 'add_component', 'components': [{'type': 'resistor', 'value': '330', 'net_from': n1, 'net_to': n2}], 'basis': 'LED requires series current limiting'},
-                    impact='LED overcurrent causes failure',
-                    provenance=make_provenance('lr_resistor_check', 'deterministic'),
+                    impact=impact,
+                    provenance=make_provenance('lr_resistor_check', provenance),
                     schema_era='v1.4',
                     source=ctx.source,))
             continue

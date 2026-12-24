@@ -1,6 +1,8 @@
 """LED series resistor: LR-001 and the LED audit take the resistor in the LED's own
 current path; rescue-library diodes are not LEDs."""
-import sys, unittest
+import os, sys, tempfile, unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
@@ -59,9 +61,9 @@ class LR001(unittest.TestCase):
 
     def test_resistor_from_the_rail_to_ground_is_not_the_series_resistor(self):
         # D1 sits straight across +3V3/GND; R2 10k elsewhere on +3V3 limits nothing.
-        ctx = _ctx([_led("D1"), _r("R2", "10k")],
-                   {"+3V3": [_p("D1", "2"), _p("R2", "1")],
-                    "GND": [_p("D1", "1"), _p("R2", "2")]}, {"+3V3", "GND"})
+        ctx = _named_ctx([_led("D1"), _r("R2", "10k")],
+                         {"+3V3": [("D1", "2", "A"), ("R2", "1", "")],
+                          "GND": [("D1", "1", "K"), ("R2", "2", "")]}, {"+3V3", "GND"})
         self.assertEqual([f["summary"] for f in _lr(ctx)], ["LED D1: no current-limiting resistor found"])
 
     def test_resistor_to_a_transistor_is_present_and_current_unknown(self):
@@ -455,6 +457,134 @@ class OnlyAShownPathIsJudged(unittest.TestCase):
         self.assertEqual(_lr(rev), [])
 
 
+def _levels(ctx):
+    return [(f["components"], f["severity"], f["confidence"], "polarity unverified" in f["summary"])
+            for f in _lr(ctx)]
+
+
+class PolarityUnverified(unittest.TestCase):
+    """An LED straight across a supply whose symbol gives its pins only numbers is a warning that
+    says so; any other pin name or pin number keeps the result it always had."""
+
+    def _one(self, rail, volts, rail_name, ground_name, rail_pin="2"):
+        ground_pin = "1" if rail_pin == "2" else "2"
+        return _rail_ctx([_led("D1")], {rail: [("D1", rail_pin, rail_name)],
+                                        "GND": [("D1", ground_pin, ground_name)]},
+                         {rail, "GND"}, {rail: volts, "GND": 0})
+
+    def test_unnamed_pins_are_a_warning_either_way_round(self):
+        for rail, volts in (("+5V", 5.0), ("-5V", -5.0)):
+            for rail_pin in ("1", "2"):
+                for name in ("", "~", "1"):
+                    with self.subTest(rail=rail, rail_pin=rail_pin, name=name):
+                        self.assertEqual(_levels(self._one(rail, volts, name, name, rail_pin)),
+                                         [(["D1"], "warning", "heuristic", True)])
+
+    def test_named_pins_keep_error_and_silence(self):
+        error = [(["D1"], "error", "heuristic", False)]
+        for anode, cathode in (("A", "K"), ("ANODE", "CATHODE"), ("a", "C")):
+            for rail, volts, forward, reverse in (("+5V", 5.0, (anode, cathode), (cathode, anode)),
+                                                  ("-5V", -5.0, (cathode, anode), (anode, cathode))):
+                with self.subTest(rail=rail, names=forward):
+                    self.assertEqual(_levels(self._one(rail, volts, *forward)), error)
+                    self.assertEqual(_lr(self._one(rail, volts, *reverse)), [])
+
+    def test_one_readable_name_is_enough(self):
+        error = [(["D1"], "error", "heuristic", False)]
+        self.assertEqual(_levels(self._one("+5V", 5.0, "A", "~")), error)
+        self.assertEqual(_levels(self._one("+5V", 5.0, "", "K")), error)
+        self.assertEqual(_lr(self._one("+5V", 5.0, "K", "")), [])
+
+    def test_bidirectional_led_keeps_its_error(self):
+        """KiCad's LED_Dual_Bidirectional names its pins KA and AK: one of its two LEDs conducts
+        whichever way round it is drawn."""
+        for names in (("KA", "AK"), ("AK", "KA")):
+            with self.subTest(names=names):
+                f = _lr(self._one("+5V", 5.0, *names))
+                self.assertEqual([(x["severity"], x["summary"], x["description"]) for x in f],
+                                 [("error", "LED D1: no current-limiting resistor found",
+                                   "LED D1 (LED_RED) has no series current-limiting resistor.")])
+
+    def test_other_polarity_names_keep_the_error(self):
+        for names in (("+", "-"), ("AN", "CA"), ("A(P)", "K(N)"), ("+", "~")):
+            with self.subTest(names=names):
+                self.assertEqual(_levels(self._one("+5V", 5.0, *names)),
+                                 [(["D1"], "error", "heuristic", False)])
+
+    def test_pins_numbered_by_polarity_keep_the_error(self):
+        for anode, cathode in (("A", "C"), ("A", "K"), ("+", "-")):
+            for name in ("", "~"):
+                with self.subTest(numbers=(anode, cathode), name=name):
+                    ctx = _rail_ctx([_led("D1")], {"+5V": [("D1", anode, name)], "GND": [("D1", cathode, name)]},
+                                    {"+5V", "GND"}, {"+5V": 5.0, "GND": 0})
+                    self.assertEqual(_levels(ctx), [(["D1"], "error", "heuristic", False)])
+
+    def test_text_gives_both_ways_round_as_conditions(self):
+        f = _lr(self._one("+5V", 5.0, "", ""))[0]
+        self.assertIn("If its anode is on the positive side", f["description"])
+        self.assertIn("If its cathode is", f["description"])
+        self.assertIn("pin numbers against the footprint and the datasheet", f["recommendation"])
+        self.assertIn("series current-limiting resistor", f["recommendation"])
+        self.assertEqual(f["provenance"]["confidence"], "heuristic")
+
+    def _string(self, d1, d2):
+        """+5V -> D1 -> D2 -> GND; each LED is (name of its upper pin, name of its lower pin)."""
+        return _rail_ctx([_led("D1"), _led("D2")],
+                         {"+5V": [("D1", "2", d1[0])], "NB": [("D1", "1", d1[1]), ("D2", "2", d2[0])],
+                          "GND": [("D2", "1", d2[1])]}, {"+5V", "GND"}, {"+5V": 5.0, "GND": 0})
+
+    def test_each_led_of_a_string_is_judged_by_its_own_names(self):
+        named, unnamed = ("A", "K"), ("", "")
+
+        def result(d1, d2):
+            return sorted((c[0], sev) for c, sev, _, _ in _levels(self._string(d1, d2)))
+        self.assertEqual(result(unnamed, unnamed), [("D1", "warning"), ("D2", "warning")])
+        self.assertEqual(result(named, unnamed), [("D1", "error"), ("D2", "warning")])
+        self.assertEqual(result(unnamed, named), [("D1", "warning"), ("D2", "error")])
+        # the LED on the rail is named and reversed: the string conducts nothing
+        self.assertEqual(result(("K", "A"), unnamed), [])
+
+    def test_kicad_6_file(self):
+        """End to end: a symbol with unnamed (`~`) pins across +5V and GND power symbols, both
+        ways round; the same drawing with A / K names."""
+        for names, up, want in ((("~", "~"), 0, [("warning", True)]), (("~", "~"), 180, [("warning", True)]),
+                                (("K", "A"), 0, []), (("K", "A"), 180, [("error", False)])):
+            with self.subTest(names=names, angle=up):
+                found = [f for f in _analyze_kicad6(names, up)["findings"] if f.get("rule_id") == "LR-001"]
+                self.assertEqual([(f["severity"], "polarity unverified" in f["summary"]) for f in found], want)
+
+
+def _analyze_kicad6(names, angle):
+    """D1 between +5V (left) and GND (right); pin 1 is on the left at angle 0, on the right at 180."""
+    def pin(kind, num, name, x, turn):
+        return (f'(pin {kind} line (at {x} 0 {turn}) (length 2.54) (name "{name}" (effects (font (size 1 1))))'
+                f' (number "{num}" (effects (font (size 1 1)))))')
+
+    def power(name):
+        return (f'(symbol "power:{name}" (power) (property "Reference" "#PWR" (at 0 0 0))'
+                f' (property "Value" "{name}" (at 0 0 0)) (symbol "{name}_1_1" {pin("power_in", 1, name, 0, 0)}))')
+
+    def placed(lib_id, ref, value, x, turn, n):
+        return (f'(symbol (lib_id "{lib_id}") (at {x} 50.8 {turn}) (unit 1) (in_bom yes) (on_board yes) (dnp no)'
+                f' (uuid "00000000-0000-0000-0000-00000000000{n}")'
+                f' (property "Reference" "{ref}" (at 0 0 0)) (property "Value" "{value}" (at 0 0 0)))')
+    text = ('(kicad_sch (version 20231120) (generator "eeschema")'
+            ' (uuid "00000000-0000-0000-0000-000000000000") (paper "A4") (lib_symbols'
+            ' (symbol "Mine:LED" (property "Reference" "D" (at 0 0 0)) (property "Value" "LED" (at 0 0 0))'
+            f' (symbol "LED_1_1" {pin("passive", 1, names[0], -5.08, 0)} {pin("passive", 2, names[1], 5.08, 180)}))'
+            f' {power("+5V")} {power("GND")})'
+            + placed("Mine:LED", "D1", "LED", 50.8, angle, 1)
+            + placed("power:+5V", "#PWR01", "+5V", 45.72, 0, 2)
+            + placed("power:GND", "#PWR02", "GND", 55.88, 0, 3) + ")")
+    from schematic.pipeline import analyze_schematic
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "t.kicad_sch")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        with redirect_stderr(StringIO()):
+            return analyze_schematic(path)
+
+
 def _parallel(n, ohms="100", anti=False):
     """+12V -> R1 -> node -> n LEDs -> GND; with anti, one more LED the other way round."""
     leds = [_led(f"D{i}") for i in range(1, n + 1)]
@@ -735,8 +865,8 @@ class AddressableLeds(unittest.TestCase):
         self.assertEqual([f for f in audit_led_circuits(ctx, []) if f.get("ref") == "SLED1"], [])
 
     def test_plain_led_without_a_resistor_keeps_its_error(self):
-        ctx = _ctx([_led("D1", "RED")], {"+5V": [_p("D1", "2")], "GND": [_p("D1", "1")]},
-                   {"+5V", "GND"})
+        ctx = _named_ctx([_led("D1", "RED")], {"+5V": [("D1", "2", "A")], "GND": [("D1", "1", "K")]},
+                         {"+5V", "GND"})
         self.assertEqual([f["summary"] for f in _lr(ctx)], ["LED D1: no current-limiting resistor found"])
 
 

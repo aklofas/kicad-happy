@@ -90,15 +90,15 @@ class BuiltinDiodeNames(unittest.TestCase):
         self.assertEqual(d1["_pin_source"], "snapped_to_wire")
         self.assertEqual(d1_pin_names(result), {"1": "", "2": ""})
 
-    def test_led_across_a_supply_is_judged_forward_either_way(self):
+    def test_led_across_a_supply_is_a_polarity_warning_either_way(self):
         # pin 1 is at 3800, pin 2 at 4200: the rail on pin 1, then on pin 2
         for rail_x, ground_x in ((3800, 4200), (4200, 3800)):
             result = analyze(part("LED", "D1", "LED", 4000, "5F000001")
                              + part("+5V", "#PWR01", "+5V", rail_x, "5F000002")
                              + part("GND", "#PWR02", "GND", ground_x, "5F000003"), {"t-cache.lib": POWER})
-            found = [(f["severity"], f["confidence"]) for f in result["findings"]
+            found = [(f["severity"], f["confidence"], "polarity unverified" in f["summary"]) for f in result["findings"]
                      if f.get("rule_id") == "LR-001" and f["components"] == ["D1"]]
-            self.assertEqual(found, [("error", "heuristic")], rail_x)
+            self.assertEqual(found, [("warning", "heuristic", True)], rail_x)
 
 
 if __name__ == "__main__":
