@@ -1,10 +1,11 @@
 """PP-001 and RS-002 on a KiCad 5 schematic that was not read completely: a warning, not an error.
 Either it holds parts with no pins, and such a part may be the missing source or path, or it is a
-sub-sheet read without its project, which may hold them.
+sub-sheet read without its project, which may hold them.  RS-001 (rail has no declared source) is a
+warning on any schematic; with parts that have no pins it is also heuristic.
 
 Oracle: format-derived.  U1.1 (VDD) has only C1 on it, whose other end is the +5V rail (PP-001);
-+3V3 feeds U3 and reaches the source on VBUS only through the open jumper JP1 (RS-002).  X1 is a part
-that no library defines."""
++3V3 feeds U3 and reaches the source on VBUS only through the open jumper JP1 (RS-002).  +1V8 feeds U4
+and nothing sources it (RS-001).  X1 is a part that no library defines."""
 import copy, json, os, sys, tempfile, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -48,6 +49,7 @@ def _part(symbol, ref, x, *nets):
 PP001 = _part("CHIP", "U1", 1000, "CORE", "GND") + _part("CAP", "C1", 2000, "CORE", "+5V")
 RS002 = (_part("CHIP", "U3", 3000, "+3V3", "GND") + _part("SOURCE", "U2", 4000, "VBUS", "GND")
          + _part("SolderJumper_2_Open", "JP1", 5000, "+3V3", "VBUS"))
+RS001 = _part("CHIP", "U4", 7000, "+1V8", "GND")
 UNREAD = _part("NOT_IN_ANY_LIBRARY", "X1", 6000)
 
 
@@ -150,13 +152,53 @@ class LegacyAbsenceSeverity(unittest.TestCase):
         for rule_id in ("PP-001", "RS-001", "RS-002", "PU-001"):
             found = _only(_run(UNREAD, extra=[_error(rule_id)]), rule_id)
             self.assertEqual(found["severity"], "warning", rule_id)
-            self.assertEqual(found["confidence"], "heuristic" if rule_id == "RS-002" else "deterministic")
+            self.assertEqual(found["confidence"], "heuristic" if rule_id in ("RS-001", "RS-002") else "deterministic")
 
     def test_warning_and_info_records_are_left_alone(self):
         for severity in ("warning", "info"):
             record = {**_error("PP-001"), "severity": severity}
             found = _only(_run(UNREAD, extra=[record]), "PP-001")
             self.assertEqual((found["severity"], found["description"]), (severity, "As found."))
+
+
+def _confidences(finding):
+    return finding["confidence"], finding["provenance"]["confidence"]
+
+
+class RailSourceConfidence(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.read, cls.unread = _run(RS001), _run(RS001 + UNREAD)
+
+    def test_heuristic_with_an_unread_part(self):
+        self.assertEqual(_confidences(_only(self.unread, "RS-001")), ("heuristic", "heuristic"))
+
+    def test_deterministic_when_every_part_is_read(self):
+        self.assertEqual(_confidences(_only(self.read, "RS-001")), ("deterministic", "deterministic"))
+
+    def test_nothing_else_in_the_finding_changes(self):
+        before, after = copy.deepcopy(_only(self.read, "RS-001")), _only(self.unread, "RS-001")
+        self.assertEqual(before["severity"], "warning")
+        before["confidence"] = before["provenance"]["confidence"] = "heuristic"
+        self.assertEqual(after, before)
+
+    def test_every_severity(self):
+        for severity in ("error", "warning", "info"):
+            found = _only(_run(UNREAD, extra=[{**_error("RS-001"), "severity": severity}]), "RS-001")
+            self.assertEqual(_confidences(found), ("heuristic", "heuristic"), severity)
+
+    def test_other_rules_keep_their_confidence(self):
+        for rule_id in ("PP-001", "RS-002", "RS-003", "PU-001", "VM-001"):
+            found = _only(_run(UNREAD, extra=[{**_error(rule_id), "severity": "warning"}]), rule_id)
+            self.assertEqual(_confidences(found), ("deterministic", "deterministic"), rule_id)
+
+    def test_trust_summary_follows(self):
+        self.assertEqual(self.unread["trust_summary"],
+                         compute_trust_summary(self.unread["findings"], bom=self.unread["bom"]))
+        as_read = copy.deepcopy(self.unread["findings"])
+        _only({"findings": as_read}, "RS-001")["confidence"] = "deterministic"
+        self.assertEqual(self.unread["trust_summary"]["by_confidence"]["heuristic"],
+                         compute_trust_summary(as_read)["by_confidence"]["heuristic"] + 1)
 
 
 def _sheet(name, y=5000):
@@ -205,6 +247,11 @@ class SubSheetReadAlone(unittest.TestCase):
         for target, confidence in (("child", "heuristic"), ("root", "deterministic")):
             found = _only(self._project(target), "RS-002")
             self.assertEqual((found["confidence"], found["provenance"]["confidence"]), (confidence,) * 2)
+
+    def test_rs001_keeps_its_confidence(self):
+        """Read without its project is not the same as unread parts."""
+        for body, confidence in ((RS001, "deterministic"), (RS001 + UNREAD, "heuristic")):
+            self.assertEqual(_confidences(_only(self._project("child", body), "RS-001")), (confidence,) * 2)
 
     def test_both_reasons_in_one_sentence(self):
         for rule_id in ("PP-001", "RS-002"):
@@ -372,6 +419,8 @@ class KiCad6File(unittest.TestCase):
             self.assertEqual(found["severity"], "error")
             self.assertNotIn(NOTE, found["description"])
         self.assertEqual(_only(result, "RS-002")["confidence"], "deterministic")
+        (core,) = [f for f in result["findings"] if f["rule_id"] == "RS-001" and f["nets"] == ["CORE"]]
+        self.assertEqual(_confidences(core), ("deterministic", "deterministic"))
 
 
 if __name__ == "__main__":

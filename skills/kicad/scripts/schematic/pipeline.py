@@ -1619,6 +1619,17 @@ def _lower_absence_errors(result: dict, schematic_path: str) -> None:
             finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
 
 
+def _mark_unread_source_heuristic(result: dict) -> None:
+    """RS-001 (rail has no declared source) is heuristic on a legacy schematic that holds parts with
+    no pins: the source may be one of them.  Mutates *result*."""
+    coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage") or {}
+    if not coverage.get("unresolved"):
+        return
+    for finding in result.get("findings") or []:
+        if finding.get("rule_id") == "RS-001":
+            finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
+
+
 def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecycle: bool,
                      stage: str | None,
                      diagnostics: list | None = None) -> None:
@@ -1780,6 +1791,7 @@ def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecyc
 
     # Before the filters and the rollups below, which count severities and confidences.
     _lower_absence_errors(result, schematic_path)
+    _mark_unread_source_heuristic(result)
 
     from output_filters import apply_output_filters
     apply_output_filters(result, stage)
