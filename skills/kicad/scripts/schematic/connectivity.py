@@ -594,7 +594,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                   bus_elements: dict | None = None,
                   diagnostics: list | None = None,
                   sheet_paths: list[str] | None = None,
-                  kicad5_names: bool = False) -> dict[str, Net]:
+                  kicad5_names: bool = False,
+                  label_ties: list[list] | None = None) -> dict[str, Net]:
     """Build a connectivity map using union-find on coordinates.
 
     Groups all electrically connected points into nets, then names them
@@ -621,6 +622,13 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     ``kicad5_names`` names the nets in the order of KiCad 4.0.3 to 5.1 (see
     ``_kicad5_driver_rank``), for a schematic those versions wrote.  It needs
     ``sheet_paths``: without it every sheet ranks at the root's depth.
+
+    ``label_ties`` lists labels that are one net although nothing drawn joins them (the
+    members of KiCad 5 buses, ``legacy_reader.legacy_bus_ties``).  Each entry is a list of
+    label keys: ``(name, sheet index)`` for what carries that name on one sheet (labels,
+    power symbols, hidden power pins), or a net-wide name (a global label's or a power
+    symbol's, a hierarchical label's or sheet pin's namespaced one).
+    A key no label has is skipped.
     """
     def is_root_sheet(sheet):
         """A top-level sheet: "/" in sheet_paths (a multi-root project has several), else index 0."""
@@ -916,6 +924,10 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     for lbl_name, keys in label_keys.items():
         for j in range(1, len(keys)):
             union(keys[0], keys[j])
+    for tie in label_ties or ():
+        tied = [label_keys[name][0] for name in tie if name in label_keys]
+        for k in tied[1:]:
+            union(tied[0], k)
 
     # Add junctions — also check mid-wire placement
     for junc in junctions:

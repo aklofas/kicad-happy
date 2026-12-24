@@ -47,6 +47,8 @@ from schematic.legacy_reader import (
     _stock_misfits,
     _stock_symbol,
     apply_instance_reference,
+    is_legacy_bus_label,
+    legacy_bus_ties,
     walk_legacy_sheets,
 )
 from kicad_types import (
@@ -1032,6 +1034,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     """
     all_components = []
     all_wires = []
+    all_bus_wires = []
     all_labels = []
     all_junctions = []
     all_no_connects = []
@@ -1042,7 +1045,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
 
     for sheet_path, inst_path, parsed_sheet, human_path in walk_legacy_sheets(
             path, parse_diagnostics, "schematic.pipeline.analyze_legacy_schematic"):
-        components, wires, labels, junctions, no_connects, sub_sheets, lib_lines, _missing = parsed_sheet
+        (components, wires, labels, junctions, no_connects, sub_sheets, lib_lines, _missing,
+         bus_wires) = parsed_sheet
 
         all_sch_lines[sheet_path] = lib_lines
 
@@ -1052,6 +1056,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
             c["_sheet"] = sheet_idx
             c.pop("_fields", None)
         for w in wires:
+            w["_sheet"] = sheet_idx
+        for w in bus_wires:
             w["_sheet"] = sheet_idx
         for lbl in labels:
             lbl["_sheet"] = sheet_idx
@@ -1066,6 +1072,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
 
         all_components.extend(components)
         all_wires.extend(wires)
+        all_bus_wires.extend(bus_wires)
         all_labels.extend(labels)
         all_junctions.extend(junctions)
         all_no_connects.extend(no_connects)
@@ -1194,12 +1201,15 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
     # Generate BOM
     bom = generate_bom(all_components)
 
-    # Build nets from wires + labels + power symbols + component pins
-    nets = build_net_map(all_components, all_wires, all_labels, power_symbols, all_junctions,
-                         all_no_connects,
+    # Build nets from wires + labels + power symbols + component pins.  A KiCad 5 bus label
+    # is no label of its own: it only ties the labels named as its members.
+    nets = build_net_map(all_components, all_wires,
+                         [lbl for lbl in all_labels if not is_legacy_bus_label(lbl)],
+                         power_symbols, all_junctions, all_no_connects,
                          sheet_names=[Path(p).stem for p in sheets_parsed],
                          diagnostics=parse_diagnostics,
-                         sheet_paths=sheet_paths, kicad5_names=True)
+                         sheet_paths=sheet_paths, kicad5_names=True,
+                         label_ties=legacy_bus_ties(all_labels, all_bus_wires, all_junctions))
 
     stats = compute_statistics(all_components, nets, bom, all_wires, all_no_connects)
 

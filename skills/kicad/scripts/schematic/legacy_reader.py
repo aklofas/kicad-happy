@@ -1120,6 +1120,115 @@ def apply_instance_reference(components: list[dict], inst_path: str) -> None:
                     pass
 
 
+# KiCad 5's bus label: a text with no white space that ends in a range
+# (netlist_object.cpp, busLabelRe).  A label's text is stripped when it is read, so white
+# space around it does not count here; KiCad keeps it and reads a plain label.
+_BUS_LABEL = re.compile(r"(\S+)\[(\d+)\.+(\d+)\]\Z")
+
+
+def is_legacy_bus_label(lbl: dict) -> bool:
+    """True for a label or sheet pin whose text KiCad 5 reads as a bus, "D[0..7]"."""
+    return bool(_BUS_LABEL.match(lbl.get("_bare_name") or lbl["name"]))
+
+
+def legacy_bus_ties(labels: list[dict], bus_wires: list[dict], junctions: list[dict]) -> list[list]:
+    """The labels KiCad 5 joins through bus labels, as lists of label keys that are one net.
+
+    KiCad 5 (netlist_object_list.cpp, BuildNetListInfo) turns a bus label "D[0..7]" into one
+    member per index, D0 to D7, and never into a label of its own
+    (netlist_object.cpp, ConvertBusToNetListItems).  Bus lines that share an end point, or
+    that a junction or a bus label lies on, are one bus.  A bus label lying on it, and a bus
+    sheet pin at an end of one of its lines or at a junction on one, put their members on
+    it, and two members of one bus with the same index are one net whatever their names
+    (connectBusLabels).  Apart from that a bus label's member is a label of its name on its
+    sheet, and a global one also joins the global members of that name on every sheet
+    (labelConnect); a sheet pin's member is no label of the sheet the pin is drawn on, it
+    joins the hierarchical label or member of that name in the pin's sheet
+    (sheetLabelConnect).  A bus entry joins nothing.
+
+    A key is ``(name, sheet index)`` for what carries that name on one sheet, or the
+    namespaced name of a hierarchical label or sheet pin, as ``build_net_map`` keys them.
+    """
+    def unions():
+        parent: dict = {}
+
+        def find(a):
+            parent.setdefault(a, a)
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+
+        def union(a, b):
+            parent[find(a)] = find(b)
+
+        return find, union
+
+    # The buses of each sheet.  A node is a line or a point of a sheet.
+    bus_of, join_bus = unions()
+    lines: dict[int, list] = {}  # sheet -> [(end, end, node)]
+    ends = set()  # (sheet, point): where a sheet pin meets a bus
+    for n, w in enumerate(bus_wires):
+        sheet = w.get("_sheet", 0)
+        a = (to_iu(w["x1"]), to_iu(w["y1"]))
+        b = (to_iu(w["x2"]), to_iu(w["y2"]))
+        lines.setdefault(sheet, []).append((a, b, ("line", n)))
+        for pt in (a, b):
+            join_bus((sheet, pt), ("line", n))
+            ends.add((sheet, pt))
+
+    def join_lines_under(sheet, pt):
+        under = [node for a, b, node in lines.get(sheet, ()) if segment_hit_iu(pt, a, b, 0)]
+        for node in under:
+            join_bus((sheet, pt), node)
+        return bool(under)
+
+    for j in junctions:
+        sheet = j.get("_sheet", 0)
+        pt = (to_iu(j["x"]), to_iu(j["y"]))
+        if join_lines_under(sheet, pt):
+            ends.add((sheet, pt))
+    bus_labels = []
+    for lbl in labels:
+        m = _BUS_LABEL.match(lbl.get("_bare_name") or lbl["name"])
+        if m:
+            sheet = lbl.get("_sheet", 0)
+            pt = (to_iu(lbl["x"]), to_iu(lbl["y"]))
+            if lbl.get("_is_sheet_pin"):
+                on_bus = (sheet, pt) in ends
+            else:
+                on_bus = join_lines_under(sheet, pt)
+            bus_labels.append((lbl, m, sheet, pt, on_bus))
+
+    # The members.  A node is a label key, an index of a bus, or a name among the global
+    # members.
+    net_of, join = unions()
+    keys: dict = {}  # the label keys, in the order of the labels
+    for lbl, m, sheet, pt, on_bus in bus_labels:
+        lo, hi = sorted((int(m.group(2)), int(m.group(3))))
+        ns = lbl.get("_hier_ns") or ""
+        for index in range(lo, hi + 1):
+            name = m.group(1) + str(index)
+            nodes = []
+            if not lbl.get("_is_sheet_pin"):
+                nodes.append((name, sheet))
+            # Without a namespace the name alone would be the key of the global labels.
+            if lbl["type"] == "hierarchical_label" and ns:
+                nodes.append(ns + "/" + name)
+            keys.update(dict.fromkeys(nodes))
+            if lbl["type"] == "global_label":
+                nodes.append(("global", name))
+            if on_bus:
+                nodes.append(("bus", bus_of((sheet, pt)), index))
+            for node in nodes[1:]:
+                join(nodes[0], node)
+
+    groups: dict = {}
+    for k in keys:
+        groups.setdefault(net_of(k), []).append(k)
+    return [g for g in groups.values() if len(g) > 1]
+
+
 def walk_legacy_sheets(path: str, diagnostics: list, source: str):
     """Yield ``(sheet_path, inst_path, parsed, human_path)`` for every instance of every
     sheet below the root, breadth first; *parsed* is :func:`_parse_legacy_single_sheet`'s
@@ -1194,10 +1303,10 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
     """Parse a single legacy .sch file and return raw extracted data.
 
     Returns: (components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines,
-    missing_sheets) where sub_sheet_paths is a list of (resolved path, sheet timestamp,
-    sheet name) for $Sheet references, lib_lines is a list of raw 'LIBS:...' lines from the
-    file header, and missing_sheets lists the absolute path of each sheet file named that
-    does not exist.
+    missing_sheets, bus_wires) where sub_sheet_paths is a list of (resolved path, sheet
+    timestamp, sheet name) for $Sheet references, lib_lines is a list of raw 'LIBS:...' lines
+    from the file header, missing_sheets lists the absolute path of each sheet file named
+    that does not exist, and bus_wires holds the bus lines, shaped as wires.
     Sheet pins come back as hierarchical labels carrying ``_sheet_uuid``; a component's
     ``AR`` records come back as ``_ar`` = {upper-cased path: (reference, unit)}.
     """
@@ -1211,6 +1320,7 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
     no_connects = []
     sub_sheet_paths = []
     missing_sheets = []
+    bus_wires = []
 
     MIL_TO_MM = _MIL_MM
     base_dir = Path(path).parent
@@ -1419,6 +1529,19 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
                         "y2": _snap_mil(int(parts[3]) * MIL_TO_MM),
                     })
 
+        # Bus line.  A bus entry ("Entry Wire Line", "Entry Bus Bus") is drawing only in
+        # KiCad 5 and is not read.
+        elif line.split()[:3] == ["Wire", "Bus", "Line"]:
+            # The next line holds the two ends.  A line that is not four integers is left
+            # to be read as what it is.
+            try:
+                x1, y1, x2, y2 = (_snap_mil(int(v) * MIL_TO_MM) for v in lines[i + 1].split())
+            except (IndexError, ValueError):
+                pass
+            else:
+                i += 1
+                bus_wires.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
+
         # Junction / Connection
         elif line.startswith("Connection ~"):
             parts = line.split()
@@ -1480,4 +1603,4 @@ def _parse_legacy_single_sheet(path: str) -> tuple:
     lib_lines = [l.strip() for l in lines if l.strip().startswith("LIBS:")]
 
     return (components, wires, labels, junctions, no_connects, sub_sheet_paths, lib_lines,
-            missing_sheets)
+            missing_sheets, bus_wires)
