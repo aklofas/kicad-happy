@@ -9,7 +9,7 @@ from kicad_core.fields import MANDATORY_STRIP
 from kicad_core.fileio import json_loads
 from kicad_core.textvars import expand_text_vars, resolve_text_vars
 from kicad_core import sexp as _sexp
-from kicad_core.sexp import COORD_PROBLEM, NUMBER_PROBLEM, parse as _sexp_parse, parse_file as _sexp_parse_file, find_all, find_first, get_value
+from kicad_core.sexp import CONFLICT_PROBLEM, COORD_PROBLEM, NUMBER_PROBLEM, parse as _sexp_parse, parse_file as _sexp_parse_file, find_all, find_first, get_value
 
 
 def _recorded_source_file(analysis_json):
@@ -647,6 +647,7 @@ def empty_input_error(path: str, expected: str) -> str | None:
 # (effect when the file is not a KiCad file at all, effect when it parses only in part)
 _INPUT_EFFECTS = {'kicad_sch': ('file not read as a schematic', 'partial sheet analyzed'),
                   'kicad_pcb': ('file not read as a board', 'partial board analyzed')}
+CONFLICT_EFFECT = "file read as it stands, conflict not resolved"
 
 
 def parse_input_problem(path: str, tree, problem: str | None,
@@ -655,7 +656,8 @@ def parse_input_problem(path: str, tree, problem: str | None,
     root is not (``expected`` ...), or the parser's *problem* (see sexp.parse_checked);
     None when it is.  *expected* is 'kicad_sch' or 'kicad_pcb'.  The effect is "points
     read as 0" when the problem starts with an invalid coordinate, "values read as 0" when
-    it starts with an invalid number, else the partial effect."""
+    it starts with an invalid number, CONFLICT_EFFECT when it is a merge conflict, else the
+    partial effect."""
     name = os.path.basename(path)
     not_kicad, partial = _INPUT_EFFECTS[expected]
     head = tree[0] if isinstance(tree, list) and tree else tree
@@ -663,7 +665,8 @@ def parse_input_problem(path: str, tree, problem: str | None,
         return f"{name} is not {_INPUT_KIND[expected]}: it starts with {str(head)[:40]!r}", not_kicad
     if problem:
         effect = ("points read as 0" if problem.startswith(COORD_PROBLEM)
-                  else "values read as 0" if problem.startswith(NUMBER_PROBLEM) else partial)
+                  else "values read as 0" if problem.startswith(NUMBER_PROBLEM)
+                  else CONFLICT_EFFECT if problem.startswith(CONFLICT_PROBLEM) else partial)
         return f"{name}: {problem}", effect
     return None
 

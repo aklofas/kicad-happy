@@ -96,6 +96,15 @@ class LegacyBom(unittest.TestCase):
         self.assertEqual(err.getvalue().count("sheet file gone.sch named in root.sch does not exist"), 1)
         self.assertEqual(err.getvalue().count("missing sheet skipped"), 1)
 
+    def test_merge_conflict_is_one_warning(self):
+        self.write("child.sch", "<<<<<<< HEAD\n" + comp("R2", "5F000010") + "=======\n"
+                   + comp("R3", "5F000011") + ">>>>>>> other\n")
+        root = self.write("root.sch", sheet("5F0000A1", "child.sch") + sheet("5F0000A2", "child.sch"))
+        err = StringIO()
+        with redirect_stderr(err):
+            bom_manager.analyze(root, recursive=True)
+        self.assertEqual(err.getvalue().count("child.sch: unresolved merge conflict markers"), 1)
+
     def test_units_of_one_part_are_one_line(self):
         root = self.write("a.sch",
                           comp("U1", "5F000001", value="", footprint="", unit=1, lib="Device:Q")

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "skills" / "kicad" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from kicad_core.sexp import parse, parse_checked
+from kicad_core.sexp import conflict_problem, parse, parse_checked
 from tools.tests._fixtures import fixture_path, have
 
 SCH = fixture_path("simple-project", "simple.kicad_sch")
@@ -183,6 +183,63 @@ LFS = ("version https://git-lfs.github.com/spec/v1\n"
 BOARD = '(kicad_pcb (version 20240108) (generator "pcbnew") (net 0 "") (net 1 "A"))\n'
 
 
+def conflict_sch(first="<<<<<<< HEAD", last=">>>>>>> other", text=""):
+    """A schematic with *first* and *last* on their own lines around two whole wires."""
+    return (f"(kicad_sch (version 20231120) (generator eeschema) (lib_symbols)\n{first}\n"
+            f"(wire (pts (xy 0 0) (xy 1 1)))\n=======\n(wire (pts (xy 0 0) (xy 2 2)))\n{last}\n{text})\n")
+
+
+class ConflictMarkerTest(unittest.TestCase):
+    """kicad-cli 10.0.8, 10.0.9 and 11.0.0-rc1 refuse a schematic with a balanced conflict."""
+    IN_STRING = '(text "note\n<<<<<<< a\n=======\n>>>>>>> b" (at 1 1 0))\n'
+
+    def problem(self, text):
+        return parse_checked(text)[1]
+
+    def test_both_markers_name_the_first_line(self):
+        want = "unresolved merge conflict markers (<<<<<<< ... >>>>>>>), first at line 2"
+        self.assertEqual(self.problem(conflict_sch()), want)
+        self.assertEqual(self.problem(conflict_sch(text=self.IN_STRING)), want)
+        self.assertEqual(self.problem(conflict_sch("<<<<<<<", ">>>>>>>")), want)
+        self.assertEqual(self.problem(conflict_sch().replace("\n", "\r\n")), want)
+
+    def test_conflict_that_holds_the_closing_parenthesis_of_the_root(self):
+        # the first side closes the root, so the second side is not read
+        text = ('(kicad_pcb (net 0 "")\n<<<<<<< HEAD\n(net 1 "A"))\n=======\n'
+                '(net 1 "A") (net 2 "B"))\n>>>>>>> other\n')
+        tree, problem = parse_checked(text)
+        self.assertEqual([n for n in tree if n[0] == "net"], [["net", "0", ""], ["net", "1", "A"]])
+        self.assertEqual(problem, "unresolved merge conflict markers (<<<<<<< ... >>>>>>>), "
+                                  "first at line 2")
+
+    def test_one_kind_of_marker_is_no_conflict(self):
+        self.assertIsNone(self.problem(conflict_sch(last="")))
+        self.assertIsNone(self.problem(conflict_sch(first="")))
+
+    def test_marker_lines_that_are_not_git_markers(self):
+        for first, last in (("  <<<<<<< HEAD", "  >>>>>>> b"), ("<<<<<<<HEAD", ">>>>>>>b"),
+                            ("<<<<<<<< HEAD", ">>>>>>>> b")):
+            with self.subTest(first=first):
+                self.assertIsNone(self.problem(conflict_sch(first, last)))
+
+    def test_markers_in_a_quoted_string_are_text(self):
+        # the quote in an atom or a comment line opens no string, an escaped one ends none
+        for before in ("", '(x 5")\n', '# a "quote\n', '(text "5\\" ")\n'):
+            with self.subTest(before=before):
+                self.assertIsNone(self.problem(
+                    "(kicad_sch (lib_symbols)\n" + before + self.IN_STRING + ")\n"))
+
+    def test_a_worse_problem_is_kept(self):
+        self.assertEqual(self.problem(conflict_sch(text="(wire (pts\n")),
+                         "the file ends inside an open list")
+        self.assertTrue(self.problem(conflict_sch(text="(junction (at nan 1))\n"))
+                        .startswith("invalid coordinate"))
+
+    def test_legacy_quotes_do_not_pair(self):
+        text = 'F 1 "5"" H\n<<<<<<< HEAD\nF 2 "a" H\n=======\n>>>>>>> b\n'
+        self.assertIn("first at line 2", conflict_problem(text, legacy=True))
+
+
 class CliUnreadableInputTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -220,6 +277,19 @@ class CliUnreadableInputTest(unittest.TestCase):
             _diagnostics(self, "analyze_schematic.py", first, self.tmp, "c.kicad_sch"),
             [_record(SCH_SOURCE, "c.kicad_sch is not a KiCad schematic (.kicad_sch or legacy "
                      ".sch): it starts with '<<<<<<<'", "file not read as a schematic")])
+
+    def test_balanced_merge_conflict_is_reported(self):
+        effect = "file read as it stands, conflict not resolved"
+        board = BOARD.replace('(net 1 "A")', '\n<<<<<<< HEAD\n(net 1 "A")\n=======\n'
+                              '(net 1 "B")\n>>>>>>> other\n')
+        self.assertEqual(
+            _diagnostics(self, "analyze_pcb.py", board, self.tmp, "c.kicad_pcb"),
+            [_record(PCB_SOURCE, "c.kicad_pcb: unresolved merge conflict markers "
+                     "(<<<<<<< ... >>>>>>>), first at line 2", effect)])
+        self.assertEqual(
+            _diagnostics(self, "analyze_schematic.py", conflict_sch(), self.tmp, "c.kicad_sch"),
+            [_record(SCH_SOURCE, "c.kicad_sch: unresolved merge conflict markers "
+                     "(<<<<<<< ... >>>>>>>), first at line 2", effect)])
 
     def test_deep_nesting_is_reported_not_a_crash(self):
         deep = "(" * 3000 + ")" * 3000

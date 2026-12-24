@@ -97,6 +97,34 @@ def net_name_escape(text: str) -> str:
     return text.replace("/", "{slash}").replace("\n", "").replace("\r", "")
 
 
+CONFLICT_PROBLEM = "unresolved merge conflict"
+_MARKER = r"^(<{7}|>{7})(?=\s|\Z)"
+# A marker, or what can hold marker-like text or a quote that opens no string: a comment
+# line, a quoted string and an atom, as _tokenize reads them
+_SEXP_MARKER = re.compile(
+    _MARKER + r'|^[ \t\r\0]*#[^\n]*|"[^"\\]*(?:\\.[^"\\]*)*"?|[^ \t\n\r\0()"][^ \t\n\r\0()]*',
+    re.M | re.S)
+# In a legacy schematic the line after a "Text ..." line is the text itself, unquoted
+_LEGACY_MARKER = re.compile(_MARKER + r"|^[ \t]*Text [^\n]*\n[^\n]*", re.M)
+
+
+def conflict_problem(text: str, legacy: bool = False) -> str | None:
+    """CONFLICT_PROBLEM and the line of the first marker when *text* holds both a
+    ``<<<<<<<`` and a ``>>>>>>>`` line, else None. The markers stand first on their lines;
+    one inside a quoted string does not count. In a *legacy* schematic one on the text line
+    of a text item counts only when another marker stands outside such lines."""
+    if "<<<<<<<" not in text or ">>>>>>>" not in text:
+        return None
+    markers = [m for m in (_LEGACY_MARKER if legacy else _SEXP_MARKER).finditer(text) if m.group(1)]
+    if legacy and markers:
+        # A conflict can split a text item, so that a marker follows its header
+        markers = list(re.finditer(_MARKER, text, re.M))
+    if len({m.group(1) for m in markers}) < 2:
+        return None
+    line = text.count("\n", 0, markers[0].start()) + 1
+    return f"{CONFLICT_PROBLEM} markers (<<<<<<< ... >>>>>>>), first at line {line}"
+
+
 def parse(text: str) -> list:
     """Parse S-expression text into nested Python lists."""
     return parse_checked(text)[0]
@@ -108,8 +136,11 @@ def parse_checked(text: str) -> tuple:
     _MAX_NESTING (the deeper lists are left out). A point whose coordinate is not a finite
     number is read as 0 (see _coerce_point); *problem* then starts with COORD_PROBLEM, or
     carries it after "; " behind a nesting problem. A malformed number in a list of numbers
-    (_NUMBER_HEADS) is read as 0 the same way, with NUMBER_PROBLEM after any of those."""
+    (_NUMBER_HEADS) is read as 0 the same way, with NUMBER_PROBLEM after any of those.
+    Merge-conflict markers (see conflict_problem) are the problem only when there is no other."""
     result, _pos, problem = _parse_tokens(_tokenize(text), 0)
+    if problem is None:
+        problem = conflict_problem(text)
     return result, problem
 
 

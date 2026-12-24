@@ -6,6 +6,7 @@ import os, sys, tempfile, unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
@@ -280,6 +281,84 @@ class LegacyScopeNoteTest(unittest.TestCase):
         r, err = self.run_files({"t.kicad_sch": "(kicad_sch (version 20231120) (generator \"eeschema\"))\n"})
         self.assertEqual([d for d in r["diagnostics"] if d["exception"] == "LegacyAnalysisScope"], [])
         self.assertNotIn("LegacyAnalysisScope", err)
+
+
+class ConflictMarkerTest(unittest.TestCase):
+    """A KiCad 5 sheet file with unresolved merge-conflict markers is reported once."""
+
+    CONFLICT = ("<<<<<<< HEAD\n" + comp("R2", 1000, 1000, "5C000001") + "=======\n"
+                + comp("R3", 1000, 1000, "5C000002") + ">>>>>>> other\n")
+    EFFECT = "file read as it stands, conflict not resolved"
+
+    def run_files(self, files):
+        """(diagnostics as (message, effect) pairs, stderr) of *files*, the first one the root."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in files.items():
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                    f.write(HEAD + body + "$EndSCHEMATC\n")
+            err = StringIO()
+            with redirect_stderr(err):
+                r = analyze_legacy_schematic(os.path.join(tmp, next(iter(files))))
+        return [(d["message"], d["effect"]) for d in r["diagnostics"]], err.getvalue()
+
+    def message(self, name, line=6):
+        return f"{name}: unresolved merge conflict markers (<<<<<<< ... >>>>>>>), first at line {line}"
+
+    def test_sheet_used_twice_gets_one_record_before_the_missing_sheet_and_the_scope_note(self):
+        diags, err = self.run_files({
+            "t.sch": sheet("5A000001", "a1", "a.sch") + sheet("5A000002", "a2", "a.sch"),
+            "a.sch": self.CONFLICT + sheet("5A000003", "gone", "gone.sch")})
+        self.assertEqual(diags[:2], [
+            (self.message("a.sch"), self.EFFECT),
+            ("sheet file gone.sch named in a.sch does not exist", "missing sheet skipped")])
+        self.assertEqual(diags[-1], (_LEGACY_SCOPE, "system-level analyses skipped"))
+        self.assertEqual([d for d in diags if d[1] == self.EFFECT], diags[:1])
+        self.assertEqual(err.count("unresolved merge conflict"), 1)
+
+    def test_each_file_with_a_conflict_gets_its_own_record(self):
+        diags, _err = self.run_files({"t.sch": self.CONFLICT + sheet("5A000001", "a", "a.sch"),
+                                      "a.sch": self.CONFLICT})
+        self.assertEqual([d for d in diags if d[1] == self.EFFECT],
+                         [(self.message("t.sch"), self.EFFECT), (self.message("a.sch"), self.EFFECT)])
+
+    def test_conflict_is_told_before_the_sheet_is_parsed(self):
+        # a marker line inside a wire item can stop the parse with a ValueError
+        with mock.patch("schematic.legacy_reader._parse_legacy_single_sheet",
+                        side_effect=ValueError("stopped")), tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.sch")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(HEAD + self.CONFLICT + "$EndSCHEMATC\n")
+            err = StringIO()
+            with redirect_stderr(err), self.assertRaisesRegex(ValueError, "stopped"):
+                analyze_legacy_schematic(path)
+        self.assertEqual(err.getvalue().count(self.message("t.sch")), 1)
+
+    def test_marker_text_in_text_items_is_no_conflict(self):
+        diags, _err = self.run_files({"t.sch": (
+            "Text Notes 1000 1000 0    50   ~ 0\n<<<<<<< IN\n"
+            "Text Label 1000 2000 0    50   ~ 0\n>>>>>>> OUT\n")})
+        self.assertEqual([d[1] for d in diags], ["system-level analyses skipped"])
+        diags, _err = self.run_files({"t.sch": wire(1, 1, 2, 2) + (
+            "Text Notes 1000 1000 0    50   ~ 0\n<<<<<<< IN, OUT >>>>>>>\n") + wire(3, 3, 4, 4)})
+        self.assertEqual([d[1] for d in diags], ["system-level analyses skipped"])
+
+    def test_conflict_on_one_part_of_a_text_item_is_reported(self):
+        # as git merge leaves them when both branches move, or rename, one label
+        a, b, c = (label(x, 1000, "NET_A").split("\n")[0] + "\n" for x in (1000, 1100, 1200))
+        for name, body, line in (
+                ("moved", f"<<<<<<< HEAD\n{b}=======\n{c}>>>>>>> o\nNET_A\n", 6),
+                ("moved, diff3 style",
+                 f"<<<<<<< HEAD\n{b}||||||| 0123abc\n{a}=======\n{c}>>>>>>> o\nNET_A\n", 6),
+                ("renamed", f"{a}<<<<<<< HEAD\nNET_B\n=======\nNET_C\n>>>>>>> o\n", 7)):
+            with self.subTest(name):
+                diags, _err = self.run_files({"t.sch": body})
+                self.assertEqual(diags[0], (self.message("t.sch", line), self.EFFECT))
+
+    def test_conflict_around_whole_text_items_is_reported(self):
+        diags, _err = self.run_files({"t.sch": (
+            "<<<<<<< HEAD\n" + label(1000, 1000, "A") + "=======\n" + label(1000, 1000, "B")
+            + ">>>>>>> other\n")})
+        self.assertEqual(diags[0], (self.message("t.sch"), self.EFFECT))
 
 
 class NamespaceHelperTest(unittest.TestCase):

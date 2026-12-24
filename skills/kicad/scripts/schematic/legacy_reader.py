@@ -8,12 +8,12 @@ import os
 import re
 from pathlib import Path
 
-from kicad_core.sexp import find_all, net_name_escape, parse_file
+from kicad_core.sexp import conflict_problem, find_all, net_name_escape, parse_file
 from kicad_core.coords import segment_hit_iu, to_iu
 from kicad_core.values import _MIL_MM, snap_to_mil_grid as _snap_mil
 from kicad_core.classify import classify_component
 from kicad_core.diagnostics import record
-from kicad_core.project import legacy_project_roots
+from kicad_core.project import CONFLICT_EFFECT, legacy_project_roots
 from kicad_core.fields import (
     MPN_FIELD_ALIASES_PRIMARY, MPN_FIELD_ALIASES_GENERIC,
     DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, normalize_field_name,
@@ -1235,15 +1235,24 @@ def walk_legacy_sheets(path: str, diagnostics: list, source: str):
     tuple, *human_path* KiCad's readable sheet path ("/", "/Power/": the sheet names below
     the root, each escaped as a net name, between plain separators). A sheet naming one of
     its own ancestors is skipped with one diagnostic, and so is a sheet file that does not
-    exist."""
+    exist. A sheet file with unresolved merge-conflict markers gets one diagnostic."""
     to_parse = [(str(Path(path).resolve()), "", (), "/")]
     parsed = set()
     skipped = set()
+    scanned = set()
     while to_parse:
         sheet_path, inst_path, ancestors, human_path = to_parse.pop(0)
         if (sheet_path, inst_path) in parsed:
             continue
         parsed.add((sheet_path, inst_path))
+        if sheet_path not in scanned:
+            scanned.add(sheet_path)
+            # Before the parse, which a marker line inside a wire item can stop
+            with open(sheet_path, "r", encoding="utf-8", errors="replace") as f:
+                conflict = conflict_problem(f.read(), legacy=True)
+            if conflict:
+                record(diagnostics, source,
+                       ValueError(f"{os.path.basename(sheet_path)}: {conflict}"), CONFLICT_EFFECT)
         result = _parse_legacy_single_sheet(sheet_path)
         yield sheet_path, inst_path, result, human_path
         for missing in result[7]:
