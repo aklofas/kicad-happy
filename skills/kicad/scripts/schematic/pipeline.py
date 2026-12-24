@@ -1148,7 +1148,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
             if sym_def:
                 stock_parts.append(comp)
                 without_pins[id(comp)] = dict(comp)
-        if not sym_def and bare_name == "PWR_FLAG":
+        if not sym_def and bare_name == "PWR_FLAG" and comp["type"] == "power_symbol":
             sym_def = PWR_FLAG_SYMBOL
         if sym_def:
             if sym_def.get("is_power") and comp.get("type") != "power_symbol":

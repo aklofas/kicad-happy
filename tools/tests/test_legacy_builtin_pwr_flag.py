@@ -76,6 +76,14 @@ class BuiltinPwrFlag(unittest.TestCase):
                 self.assertEqual(flagged(result), [])
                 self.assertEqual(len(undriven(result)), 1)
 
+    def test_part_of_that_name_that_is_no_power_symbol_marks_nothing(self):
+        # format-derived: a power symbol's reference starts with "#"
+        for x in (4000, 4100):
+            with self.subTest(x=x):
+                result = analyze(RAIL + part("mylib:PWR_FLAG", "FLG1", "PWR_FLAG", x, 3000))
+                self.assertEqual(flagged(result), [])
+                self.assertEqual(len(undriven(result)), 1)
+
     def test_flag_is_no_net_member_and_no_unread_part(self):
         plain = analyze(RAIL)
         result = analyze(RAIL + part("power:PWR_FLAG", "#FLG01", "PWR_FLAG", 4000, 3000))
