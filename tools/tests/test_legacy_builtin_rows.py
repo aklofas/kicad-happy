@@ -46,20 +46,25 @@ def pin_nets(body):
     return nets
 
 
-def turned_nets(lib_id, pins, matrix):
-    """Pin nets of one part when a labelled wire leaves every point of *pins* ({number: (x, y, dx, dy)}, mil,
-    y up as in a library: the point and the direction away from the body).  Format-derived: a point (x, y)
-    is drawn at (a*x + b*y, c*x + d*y) from the part's position, y down, with *matrix* "a b c d"."""
+def placed(matrix):
+    """Where a library point (x, y), y up, is drawn for a part at 5000, 5000 with *matrix* "a b c d".
+    Format-derived: (a*x + b*y, c*x + d*y) from the part's position, y down."""
     a, b, c, d = (int(v) for v in matrix.split())
-    body = part(lib_id, "U1", 5000, 5000, matrix)
-    for number, (x, y, dx, dy) in pins.items():
-        x1, y1 = 5000 + a * x + b * y, 5000 + c * x + d * y
-        body += wire(x1 + 100 * (a * dx + b * dy), y1 + 100 * (c * dx + d * dy), x1, y1, f"NET{number}")
+    return lambda x, y: (5000 + a * x + b * y, 5000 + c * x + d * y)
+
+
+def turned_nets(lib_id, pins, matrix):
+    """Pin nets of one part when a labelled wire leaves every point of *pins* ({number: (x, y, dx, dy)}, mil:
+    the library point and the direction away from the body)."""
+    at = placed(matrix)
+    body = part(lib_id, "U1", 5000, 5000, matrix) + "".join(
+        wire(*at(x + 100 * dx, y + 100 * dy), *at(x, y), f"NET{number}")
+        for number, (x, y, dx, dy) in pins.items())
     return pin_nets(body)["U1"]
 
 
-# half turn, the two quarter turns, both mirrors, and a quarter turn mirrored
-TURNS = ("-1 0 0 1", "0 -1 -1 0", "0 1 1 0", "-1 0 0 -1", "1 0 0 1", "0 1 -1 0")
+# upright, half turn, the two quarter turns, both mirrors, and a quarter turn mirrored
+TURNS = ("1 0 0 -1", "-1 0 0 1", "0 -1 -1 0", "0 1 1 0", "-1 0 0 -1", "1 0 0 1", "0 1 -1 0")
 
 
 class BuiltinTransistorRows(unittest.TestCase):
@@ -135,6 +140,29 @@ class OtherBuiltinRows(unittest.TestCase):
         nets = pin_nets(body)
         self.assertEqual(nets["SW1"], {"1": "LEFT", "2": "RIGHT"})
         self.assertEqual((nets["RP1"]["1"], nets["RP1"]["8"]), ("FIRST", "EIGHTH"))
+
+    def test_turned_and_mirrored(self):
+        symbols = {
+            "Crystal_GND24": {"1": (-150, 0, -1, 0), "2": (0, 200, 0, 1),
+                              "3": (150, 0, 1, 0), "4": (0, -200, 0, -1)},
+            "R_PACK4": {**{str(i + 1): (-200, 350 - 100 * i, -1, 0) for i in range(4)},
+                        **{str(i + 5): (200, 50 + 100 * i, 1, 0) for i in range(4)}},
+        }
+        for lib_id, pins in symbols.items():
+            for matrix in TURNS:
+                with self.subTest(lib_id=lib_id, matrix=matrix):
+                    self.assertEqual(turned_nets(lib_id, pins, matrix), {n: f"NET{n}" for n in pins})
+
+    def test_push_button_turned_and_mirrored(self):
+        # the wires that end 300 mil from the centre belong to other parts
+        for matrix in TURNS:
+            with self.subTest(matrix=matrix):
+                at = placed(matrix)
+                body = part("SW_Push", "SW1", 5000, 5000, matrix)
+                for number, side in (("1", -1), ("2", 1)):
+                    body += wire(*at(200 * side, 0), *at(200 * side, 150), f"NET{number}")
+                    body += wire(*at(600 * side, 0), *at(300 * side, 0), f"OTHER{number}")
+                self.assertEqual(pin_nets(body)["SW1"], {"1": "NET1", "2": "NET2"})
 
 
 if __name__ == "__main__":
