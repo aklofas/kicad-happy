@@ -75,7 +75,7 @@ Each entry:
 | `nets` | array of strings | No | fnmatch glob patterns for net names. At least one finding net must match at least one pattern. A pattern also matches the name after the sheet path (`/NAME` on the root sheet, `/<sheet>/NAME` below it) and the shown form of an escaped name (`D1/TX` for `D1{slash}TX`). |
 | `reason` | string | No | Human-readable explanation; shown in reports |
 
-**Matching:** `rule_id` must match exactly. If `components` is present, the finding must reference at least one matching component. If `nets` is present, the finding must reference at least one matching net. All present filters must match (AND logic). Patterns use Python `fnmatch` syntax (`*`, `?`, `[seq]`).
+**Matching:** `rule_id` must match exactly. If `components` is present, the finding must reference at least one matching component. If `nets` is present, the finding must reference at least one matching net. A net pattern matches a finding when any of its nets matches, so it silences a finding that lists several nets as a whole. All present filters must match (AND logic). Patterns use Python `fnmatch` syntax (`*`, `?`, `[seq]`).
 
 **Entries missing `rule_id`, that are not objects, or whose `components`/`nets` is not a list of strings are skipped** with a `Warning:` line on stderr.
 

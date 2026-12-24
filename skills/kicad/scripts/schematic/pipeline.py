@@ -1221,7 +1221,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
                          sheet_names=[Path(p).stem for p in sheets_parsed],
                          diagnostics=parse_diagnostics,
                          sheet_paths=sheet_paths, kicad5_names=True,
-                         label_ties=legacy_bus_ties(all_labels, all_bus_wires, all_junctions))
+                         label_ties=legacy_bus_ties(all_labels, all_bus_wires, all_junctions),
+                         sheet_files=sheets_parsed)
 
     stats = compute_statistics(all_components, nets, bom, all_wires, all_no_connects)
 
@@ -1580,7 +1581,7 @@ def analyze_schematic(path: str, project_root: str | None = None,
                          all_no_connects,
                          sheet_names=[Path(p).stem for p in sheets_parsed],
                          bus_elements=merged_bus, diagnostics=pipeline_diagnostics,
-                         sheet_paths=parsed.get("sheet_paths"))
+                         sheet_paths=parsed.get("sheet_paths"), sheet_files=sheets_parsed)
 
     _resolve_pin_net_values(all_components, nets)
 

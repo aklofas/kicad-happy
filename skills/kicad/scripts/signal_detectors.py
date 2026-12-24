@@ -5741,8 +5741,13 @@ def detect_label_aliases(ctx: AnalysisContext) -> list[dict]:
     Reads ``nets[name].labels`` populated by ``build_net_map`` — each entry
     is ``{name, type}`` where ``type`` is one of
     ``global_label / hierarchical_label / label / directive_label``.
+
+    Nets whose labels have the same names and types and are drawn in the same sheet
+    files are one finding that lists them all: the nets of a sheet used several times,
+    and nets that join the same ports of several sheet symbols.
     """
     findings: list[dict] = []
+    drawn: dict[frozenset, list[str]] = {}  # the labels of a net, as drawn -> its nets
     nets = ctx.nets or {}
     for net_name, net_info in nets.items():
         applied = net_info.get("labels") or []
@@ -5768,6 +5773,17 @@ def detect_label_aliases(ctx: AnalysisContext) -> list[dict]:
         if ((is_power_net_name(net_name, None) and net_name not in ctx.pin_guarded_signals)
                 or ctx.is_ground(net_name)):
             continue
+        placed = frozenset((str(lbl.get("_bare_name") or lbl["name"]), lbl["type"],
+                            frozenset(lbl.get("_sheet_name") or ()))
+                           for lbl in cross_sheet if lbl.get("name"))
+        drawn.setdefault(placed, []).append(net_name)
+    for placed, on_nets in drawn.items():
+        names = sorted({name for name, _type, _files in placed})
+        # The net sort_findings lists first, so the text and the finding_id name one net
+        # whatever the order of the sheet instances.
+        net_name = min(on_nets)
+        more = len(on_nets) - 1
+        others = f" and {more} more net{'s' if more > 1 else ''}" if more else ""
         findings.append({
             "detector": "detect_label_aliases",
             "rule_id": "LB-001",
@@ -5775,18 +5791,18 @@ def detect_label_aliases(ctx: AnalysisContext) -> list[dict]:
             "confidence": "deterministic",
             "evidence_source": "topology",
             "category": "labels",
-            "summary": (f"Net {net_name} has multiple global/hierarchical "
+            "summary": (f"Net {net_name}{others} {'have' if more else 'has'} multiple global/hierarchical "
                         f"labels: {', '.join(names)}"),
-            "description": (f"Net {net_name!r} is labelled with multiple "
-                            f"names: {', '.join(names)}. KiCad treats this "
+            "description": (f"Net {net_name!r}{others} {'are each' if more else 'is'} labelled with multiple "
+                            f"names: {', '.join(names)}. KiCad treats {'each' if more else 'this'} "
                             f"as one electrical net, but a future refactor "
                             f"that renames one label without the other "
                             f"silently decouples the two halves."),
             "components": [],
-            "nets": [net_name],
+            "nets": on_nets,
             "pins": [],
             "aliases": names,
-            "label_count": len(cross_sheet),
+            "label_count": len({(name, kind) for name, kind, _files in placed}),
             "recommendation": (
                 "Pick the canonical name and remove the other labels, OR "
                 "document the alias intentionally (e.g. an expressly named "

@@ -845,7 +845,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                   diagnostics: list | None = None,
                   sheet_paths: list[str] | None = None,
                   kicad5_names: bool = False,
-                  label_ties: list[list] | None = None) -> dict[str, Net]:
+                  label_ties: list[list] | None = None,
+                  sheet_files: list[str] | None = None) -> dict[str, Net]:
     """Build a connectivity map using union-find on coordinates.
 
     Groups all electrically connected points into nets, then names them
@@ -880,6 +881,9 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     power symbols, hidden power pins), or a net-wide name (a global label's or a power
     symbol's, a hierarchical label's or sheet pin's namespaced one).
     A key no label has is skipped.
+
+    ``sheet_files`` gives each sheet index the path of its file: a sheet used several times
+    has several indexes and one file.  Without it every index counts as a file of its own.
     """
     def is_root_sheet(sheet):
         """A top-level sheet: "/" in sheet_paths (a multi-root project has several), else index 0."""
@@ -1705,7 +1709,8 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         # sheet_paths it is the sheet index (breadth-first, never deeper for a
         # lower index) and the bare escaped name.
         best = None
-        net_labels_seen: set[tuple[str, str]] = set()
+        net_labels_seen: dict[tuple[str, str], dict] = {}
+        labels_read: set[tuple[str, str]] = set()  # those a label carries, not only a sheet pin
         net_labels: list[dict] = []
         # A bus member names a net that has pins, and only from a sheet where no
         # label or power symbol on the net sits: there the wire's own label drives it.
@@ -1752,11 +1757,18 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                     tie_name = info.get("bare_name") or lbl_name
                     key_tuple = (lbl_name, lbl_type)
                     if lbl_name and key_tuple not in net_labels_seen:
-                        net_labels_seen.add(key_tuple)
-                        entry = {"name": lbl_name, "type": lbl_type}
+                        entry = {"name": lbl_name, "type": lbl_type, "_sheet_name": set()}
                         if info.get("bare_name"):
                             entry["_bare_name"] = info["bare_name"]
+                        net_labels_seen[key_tuple] = entry
                         net_labels.append(entry)
+                    if lbl_name:
+                        # the sheet files the label is drawn in (LB-001)
+                        net_labels_seen[key_tuple]["_sheet_name"].add(
+                            sheet_files[m_sheet] if sheet_files
+                            and 0 <= m_sheet < len(sheet_files) else m_sheet)
+                        if not info.get("is_sheet_pin"):
+                            labels_read.add(key_tuple)
                 else:
                     continue
                 if cand_name:
@@ -1777,6 +1789,11 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                             rest = cand
                     elif best is None or cand[:3] < best[:3]:
                         best = cand
+        # A sheet pin that no label answers (its file is missing, or has no such label) does not
+        # show which file it leads to: its namespaced name keeps its sheet symbol apart.
+        for key_tuple, entry in net_labels_seen.items():
+            if key_tuple not in labels_read:
+                entry["_sheet_name"].add(key_tuple[0])
         best = best or rest
         net_name = best[3] if best else None
 
@@ -1980,7 +1997,7 @@ def _record_near_misses(near_buckets, near_wires, wire_segments, find, sheet_nam
 # labels. They must never reach the user-facing `labels` output. `_sheet` is
 # NOT one of these — it has leaked on every label since before this branch, so
 # stripping it would itself change baseline output.
-_INTERNAL_LABEL_KEYS = ("_bare_name", "_hier_ns", "_is_sheet_pin", "_pin_shape")
+_INTERNAL_LABEL_KEYS = ("_bare_name", "_hier_ns", "_is_sheet_pin", "_pin_shape", "_sheet_name")
 
 
 def _labels_for_output(labels: list[dict]) -> list[dict]:
