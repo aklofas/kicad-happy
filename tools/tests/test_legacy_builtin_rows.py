@@ -1,7 +1,8 @@
 """Pins of built-in symbols on a KiCad 5 schematic whose libraries are missing.
 
-Each drawing is cut from a corpus project: the part as placed there, the wires at its pins, and a
-label with the net's name.  Oracle: the KiCad 5 `.net` of the project."""
+Unless a test says otherwise, a drawing is cut from a corpus project: the part as placed there and
+the wires at its pins, each with a label (nets the project leaves unnamed get a name here).
+Oracle: the KiCad 5 `.net` of the project, for R_PACK4 the pad nets of the project's board."""
 import os
 import sys
 import tempfile
@@ -73,6 +74,44 @@ class BuiltinTransistorRows(unittest.TestCase):
                         + wire(4700, 3000, 4800, 3000, "ONE") + wire(5100, 3300, 5100, 3200, "TWO")
                         + wire(5100, 2700, 5100, 2800, "THREE"))
                 self.assertEqual(pin_nets(body)["Q1"], {"1": "ONE", "2": "TWO", "3": "THREE"})
+
+
+class OtherBuiltinRows(unittest.TestCase):
+    def test_push_button_beside_another_wire(self):
+        # the wire that ends 300 mil from the button's centre belongs to the button on the left
+        body = (part("SW_Push", "SW1", 3550, 5750, "1    0    0    -1")
+                + wire(3150, 5750, 3250, 5750, "OTHER") + wire(3350, 6000, 3350, 5750, "KEY")
+                + wire(3800, 5750, 3750, 5750, "GND"))
+        self.assertEqual(pin_nets(body)["SW1"], {"1": "KEY", "2": "GND"})
+
+    def test_crystal_with_two_ground_pins(self):
+        # pin 4 is open in this drawing, pin 2 is grounded
+        body = (part("Crystal_GND24", "Y1", 1100, 1550, "0    1    1    0")
+                + wire(1100, 1800, 1100, 1700, "XOUT") + wire(1100, 1300, 1100, 1400, "XIN")
+                + wire(1300, 1600, 1300, 1550, "GND"))
+        nets = pin_nets(body)["Y1"]
+        self.assertEqual({n: nets[n] for n in "123"}, {"1": "XIN", "2": "GND", "3": "XOUT"})
+        self.assertNotIn(nets["4"], ("XIN", "GND", "XOUT"))
+
+    def test_resistor_pack_of_four(self):
+        # the pins 5 to 8 share one ground net in the project; here each wire has its own name
+        names = {"1": "INT_3", "2": "INT_2", "3": "INT_1", "4": "INT_0"}
+        rows = {"1": 4950, "2": 5050, "3": 5150, "4": 5250}
+        body = part("R_PACK4", "RP1", 2100, 5300, "-1   0    0    -1") + "".join(
+            wire(2650, y, 2300, y, names[n]) + wire(1800, y, 1900, y, f"END_{names[n]}")
+            for n, y in rows.items())
+        ends = {str(9 - int(n)): f"END_{name}" for n, name in names.items()}
+        self.assertEqual(pin_nets(body)["RP1"], {**names, **ends})
+
+    def test_neighbours_keep_their_pins(self):
+        # format-derived: SW_PUSH has its pins 300 mil from the centre, and pin 1 of R_PACK8 350 above it
+        body = (part("SW_PUSH", "SW1", 3000, 3000, "1    0    0    -1")
+                + wire(2500, 3000, 2700, 3000, "LEFT") + wire(3500, 3000, 3300, 3000, "RIGHT")
+                + part("R_PACK8", "RP1", 6000, 3000, "1    0    0    -1")
+                + wire(5600, 2650, 5800, 2650, "FIRST") + wire(5600, 3350, 5800, 3350, "EIGHTH"))
+        nets = pin_nets(body)
+        self.assertEqual(nets["SW1"], {"1": "LEFT", "2": "RIGHT"})
+        self.assertEqual((nets["RP1"]["1"], nets["RP1"]["8"]), ("FIRST", "EIGHTH"))
 
 
 if __name__ == "__main__":

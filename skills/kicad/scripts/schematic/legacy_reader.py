@@ -146,9 +146,9 @@ _STANDARD_LIB_PINS = {
     ],
     "Crystal_GND24": [
         {"number": "1", "name": "1", "type": "passive", "offset": [-150 * _M, 0]},
-        {"number": "2", "name": "2", "type": "passive", "offset": [0, -200 * _M]},
+        {"number": "2", "name": "2", "type": "passive", "offset": [0, 200 * _M]},
         {"number": "3", "name": "3", "type": "passive", "offset": [150 * _M, 0]},
-        {"number": "4", "name": "4", "type": "passive", "offset": [0, 200 * _M]},
+        {"number": "4", "name": "4", "type": "passive", "offset": [0, -200 * _M]},
     ],
     # --- Switches ---
     "SW_PUSH": [
@@ -156,8 +156,8 @@ _STANDARD_LIB_PINS = {
         {"number": "2", "name": "2", "type": "passive", "offset": [300 * _M, 0]},
     ],
     "SW_Push": [
-        {"number": "1", "name": "1", "type": "passive", "offset": [-300 * _M, 0]},
-        {"number": "2", "name": "2", "type": "passive", "offset": [300 * _M, 0]},
+        {"number": "1", "name": "1", "type": "passive", "offset": [-200 * _M, 0]},
+        {"number": "2", "name": "2", "type": "passive", "offset": [200 * _M, 0]},
     ],
     # --- Transistors ---
     "Q_NPN_BEC": [
@@ -193,10 +193,10 @@ _STANDARD_LIB_PINS = {
     # --- Resistor packs ---
     "R_PACK4": [
         {"number": str(i + 1), "name": f"P{i+1}", "type": "passive",
-         "offset": [-200 * _M, (150 - i * 100) * _M]} for i in range(4)
+         "offset": [-200 * _M, (350 - i * 100) * _M]} for i in range(4)
     ] + [
         {"number": str(i + 5), "name": f"R{4-i}", "type": "passive",
-         "offset": [200 * _M, (-150 + i * 100) * _M]} for i in range(4)
+         "offset": [200 * _M, (50 + i * 100) * _M]} for i in range(4)
     ],
     "R_PACK8": [
         {"number": str(i + 1), "name": f"P{i+1}", "type": "passive",
