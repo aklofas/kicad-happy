@@ -404,6 +404,16 @@ def _parse_legacy_lib(path: str) -> dict:
     return symbols
 
 
+# KiCad's own PWR_FLAG: one power-output pin at the symbol's origin, in KiCad 4 and 5 alike.
+# Not a _STANDARD_LIB_PINS row: the length of that table is part of the output.
+PWR_FLAG_SYMBOL = {
+    "pins": [{"number": "1", "name": "pwr", "type": "power_out", "shape": "",
+              "offset": [0.0, 0.0], "hidden": False}],
+    "unit_pins": None, "description": "", "keywords": "", "is_power": True,
+    "ki_fp_filters": "", "alternates": None, "_builtin": True,
+}
+
+
 def _stock_symbol(lib_id: str) -> dict | None:
     """The KiCad 5.1 stock symbol with exactly this library id, as _parse_legacy_lib returns a
     symbol and marked built-in, or None.

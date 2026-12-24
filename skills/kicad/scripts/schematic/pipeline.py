@@ -40,6 +40,7 @@ from schematic.reader import (
     rename_legacy_power_symbols,
 )
 from schematic.legacy_reader import (
+    PWR_FLAG_SYMBOL,
     _cache_conflicts,
     _project_schematics,
     _resolve_legacy_libs,
@@ -1147,6 +1148,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
             if sym_def:
                 stock_parts.append(comp)
                 without_pins[id(comp)] = dict(comp)
+        if not sym_def and bare_name == "PWR_FLAG":
+            sym_def = PWR_FLAG_SYMBOL
         if sym_def:
             if sym_def.get("is_power") and comp.get("type") != "power_symbol":
                 comp["_global_power_part"] = True

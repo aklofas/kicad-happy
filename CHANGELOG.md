@@ -76,6 +76,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - KiCad 5 schematics: a power symbol with one pin that is not at the symbol's origin now names the net at its pin, when the project's symbol cache holds the symbol under the symbol's library id and the library that the project's table gives for that id, if any, does not define its pin or its power flag differently.
 - KiCad 5 schematics: `labels[].angle` carries the label's orientation, and a sheet pin's side, with the values a KiCad 6+ file gives; it was always 0.
 - KiCad 5 schematics: bus wires are read. A bus label or bus sheet pin such as `D[0..7]` is no longer a net of its own and no longer names or joins the wires it sits on; it stands for its members `D0` to `D7`. A bus label's member joins the labels of its name on the label's sheet, members that share a bus and an index are one net whatever their names, a bus sheet pin's member meets the hierarchical label or bus member of its name in the pin's sheet (the sheet block needs its timestamp, as KiCad writes it), and a member of a global bus label meets the same member of the global bus labels on other sheets, as in KiCad 5.
+- KiCad 5 schematics read without the library of their `PWR_FLAG` symbols (KiCad's `power` library): a `PWR_FLAG` now marks its net as driven, so RS-001, PP-001, RS-002 and the ERC list's `power_pin_not_driven` no longer report a net for want of the flag it has; where the flag meets another power output, the ERC list reports `pin_to_pin`, as it does with the library.
 
 ## v3.0.3 — 2026-12-19
 
