@@ -323,7 +323,8 @@ class RuleAreaFlagsTest(_Sheet):
         self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (False, True))
         self.assertEqual(self.dnp(path), {"R51": False, "R52": False})
 
-    def test_kicad_10_file_ignores_a_variant_on_an_area(self):
+    def test_file_in_the_older_format_takes_no_variant_on_an_area(self):
+        # KiCad 10 does not load an area with instances: this pins the format test alone
         path = self.area_with_a_variant(KICAD_10)
         comps, _ = self.comps(path, variant="A")
         self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (False, True))
@@ -336,6 +337,24 @@ class RuleAreaFlagsTest(_Sheet):
         comps, _ = self.comps(path)
         self.assertFalse(comps["R61"]["dnp"])
         self.assertTrue(comps["R62"]["dnp"])
+
+    def test_area_kicad_cuts_no_triangle_from_marks_nothing(self):
+        # Each area crosses its part's body, the first one also its Reference text.  KiCad
+        # 10.0.8, 10.0.9 and 11.0.0-rc1 leave R71-R75 alone and mark R76-R78
+        rows = [("R71", [(60, 55), (90, 55), (75, 55)], False),                    # three points on a line
+                ("R72", [(60, 65), (90, 65), (90, 65), (60, 65)], False),          # no height
+                ("R73", _rect(60, 75, 90, 75.0031), False),
+                ("R74", [(60, 85), (90, 85), (90, 85.0002)], False),               # sliver, short third side
+                ("R75", [(62, 87), (88, 113), (75, 100)], False),                  # a sloped line
+                ("R76", _rect(60, 115, 90, 115.0051), True),
+                ("R77", [(60, 125), (90, 125), (75, 125.0001)], True),             # sliver, three long sides
+                ("R78", [(60, 135), (70, 135), (80, 135), (90, 135),
+                         (90, 135.0001), (80, 135.0001), (70, 135.0001), (60, 135.0001)], True)]
+        items = [_area(self.uid, pts, dnp="yes") for _ref, pts, _want in rows]
+        items += [_part(self.uid, ref, 75, 100 if ref == "R75" else pts[0][1], path=self.rp,
+                        ref_at=(75, 55) if ref == "R71" else (200, pts[0][1]), value_at=(210, pts[0][1]))
+                  for ref, pts, _want in rows]
+        self.assertEqual(self.dnp(self.write(items)), {ref: want for ref, _pts, want in rows})
 
     def test_area_at_the_default_flags_changes_nothing(self):
         part = _part(self.uid, "R51", 175, 275, path=self.rp, desc="fit=${DNP}")
@@ -519,6 +538,12 @@ def _lib_box(name, left):
             f' (fill (type none))) (pin passive line (at 3.54 0 180) (length 2.54) (name "A") (number "1"))))')
 
 
+BOXES = (_lib_box("BOXS", -1), _lib_box("BOXM", -10), _lib_box("BOXL", -20))
+# A project that declares design variant A
+PRO_A = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
+                    "schematic": {"variants": [{"name": "A", "description": "a"}]}})
+
+
 def _shown(uid, refs, y, text_x, *, paths, field="Reference", stored=None, lib_id="Device:R", x=190, variant=""):
     """A symbol far right of the area whose one visible field, *field*, is right-justified
     horizontal text ending at *text_x*.  *refs* are its references on *paths*; the Reference
@@ -527,11 +552,11 @@ def _shown(uid, refs, y, text_x, *, paths, field="Reference", stored=None, lib_i
     stored = refs[0] if stored is None else stored
     hidden = '(hide yes) (effects (font (size 1.27 1.27)))'
     tested = f'(property "{field}" "{stored}" (at {text_x} {y} 0) (effects (font (size 1.27 1.27)) (justify right)))'
-    other = "Value" if field == "Reference" else "Reference"
+    others = "".join(f' (property "{name}" "{refs[0] if name == "Reference" else "V"}" (at {x} {y} 0) {hidden})'
+                     for name in ("Reference", "Value") if name != field)
     insts = " ".join(f'(path "{p}" (reference "{r}") (unit 1){variant})' for p, r in zip(paths, refs))
     return (f'(symbol (lib_id "{lib_id}") (at {x} {y} 0) (unit 1) (body_style 1) (exclude_from_sim no) (in_bom yes)'
-            f' (on_board yes) (in_pos_files yes) (dnp no) (uuid "{uid()}") {tested}'
-            f' (property "{other}" "{refs[0] if other == "Reference" else "V"}" (at {x} {y} 0) {hidden})'
+            f' (on_board yes) (in_pos_files yes) (dnp no) (uuid "{uid()}") {tested}{others}'
             f' (property "Footprint" "" (at {x} {y} 0) {hidden}) (property "Datasheet" "" (at {x} {y} 0) {hidden})'
             f' (pin "1" (uuid "{uid()}")) (instances (project "ra" {insts})))')
 
@@ -547,6 +572,17 @@ class ShownTextTest(_Sheet):
         path = self.write([self.dnp_area(),
                            _shown(self.uid, ["X1"], 60, 105.2118, paths=[self.rp], field="Value", stored=" lead")])
         self.assertEqual(self.dnp(path), {"X1": False})
+
+    def test_value_an_instance_replaces_counts_by_its_anchor(self):
+        # Only the stored "LONG-BASE-TEXT" reaches the area; the instance carries its own value,
+        # and 10.0.8, 10.0.9 and 11.0.0-rc1 leave the part alone
+        path = self.write([self.dnp_area(),
+                           _shown(self.uid, ["R61"], 60, 117.3071, paths=[self.rp], field="Value",
+                                  stored="LONG-BASE-TEXT", variant=' (value "1")')])
+        with self.subTest(program="analyze_schematic"):
+            self.assertFalse(self.comps(path)[0]["R61"]["dnp"])
+        with self.subTest(program="bom_manager"):
+            self.assertFalse(self.bom(path)["R61"]["dnp"])
 
     def test_top_sheet_reference_is_the_instances_not_the_stored_text(self):
         path = self.write([self.dnp_area(),
@@ -565,13 +601,14 @@ class ShownTextTest(_Sheet):
                                   libs=(LIB_R, LIB_DUAL), version=version)
                 self.assertEqual(self.dnp(path), {"U191": want, "U193": True})
 
-    def sub_sheets(self, parts, uuids):
+    def sub_sheets(self, parts, uuids, version=KICAD_10, files=None):
         sheets = [f'(sheet (at {300 + 40 * n} 200) (size 20 10) (exclude_from_sim no) (in_bom yes) (on_board yes)'
                   f' (dnp no) (uuid "{uuid}") (property "Sheetname" "s{n}" (at 300 199 0))'
                   f' (property "Sheetfile" "child.kicad_sch" (at 300 211 0))'
                   f' (instances (project "ra" (path "{self.rp}" (page "{n + 2}")))))' for n, uuid in enumerate(uuids)]
-        child = _doc(CHILD_UUID, [self.dnp_area()] + parts, libs=(LIB_R, LIB_DUAL), root=False)
-        return self.write(sheets, files={"child.kicad_sch": child})
+        child = _doc(CHILD_UUID, [self.dnp_area()] + parts, libs=(LIB_R, LIB_DUAL) + BOXES, root=False,
+                     version=version)
+        return self.write(sheets, files={"child.kicad_sch": child, **(files or {})}, version=version)
 
     def test_sub_sheet_reference_is_its_instances_without_the_unit_letter(self):
         one = [f"{self.rp}/{SHEET_UUID}"]
@@ -593,48 +630,121 @@ class ShownTextTest(_Sheet):
                                [SHEET_UUID, second])
         self.assertEqual(self.dnp(path), {"RT231": False, "RT2319": False})
 
-    def test_variant_text_marks_only_where_both_texts_reach(self):
-        # kicad-cli 11.0.0-rc1 --variant marks a symbol whose box reaches the area with and
-        # without the variant's text; KiCad 10 goes by the text without it
-        pro = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
-                          "schematic": {"variants": [{"name": "A", "description": "a"}]}})
-        longer = ' (variant (name "A") (field (name "Value") (value "LONG-VARIANT-TEXT")))'
-        shorter = ' (variant (name "A") (field (name "Value") (value "1")))'
+    def alone(self, name="child.kicad_sch"):
+        """Reference -> dnp of one sheet file read on its own, the same from both programs."""
+        path = os.path.join(self.tmp, name)
+        comps = _quiet(analyze_schematic, path, no_hierarchy=True)["components"]
+        report = _quiet(bom_manager.analyze, Path(path), recursive=True)
+        self.assertEqual({ref: e["dnp"] for e in report["bom"] for ref in e["references"]},
+                         {c["reference"]: c["dnp"] for c in comps})
+        return {c["reference"]: c["dnp"] for c in comps}
 
-        def part(ref, y, text_x, stored, variant):
-            return _shown(self.uid, [ref], y, text_x, paths=[self.rp], field="Value", stored=stored, variant=variant)
+    def test_sub_sheet_read_alone_goes_by_the_texts_kicad_shows(self):
+        # "US223A" and "RT2319" reach the area, "US223" and "RT231" do not.  KiCad 10 opens the
+        # sheet alone and shows the first instance's reference, without a unit letter; KiCad 11
+        # opens it only below its root, where it shows the last instance's
+        for version, want in ((KICAD_10, True), (KICAD_11, False)):
+            with self.subTest(version=version):
+                second = "00000000-0000-4000-8000-0a1f0000005f"
+                paths = [f"{self.rp}/{SHEET_UUID}", f"{self.rp}/{second}"]
+                self.sub_sheets([_shown(self.uid, ["US223", "US223"], 60, 107.4495, paths=paths, lib_id="Test:DUAL"),
+                                 _shown(self.uid, ["RT2319", "RT231"], 70, 107.2680, paths=paths)],
+                                [SHEET_UUID, second], version=version)
+                self.assertEqual(self.alone(), {"US223": False, "RT2319": want})
+
+    def test_unit_letter_follows_the_library_units_pins_or_not(self):
+        # Unit 2 of the library symbol has no pin: KiCad 11 still shows "U55A", which reaches
+        # the area, and "U57A", 0.03 mm short of it (11.0.0-rc1)
+        lib = LIB_DUAL.replace("Test:DUAL", "Test:GAP").replace("DUAL_", "GAP_").replace(
+            '\n   (pin passive line (at 0 3.81 270) (length 2.54) (name "B") (number "2"))', "")
+        self.assertEqual(lib.count("(pin "), 1)
         path = self.write([self.dnp_area(),
-                           part("V1", 55, 102.43, "1k", longer),                # "1k" reaches
-                           part("V2", 60, 120.0287, "1k", longer),              # only the variant's text
-                           part("V3", 65, 117.3071, "LONG-BASE-TEXT", shorter),  # only the base text
-                           part("V4", 70, 101.4019, "LONG-BASE-TEXT", shorter),  # "1" reaches
-                           part("V5", 75, 101.4619, "LONG-BASE-TEXT", shorter)],  # "1" is 0.03 mm short
-                          files={"ra.kicad_pro": pro})
-        self.assertEqual(self.dnp(path), {"V1": True, "V2": False, "V3": True, "V4": True, "V5": True})
-        self.assertEqual(self.dnp(path, variant="A"),
-                         {"V1": True, "V2": False, "V3": False, "V4": True, "V5": False})
+                           _shown(self.uid, ["U55"], 60, 105.0305, paths=[self.rp], lib_id="Test:GAP"),
+                           _shown(self.uid, ["U57"], 70, 105.0905, paths=[self.rp], lib_id="Test:GAP")],
+                          libs=(LIB_R, lib), version=KICAD_11)
+        self.assertEqual(self.dnp(path), {"U55": True, "U57": False})
+
+    def variant_texts(self, version, sub_sheet=False):
+        """Parts with a text that variant A changes; the comment names what reaches the area."""
+        paths = [f"{self.rp}/{SHEET_UUID}"] if sub_sheet else [self.rp]
+
+        def part(ref, y, text_x, stored, text, field="Value"):
+            variant = f' (variant (name "A") (field (name "{field}") (value "{text}")))'
+            return _shown(self.uid, [ref], y, text_x, paths=paths, field=field, stored=stored, variant=variant)
+        parts = [part("V1", 55, 102.43, "1k", "LONG-VARIANT-TEXT"),      # both texts
+                 part("V2", 60, 120.0287, "1k", "LONG-VARIANT-TEXT"),    # only the variant's text
+                 part("V3", 65, 117.3071, "LONG-BASE-TEXT", "1"),        # only the text without it
+                 part("V4", 70, 101.4019, "LONG-BASE-TEXT", "1"),        # both
+                 part("V5", 75, 101.4619, "LONG-BASE-TEXT", "1"),        # "1" is 0.03 mm short
+                 part("V6", 80, 117.3071, "LONG-BASE-TEXT", ""),         # only the text without it
+                 part("V7", 85, 109.9291, "ABCDEFGH", "AB", "Tol")]      # the same in a user field
+        if sub_sheet:
+            return self.sub_sheets(parts, [SHEET_UUID], version, {"ra.kicad_pro": PRO_A})
+        return self.write([self.dnp_area()] + parts, files={"ra.kicad_pro": PRO_A}, version=version)
+
+    WITHOUT_VARIANT = {"V1": True, "V2": False, "V3": True, "V4": True, "V5": True, "V6": True, "V7": True}
+
+    def test_kicad_11_variant_text_marks_only_where_both_texts_reach(self):
+        # kicad-cli 11.0.0-rc1 --variant on a file in its own format marks a symbol of the top
+        # sheet whose box reaches the area with and without the variant's text
+        path = self.variant_texts(KICAD_11)
+        self.assertEqual(self.dnp(path), self.WITHOUT_VARIANT)
+        self.assertEqual(self.dnp(path, variant="A"), {"V1": True, "V2": False, "V3": False, "V4": True,
+                                                       "V5": False, "V6": False, "V7": False})
+
+    def test_kicad_10_file_under_a_variant_goes_by_the_text_without_it(self):
+        # kicad-cli 10.0.8 and 10.0.9 --variant
+        path = self.variant_texts(KICAD_10)
+        self.assertEqual(self.dnp(path), self.WITHOUT_VARIANT)
+        self.assertEqual(self.dnp(path, variant="A"), self.WITHOUT_VARIANT)
+
+    def test_sub_sheet_under_a_variant_goes_by_the_text_without_it(self):
+        # 10.0.8, 10.0.9 and 11.0.0-rc1 --variant, each on the format it writes
+        for version in (KICAD_10, KICAD_11):
+            with self.subTest(version=version):
+                path = self.variant_texts(version, sub_sheet=True)
+                self.assertEqual(self.dnp(path, variant="A"), self.WITHOUT_VARIANT)
+
+    def alternates(self, rows, sub_sheet=False, version=KICAD_11):
+        """Parts (ref, x, symbol, alternate) whose variant A names an alternate library symbol;
+        a body edge at x - 20.097 (BOXL), x - 10.097 (BOXM) or x - 1.097 (BOXS)."""
+        paths = [f"{self.rp}/{SHEET_UUID}"] if sub_sheet else [self.rp]
+        parts = [_shown(self.uid, [ref], 55 + 5 * n, x, paths=paths, field="Value", stored="V", x=x,
+                        lib_id=f"Test:{base}", variant=f' (variant (name "A") (symbol_override "{alt}"))'
+                        ).replace("(effects (font (size 1.27 1.27)) (justify right))",
+                                  "(hide yes) (effects (font (size 1.27 1.27)))")
+                 for n, (ref, x, base, alt) in enumerate(rows)]
+        if sub_sheet:
+            return self.sub_sheets(parts, [SHEET_UUID], version, {"ra.kicad_pro": PRO_A})
+        return self.write([self.dnp_area()] + parts, libs=(LIB_R,) + BOXES, files={"ra.kicad_pro": PRO_A},
+                          version=version)
 
     def test_alternate_symbol_marks_only_where_both_bodies_reach(self):
-        # kicad-cli 11.0.0-rc1 --variant: the body edge is 0.03 mm inside the area unless noted
-        pro = json.dumps({"meta": {"filename": "ra.kicad_pro", "version": 3},
-                          "schematic": {"variants": [{"name": "A", "description": "a"}]}})
-        libs = (LIB_R, _lib_box("BOXS", -1), _lib_box("BOXM", -10), _lib_box("BOXL", -20))
+        # kicad-cli 11.0.0-rc1 --variant, in either format (KiCad 10 loads no file that names an
+        # alternate): the body edge is 0.03 mm inside the area unless noted
+        rows = [("B1", 120.097, "BOXS", "Test:BOXL"),    # only the alternate's body
+                ("B2", 120.097, "BOXL", "Test:BOXS"),    # only the symbol's body
+                ("B3", 110.097, "BOXL", "Test:BOXM"),
+                ("B4", 110.097, "BOXM", "Test:BOXL"),
+                ("B5", 110.157, "BOXL", "Test:BOXM")]    # the alternate's is 0.03 mm short
+        for version in (KICAD_10, KICAD_11):
+            with self.subTest(version=version):
+                path = self.alternates(rows, version=version)
+                self.assertEqual(self.dnp(path), {"B1": False, "B2": True, "B3": True, "B4": True, "B5": True})
+                self.assertEqual(self.dnp(path, variant="A"),
+                                 {"B1": False, "B2": False, "B3": True, "B4": True, "B5": False})
 
-        def part(ref, y, x, base, alt):
-            return _shown(self.uid, [ref], y, x, paths=[self.rp], field="Value", stored="V", x=x,
-                          lib_id=f"Test:{base}", variant=f' (variant (name "A") (symbol_override "Test:{alt}"))'
-                          ).replace("(effects (font (size 1.27 1.27)) (justify right))",
-                                    "(hide yes) (effects (font (size 1.27 1.27)))")
-        path = self.write([self.dnp_area(),
-                           part("B1", 55, 120.097, "BOXS", "BOXL"),   # only the alternate's body
-                           part("B2", 60, 120.097, "BOXL", "BOXS"),   # only the symbol's body
-                           part("B3", 65, 110.097, "BOXL", "BOXM"),
-                           part("B4", 70, 110.097, "BOXM", "BOXL"),
-                           part("B5", 75, 110.157, "BOXL", "BOXM")],  # the alternate's is 0.03 mm short
-                          libs=libs, files={"ra.kicad_pro": pro}, version=KICAD_11)
-        self.assertEqual(self.dnp(path), {"B1": False, "B2": True, "B3": True, "B4": True, "B5": True})
-        self.assertEqual(self.dnp(path, variant="A"),
-                         {"B1": False, "B2": False, "B3": True, "B4": True, "B5": False})
+    def test_alternate_symbol_kicad_does_not_take_leaves_the_symbols_own_body(self):
+        # kicad-cli 11.0.0-rc1 --variant keeps the symbol when the alternate is not in the file,
+        # has other pins or is the symbol itself; on a sub-sheet it tests the symbol's body alone
+        path = self.alternates([("B6", 120.097, "BOXL", "Test:NOSUCH"),
+                                ("B7", 101.097, "BOXS", "Test:NOSUCH"),
+                                ("B8", 120.097, "BOXL", "Device:R"),
+                                ("B9", 120.097, "BOXL", "Test:BOXL")])
+        self.assertEqual(self.dnp(path, variant="A"), dict.fromkeys(("B6", "B7", "B8", "B9"), True))
+        path = self.alternates([("B11", 120.097, "BOXS", "Test:BOXL"), ("B12", 120.097, "BOXL", "Test:BOXS")],
+                               sub_sheet=True)
+        self.assertEqual(self.dnp(path, variant="A"), {"B11": False, "B12": True})
 
 
 class FormatPredicateTest(unittest.TestCase):

@@ -14,8 +14,8 @@ from kicad_core.sexp import (find_all, find_first, find_deep, get_value, get_pro
 from kicad_core.classify import classify_component, classify_connector, classify_ic_function
 from kicad_core.fields import DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, pick_field, pick_mpn
 from kicad_core.instances import (alternate_symbol_fields, index_instances, inline_instances,
-                                  instance_variants, newer_than_kicad_10, resolve_indexed,
-                                  tilde_is_empty, variant_overrides)
+                                  instance_variants, newer_than_kicad_10, opens_only_below_a_root,
+                                  resolve_indexed, tilde_is_empty, variant_overrides)
 from kicad_core.pin_maps import lib_pin_maps, pad_map, pin_map_override
 from kicad_core.project import expand_sheet_file
 from kicad_core.rule_areas import flagged_areas, placed_symbol_flags, sheet_box, symbol_flags
@@ -973,6 +973,9 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
     # Rule areas that set a flag reach the symbols they touch (KiCad 10); a design variant may
     # set an area's flags and name an alternate library symbol (KiCad 11)
     areas = flagged_areas(root, instance_path, variant)
+    # The areas go by a sub-sheet's texts also in a file read alone that KiCad opens only below
+    # its root
+    top_sheet = not instance_uuid and not (areas and opens_only_below_a_root(root))
     lib_nodes = {}
     if areas or variant is not None:
         lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
@@ -1132,8 +1135,8 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
             # (SCH_ITEM::ResolveDNP and ResolveExcludedFrom*)
             area_flags = placed_symbol_flags(
                 areas, sym, lib_nodes, file_version, unit=1 if unit_num is None else unit_num,
-                reference=None if instance_uuid else ref,
-                unit_suffix=_sub_reference(unit_num or 1, text_ctx or {}) if unit_count > 1 else "",
+                reference=ref if top_sheet else None,
+                unit_suffix=_sub_reference(unit_num or 1, text_ctx or {}),
                 instance_refs=instance_refs or (), replaced=replaced, overrides=overrides)
             if area_flags.get("dnp"):
                 dnp_token = "yes"

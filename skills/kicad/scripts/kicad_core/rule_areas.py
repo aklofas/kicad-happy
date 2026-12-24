@@ -10,18 +10,32 @@ reads the sheet's own flag); KiCad 11 passes the area's flags down (sheet_box).
 
 The box here is the body and pins part plus the visible fields: a field of plain ASCII text in
 KiCad's stroke font gets KiCad's text box, any other visible field its anchor point only (an
-outline font's extents need the font file).  Every box here lies inside KiCad's, so an area
-never reaches a symbol KiCad leaves alone.
+outline font's extents need the font file).  The text box is KiCad's while the user's default
+font for schematic text is "KiCad Font", the setting KiCad ships.  Every box here then lies
+inside KiCad's.
+
+KiCad collides a box with the triangles it cuts an area into.  It cuts none from an area whose
+points lie on one line, or come as at most two runs of neighbouring points with every two
+points of a run closer than 0.00316 mm (a rectangle narrower than that, a triangle with a side
+shorter than that, a speck): flagged_areas leaves such an area out.  Past that, 10.0.8, 10.0.9
+and 11.0.0-rc1 each ignore some areas, and parts of areas, that are thinner than 0.0051 mm, by
+their direction and the order of their points, and they do not agree on which.  The polygon
+test here counts them all, so a symbol that only such a thin part reaches can be marked here
+where a KiCad build leaves it alone.  With that exception an area never reaches a symbol KiCad
+leaves alone.
 """
 import math
 
 from kicad_core.coords import IU_PER_MM
-from kicad_core.instances import (instance_variants, newer_than_kicad_10, tilde_is_empty,
-                                  variant_overrides)
+from kicad_core.instances import (alternate_symbol, instance_variants, library_unit_count,
+                                  newer_than_kicad_10, tilde_is_empty, variant_overrides)
 from kicad_core.sexp import find_all, find_first, get_at, get_value, has_flag, is_keyword, raw_text
 
 # TARGET_PIN_RADIUS (15 mil): a library pin's box covers the end marker around its connection point
 PIN_END_RADIUS = 0.381
+# KiCad's triangulation drops a triangle with a side shorter than this, squared, in its 100 nm
+# units (ADVANCED_CFG m_TriangulateMinimumArea, POLYGON_TRIANGULATION::isTooSmall)
+_MIN_SIDE_SQ = 1000
 _EPS = 1e-6
 # KiCad's Y-down TRANSFORM (x1, y1, x2, y2) per placement angle, as schematic.reader uses it
 # (sch_io_kicad_sexpr_parser.cpp parseSchematicSymbol)
@@ -34,12 +48,41 @@ def _points(node) -> list[tuple[float, float]]:
             if isinstance(p, list) and len(p) >= 3 and p[0] == "xy"]
 
 
+def _has_triangles(poly: list) -> bool:
+    """False for an area KiCad 10.0.8, 10.0.9 and 11.0.0-rc1 cut no triangle from, so that
+    nothing collides with it: its points lie on one line, or they come as at most two runs of
+    neighbouring points with every two points of a run closer than the shortest side KiCad
+    keeps.  KiCad merges such a run into one point (VERTEX_SET::createList) or drops the
+    triangle that is left (isTooSmall)."""
+    pts = [(_kiround(x * IU_PER_MM), _kiround(y * IU_PER_MM)) for x, y in poly]
+    n = len(pts)
+
+    def near(a, b):
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 < _MIN_SIDE_SQ
+    (ax, ay) = pts[0]
+    bx, by = max(pts, key=lambda p: (p[0] - ax) ** 2 + (p[1] - ay) ** 2)
+    if all((bx - ax) * (py - ay) == (by - ay) * (px - ax) for px, py in pts):
+        return False
+    # A run ends where two neighbours are far apart; without such a pair it may start anywhere
+    ends = [i for i in range(n) if not near(pts[i], pts[(i + 1) % n])]
+    if len(ends) > 2:
+        return True
+    for start in [i + 1 for i in ends] or range(n):
+        seq = pts[start:] + pts[:start]
+        k = 1
+        while k < n and all(near(seq[k], p) for p in seq[:k]):
+            k += 1
+        if all(near(a, b) for i, a in enumerate(seq[k:], k) for b in seq[k:i]):
+            return False
+    return True
+
+
 def flagged_areas(root: list, instance_path: str | None = None,
                   variant: str | None = None) -> list[tuple[list[tuple[float, float]], dict]]:
-    """(polygon, flags) of every rule area on the sheet that sets a flag.  In a file newer than
-    KiCad 10 writes, design variant *variant* sets an area's dnp / in_bom / exclude_from_sim on
-    the sheet instance *instance_path* (SCH_RULE_AREA::getVariantAttribute; on_board has no
-    per-variant value)."""
+    """(polygon, flags) of every rule area on the sheet that sets a flag and that KiCad can
+    collide a symbol with (see _has_triangles).  In a file newer than KiCad 10 writes, design
+    variant *variant* sets an area's dnp / in_bom / exclude_from_sim on the sheet instance
+    *instance_path* (SCH_RULE_AREA::getVariantAttribute; on_board has no per-variant value)."""
     areas = []
     file_version = get_value(root, "version")
     by_variant = (variant is not None and instance_path is not None
@@ -56,7 +99,7 @@ def flagged_areas(root: list, instance_path: str | None = None,
         # parseSchRuleArea keeps the last polyline it reads
         polylines = find_all(node, "polyline")
         poly = _points(polylines[-1]) if polylines else []
-        if flags and len(poly) >= 3:
+        if flags and len(poly) >= 3 and _has_triangles(poly):
             areas.append((poly, flags))
     return areas
 
@@ -187,7 +230,8 @@ def body_box(lib_sym: list, unit: int, body_style: int):
 
 def sheet_box(sheet: list):
     """Sheet-frame box of a sheet symbol's rectangle, its border width and fields left out (so
-    inside SCH_SHEET::GetBoundingBox); None without a position or size."""
+    inside SCH_SHEET::GetBoundingBox: KiCad also counts a sheet that only its border's pen or
+    its name or file text brings into an area); None without a position or size."""
     at, size = get_at(sheet), find_first(sheet, "size")
     if not at or not size or len(size) < 3:
         return None
@@ -374,9 +418,10 @@ def symbol_flags(areas, *boxes) -> dict:
 def _fields_box(sym: list, shown: dict | None, tilde_empty: bool, transform: tuple):
     """Box of a placed symbol's visible fields as KiCad has them when it tests the rule areas.
     *shown* maps a case-folded field name to the text KiCad shows there, None when that is not
-    known; every other field shows its own text (*shown* None: no text is known).  Left out:
-    a name the symbol carries twice (which of the two KiCad keeps depends on its version) and
-    the simulation fields KiCad rewrites when it loads the file."""
+    known; every other field shows its own text (*shown* None: no text is known).  Left out
+    entirely, anchor included: a name the symbol carries twice (which of the two KiCad keeps
+    depends on its version) and the simulation fields KiCad rewrites when it loads the file
+    (names starting ``Sim.``, ``Sim_`` or ``Spice_``, in any case)."""
     props = []
     for child in sym:
         if isinstance(child, list) and len(child) >= 3 and child[0] == "property":
@@ -410,16 +455,22 @@ def placed_symbol_flags(areas: list, sym: list, lib_nodes: dict, file_version, *
     KiCad's box of a symbol covers its body, its pins and its visible fields, with the texts
     they have when it tests the areas: while the file loads, with no variant
     (EESCHEMA_HELPERS::LoadSchematic).  *reference* is the symbol's reference on the top sheet,
-    shown with *unit_suffix* in KiCad 11 only, and None on a sub-sheet: there KiCad shows the
-    reference of the symbol's first (KiCad 10) or last (KiCad 11) instance, without the unit,
-    known when the references of all its instances (*instance_refs*) are one.  KiCad 10 has
-    renumbered the power symbols by then.  *replaced* holds the case-folded names of the fields
-    an instance replaces.  Under a variant (*overrides*, as variant_overrides gives them)
-    KiCad 11 marks the symbol only where an area touches its box without the variant and its
-    box with it: the variant's field texts, the alternate symbol's body (its field texts are
-    not known here)."""
-    lib_name = get_value(sym, "lib_name")
-    lib = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(get_value(sym, "lib_id"))
+    None on a sub-sheet and in a file KiCad opens only as one (instances.opens_only_below_a_root).
+    On the top sheet KiCad 11 shows it with *unit_suffix*, the unit as the project writes it,
+    when the library symbol has more than one unit.  On a sub-sheet KiCad shows the reference
+    of the symbol's first (KiCad 10) or last (KiCad 11) instance, without the unit, known when
+    the references of all its instances (*instance_refs*) are one.  KiCad 10 has renumbered the
+    power symbols by then.  *replaced* holds the case-folded names of the fields an instance
+    replaces.
+
+    Under a variant (*overrides*, as variant_overrides gives them) KiCad 10 still goes by that
+    box alone, and so does KiCad 11 on a sub-sheet.  On the top sheet KiCad 11 marks the symbol
+    only where an area touches that box and the box the variant gives: with the variant's field
+    texts, in a file newer than KiCad 10 writes, or with the body of the alternate symbol the
+    variant names when KiCad takes it (instances.alternate_symbol; its field texts are not
+    known here), in any file, as KiCad 10 loads none that names one."""
+    lib_id, lib_name = get_value(sym, "lib_id"), get_value(sym, "lib_name")
+    lib = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(lib_id)
     body = find_first(sym, "body_style") or find_first(sym, "convert")
     try:
         body_style = int(body[1]) if body and len(body) > 1 else 1
@@ -430,27 +481,27 @@ def placed_symbol_flags(areas: list, sym: list, lib_nodes: dict, file_version, *
     box = body_box(lib, unit, body_style) if lib else None
     boxes = [box and placed_box(box, *place)]
     if boxes[0]:
+        newer = newer_than_kicad_10(file_version)
         tilde_empty = tilde_is_empty(file_version)
         transform = symbol_transform(*place[2:])
         shown = dict.fromkeys(replaced)
         if any(isinstance(child, list) and child and child[0] == "power" for child in lib):
             shown["reference"] = None
         elif reference is not None:
-            shown["reference"] = reference + (unit_suffix if newer_than_kicad_10(file_version) else "")
+            shown["reference"] = reference + (unit_suffix if newer and library_unit_count(lib) > 1 else "")
         else:
             refs = set(instance_refs)
             shown["reference"] = refs.pop() if len(refs) == 1 else None
-        overrides = overrides or {}
-        alt_id = overrides.get("symbol_override")
-        if alt_id or overrides.get("fields"):
-            var_box, var_shown = boxes[0], None
-            if alt_id:
-                var_box = lib_nodes.get(alt_id) and body_box(lib_nodes[alt_id], unit, body_style)
-                var_box = var_box and placed_box(var_box, *place)
-            else:
+        if overrides and reference is not None:
+            alt_id = overrides.get("symbol_override")
+            alt = alt_id and alternate_symbol(lib_nodes, lib_id or "", alt_id, lib_name=lib_name or "")
+            if alt:
+                var_box = body_box(alt, unit, body_style)
+                boxes.append(var_box and merge_boxes(
+                    placed_box(var_box, *place), _fields_box(sym, None, tilde_empty, transform)))
+            elif newer and overrides.get("fields"):
                 var_shown = {**shown, **{name.casefold(): text
                                          for name, text in overrides["fields"].items()}}
-            boxes.append(var_box and merge_boxes(
-                var_box, _fields_box(sym, var_shown, tilde_empty, transform)))
+                boxes.append(merge_boxes(boxes[0], _fields_box(sym, var_shown, tilde_empty, transform)))
         boxes[0] = merge_boxes(boxes[0], _fields_box(sym, shown, tilde_empty, transform))
     return symbol_flags(areas, *boxes)

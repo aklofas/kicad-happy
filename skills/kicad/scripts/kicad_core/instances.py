@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from kicad_core.fields import _MANDATORY_FIELDS, MANDATORY_STRIP
 from kicad_core.pin_maps import pin_map_override
-from kicad_core.sexp import _iter_properties, find_first, get_at, get_value
+from kicad_core.sexp import _iter_properties, find_all, find_first, get_at, get_value
 
 
 # The schematic format KiCad 10 writes
@@ -166,25 +166,33 @@ def variant_overrides(variants: dict | None, name: str | None, file_version) -> 
     return out
 
 
+def _sub_symbols(node: list):
+    """(unit, body style, node) of each "<name>_<unit>_<body style>" sub-symbol of library
+    symbol *node*."""
+    for sub in node:
+        if isinstance(sub, list) and len(sub) > 1 and sub[0] == "symbol" and isinstance(sub[1], str):
+            parts = sub[1].rsplit("_", 2)
+            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                yield int(parts[1]), int(parts[2]), sub
+
+
+def library_unit_count(node: list) -> int:
+    """Library symbol *node*'s unit count as KiCad has it: the highest unit of its sub-symbols,
+    with or without pins of its own."""
+    return max([1] + [unit for unit, _body, _sub in _sub_symbols(node)])
+
+
 def _pin_slots(node: list) -> tuple[list, int]:
     """Each pin of library symbol *node* as (body style, unit, number, x, y, electrical type),
-    sorted, with x and y in KiCad's schematic units (100 nm), and the symbol's unit count (the
-    highest unit of its "<name>_<unit>_<body style>" sub-symbols)."""
-    slots, units = [], 1
-    for sub in node:
-        if not (isinstance(sub, list) and len(sub) > 1 and sub[0] == "symbol" and isinstance(sub[1], str)):
-            continue
-        parts = sub[1].rsplit("_", 2)
-        if len(parts) < 3 or not (parts[1].isdigit() and parts[2].isdigit()):
-            continue
-        unit, body = int(parts[1]), int(parts[2])
-        units = max(units, unit)
+    sorted, with x and y in KiCad's schematic units (100 nm), and the symbol's unit count."""
+    slots = []
+    for unit, body, sub in _sub_symbols(node):
         for pin in sub:
             if isinstance(pin, list) and len(pin) >= 3 and pin[0] == "pin":
                 x, y, _angle = get_at(pin) or (0, 0, 0)
                 slots.append((body, unit, get_value(pin, "number") or "", round(x * 10000),
                               round(y * 10000), str(pin[1])))
-    return sorted(slots), units
+    return sorted(slots), library_unit_count(node)
 
 
 def _body_styles(node: list) -> int:
@@ -194,31 +202,41 @@ def _body_styles(node: list) -> int:
     return 2 if "demorgan" in names else max(1, len(names))
 
 
-def alternate_symbol_fields(lib_nodes: dict, lib_id: str, alt_id: str, tilde_empty: bool, *,
-                            lib_name: str = "") -> dict:
-    """The fields a design variant's alternate library symbol *alt_id* (a KiCad 11
-    ``symbol_override``) supplies to a placed symbol of *lib_id*: name -> text of each non-empty
-    field of the alternate, Reference left out.
+def alternate_symbol(lib_nodes: dict, lib_id: str, alt_id: str, *, lib_name: str = "") -> list | None:
+    """The node of a design variant's alternate library symbol *alt_id* (a KiCad 11
+    ``symbol_override``) for a placed symbol of *lib_id*, None when KiCad keeps the symbol's own.
 
     *lib_nodes* maps names to the schematic's ``lib_symbols`` nodes; the placed symbol's own
-    node is its *lib_name* when it has one, else *lib_id*.  Empty when the alternate is the
+    node is its *lib_name* when it has one, else *lib_id*.  None when the alternate is the
     symbol itself or is not in *lib_nodes* (KiCad would then try the symbol libraries), and when
     KiCad refuses it: its pins must match the symbol's (number, unit, body style, position,
     electrical type; no extra pins), it needs at least as many units and, when the symbol has
     more than one body style, at least as many body styles (SCH_SYMBOL::GetVariantLibSymbol,
-    variant_symbol_utils.cpp validateCompatibility).  Value, Footprint, Datasheet
-    and Description match in any case and the last one counts; another name keeps its first
-    field (SCH_IO_KICAD_SEXPR_PARSER::parseProperty).
+    variant_symbol_utils.cpp validateCompatibility).
     """
     base = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(lib_id)
     alt = lib_nodes.get(alt_id)
     if alt_id == lib_id or base is None or alt is None:
-        return {}
+        return None
     (base_pins, base_units), (alt_pins, alt_units) = _pin_slots(base), _pin_slots(alt)
     if alt_pins != base_pins or alt_units < base_units:
-        return {}
+        return None
     base_bodies = _body_styles(base)
     if base_bodies > 1 and _body_styles(alt) < base_bodies:
+        return None
+    return alt
+
+
+def alternate_symbol_fields(lib_nodes: dict, lib_id: str, alt_id: str, tilde_empty: bool, *,
+                            lib_name: str = "") -> dict:
+    """The fields a design variant's alternate library symbol *alt_id* supplies to a placed
+    symbol of *lib_id*: name -> text of each non-empty field of the alternate, Reference left
+    out.  Empty when KiCad does not take the alternate (see alternate_symbol).  Value,
+    Footprint, Datasheet and Description match in any case and the last one counts; another
+    name keeps its first field (SCH_IO_KICAD_SEXPR_PARSER::parseProperty).
+    """
+    alt = alternate_symbol(lib_nodes, lib_id, alt_id, lib_name=lib_name)
+    if alt is None:
         return {}
     canonical = {name.casefold(): name for name in _MANDATORY_FIELDS}
     fields = {}
@@ -232,6 +250,24 @@ def alternate_symbol_fields(lib_nodes: dict, lib_id: str, alt_id: str, tilde_emp
             # ki_keywords, ki_fp_filters, ki_locked are library attributes, not fields
             fields.setdefault(name, text)
     return {name: text for name, text in fields.items() if text}
+
+
+def opens_only_below_a_root(root: list) -> bool:
+    """True for a parsed schematic file that KiCad reads only as a sheet of another one: a file
+    newer than KiCad 10 writes, without a root sheet instance, in which a symbol or a sheet has
+    an instance below another sheet and none has one on the file's own root path.  KiCad 11
+    refuses such a file on its own ("is a hierarchical subsheet", EESCHEMA_HELPERS::LoadSchematic,
+    which also accepts a sheet the project file declares as top-level; not known here); KiCad 10
+    opens it as a root, so a file in its format never counts."""
+    if not newer_than_kicad_10(get_value(root, "version")):
+        return False
+    for node in find_all(root, "sheet_instances"):
+        if any(len(path) > 1 and path[1] == "/" for path in find_all(node, "path")):
+            return False
+    own = _norm_path("/" + (get_value(root, "uuid") or ""))
+    paths = {_norm_path(entry["path"]) for kind in ("symbol", "sheet") for node in find_all(root, kind)
+             for entry in inline_instances(node, False)}
+    return own not in paths and any(path.count("/") > 1 for path in paths)
 
 
 def instance_variants(node: list, path: str) -> dict | None:

@@ -51,7 +51,7 @@ from kicad_core.fields import (merge_unit_fields, symbol_field_map, MPN_FIELD_AL
                                MPN_FIELD_ALIASES_GENERIC, DIGIKEY_FIELD_ALIASES,
                                normalize_field_name)
 from kicad_core.instances import (alternate_symbol_fields, index_instances, newer_than_kicad_10,
-                                  tilde_is_empty, variant_overrides)
+                                  opens_only_below_a_root, tilde_is_empty, variant_overrides)
 from kicad_core.project import declared_top_level_sheets, find_project_settings_file, load_kicad_pro
 from kicad_core.rule_areas import flagged_areas, placed_symbol_flags, sheet_box, symbol_flags
 from kicad_core.sexp import find_all, find_first, get_value, parse, unescape_quoted
@@ -763,6 +763,8 @@ def analyze(
         # The sheet's rule areas that set a flag, as this instance and the variant have them
         areas = tree(sheet["file"]) and flagged_areas(tree(sheet["file"]), sheet["root_kiid"] + sheet["path"],
                                                       variant)
+        # They go by a sub-sheet's texts also in a file read alone that KiCad opens only below its root
+        top_sheet = sheet["parent"] is None and not (areas and opens_only_below_a_root(tree(sheet["file"])))
         for parsed_sym, block in parsed[resolved]:
             sym = dict(parsed_sym, raw_properties=dict(parsed_sym["raw_properties"]),
                        source_file=str(sheet["file"]))
@@ -812,8 +814,7 @@ def analyze(
                                             + symbol_instances_of(block))["by_path"].values()
                 area = placed_symbol_flags(
                     areas, parse(block), lib_nodes[resolved], file_version, unit=sym["unit"],
-                    reference=sym["reference"] if sheet["parent"] is None else None,
-                    unit_suffix=unit_suffix(sym["unit"]) if sym["unit_count"] > 1 else "",
+                    reference=sym["reference"] if top_sheet else None, unit_suffix=unit_suffix(sym["unit"]),
                     instance_refs={inst["reference"] for inst in instances},
                     replaced=replaced, overrides=var)
             if area.get("in_bom") is False:
