@@ -50,10 +50,11 @@ from kicad_core.diagnostics import record
 from kicad_core.fields import (merge_unit_fields, symbol_field_map, MPN_FIELD_ALIASES, MPN_FIELD_ALIASES_PRIMARY,
                                MPN_FIELD_ALIASES_GENERIC, DIGIKEY_FIELD_ALIASES,
                                normalize_field_name)
-from kicad_core.instances import alternate_symbol_fields, tilde_is_empty, variant_overrides
-from kicad_core.project import declared_top_level_sheets, find_project_settings_file
-from kicad_core.rule_areas import body_box, flagged_areas, placed_box, symbol_flags
-from kicad_core.sexp import find_all, find_first, get_at, get_value, parse, unescape_quoted
+from kicad_core.instances import (alternate_symbol_fields, index_instances, newer_than_kicad_10,
+                                  tilde_is_empty, variant_overrides)
+from kicad_core.project import declared_top_level_sheets, find_project_settings_file, load_kicad_pro
+from kicad_core.rule_areas import flagged_areas, placed_symbol_flags, sheet_box, symbol_flags
+from kicad_core.sexp import find_all, find_first, get_value, parse, unescape_quoted
 from kicad_sexp import (atomic_write_text, find_matching_paren, direct_child, direct_value, find_sub_sheet_entries,
                         iter_placed_symbol_blocks, resolved_instance, sheet_variant, symbol_instances_of)
 
@@ -514,17 +515,9 @@ def _library_unit_counts(text: str) -> dict[str, int]:
 
 
 def _placed_symbols(text: str) -> list[tuple[dict, str]]:
-    """(symbol, block) for each placed symbol of one .kicad_sch text, in file order.  A symbol
-    touched by a flagged rule area carries the area's flags in ``rule_area`` (kicad_core.rule_areas)."""
+    """(symbol, block) for each placed symbol of one .kicad_sch text, in file order."""
     tilde_empty = tilde_is_empty(_file_version(text))
     unit_counts = _library_unit_counts(text)
-    areas, lib_nodes = [], {}
-    if "(rule_area" in text:
-        root = parse(text)
-        areas = flagged_areas(root)
-        if areas:
-            lib_nodes = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
-                         if len(node) > 1 and isinstance(node[1], str)}
     out = []
     for start, end, block in extract_placed_symbols(text):
         props = extract_properties(block)
@@ -544,23 +537,14 @@ def _placed_symbols(text: str) -> list[tuple[dict, str]]:
                                           or direct_value(block, "lib_id") or "", 0),
             "uuid": direct_value(block, "uuid") or "",
             "raw_properties": props,
-            "rule_area": _rule_area_flags(block, areas, lib_nodes) if areas else {},
         }, block))
     return out
 
 
-def _rule_area_flags(block: str, areas: list, lib_nodes: dict) -> dict:
-    """The flags the sheet's rule areas set on one placed symbol (kicad_core.rule_areas)."""
-    node = parse(block)
-    lib = lib_nodes.get(get_value(node, "lib_name") or "") or lib_nodes.get(get_value(node, "lib_id") or "")
-    at = get_at(node)
-    if lib is None or not at:
-        return {}
-    mirror = find_first(node, "mirror") or []
-    unit = get_value(node, "unit")
-    body = get_value(node, "body_style") or get_value(node, "convert")
-    box = body_box(lib, int(unit) if unit and unit.isdigit() else 1, int(body) if body and body.isdigit() else 1)
-    return symbol_flags(areas, box and placed_box(box, at[0], at[1], at[2], "x" in mirror, "y" in mirror))
+def _lib_nodes(root: list) -> dict:
+    """Library symbol name -> node of a parsed sheet."""
+    return {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
+            if len(node) > 1 and isinstance(node[1], str)}
 
 
 def _kicad6_symbol_instances(root_text: str) -> dict[str, dict]:
@@ -584,12 +568,13 @@ def _kicad6_symbol_instances(root_text: str) -> dict[str, dict]:
 
 
 def _sheet_instances(input_path: Path, recursive: bool, read, variant: str | None = None,
-                     root_kiid: str = "") -> list[dict]:
+                     root_kiid: str = "", tree=None) -> list[dict]:
     """Every sheet instance below *input_path* (the root first, then breadth first in file
     order): file, path below the root (sheet uuids), the in_bom / dnp the sheets on that path
-    impose (each sheet as design variant *variant* sets it), the parent instance, the
-    sibling sort key and the root's KIID path.  A sheet that includes one of its own ancestors
-    is skipped."""
+    impose (each sheet as design variant *variant* sets it, and in a file newer than KiCad 10
+    writes also a rule area its symbol touches; *tree* parses a sheet that has areas), the
+    parent instance, the sibling sort key and the root's KIID path.  A sheet that includes one
+    of its own ancestors is skipped."""
     root = input_path.resolve()
     sheets = [{"file": input_path, "path": "", "in_bom": True, "dnp": False,
                "parent": None, "key": (), "chain": (root,), "root_kiid": root_kiid}]
@@ -598,18 +583,23 @@ def _sheet_instances(input_path: Path, recursive: bool, read, variant: str | Non
     while recursive and i < len(sheets):
         parent = sheets[i]
         text = read(parent["file"])
+        version = _file_version(text)
+        root_node = tree(parent["file"]) if tree and newer_than_kicad_10(version) else None
+        areas = flagged_areas(root_node, root_kiid + parent["path"], variant) if root_node else []
         for sub in find_sub_sheet_entries(text, parent["file"].parent, parent["file"]):
             resolved = sub.path.resolve()
             path = parent["path"] + "/" + sub.uuid if sub.uuid else parent["path"]
             if resolved in parent["chain"] or (resolved, path.lower()) in seen:
                 continue
             seen.add((resolved, path.lower()))
-            var = sheet_variant(sub.block, root_kiid + parent["path"], variant, _file_version(text))
+            var = sheet_variant(sub.block, root_kiid + parent["path"], variant, version)
+            area = symbol_flags(areas, sheet_box(parse(sub.block))) if areas else {}
             sheets.append({"file": sub.path, "path": path,
                            # KiCad 9+: a sheet's attributes reach every symbol below it,
                            # OR-ed over the path; a nested sheet cannot re-include
-                           "in_bom": parent["in_bom"] and var.get("in_bom", sub.in_bom),
-                           "dnp": parent["dnp"] or var.get("dnp", sub.dnp),
+                           "in_bom": (parent["in_bom"] and var.get("in_bom", sub.in_bom)
+                                      and area.get("in_bom", True)),
+                           "dnp": parent["dnp"] or var.get("dnp", sub.dnp) or area.get("dnp", False),
                            "parent": i, "key": (sub.at[0], sub.at[1], sub.uuid.lower()),
                            "chain": parent["chain"] + (resolved,), "root_kiid": root_kiid})
         i += 1
@@ -685,13 +675,22 @@ def analyze(
             texts[key] = path.read_text(encoding="utf-8")
         return texts[key]
 
+    trees: dict[Path, list | None] = {}
+
+    def tree(path: Path) -> list | None:
+        """The parsed sheet *path* when it has rule areas, else None."""
+        key = path.resolve()
+        if key not in trees:
+            trees[key] = parse(read(path)) if "(rule_area" in read(path) else None
+        return trees[key]
+
     root_text = read(input_path)
     root_text = root_text[root_text.find("("):]
     top_level = _top_level_sheets(input_path)
     root_uuid = (next((uuid for path, uuid in top_level if path.resolve() == input_path.resolve()), "")
                  or direct_value(root_text, "uuid") or "")
     root_kiid = "/" + root_uuid if root_uuid else ""
-    sheets = _sheet_instances(input_path, recursive, read, variant, root_kiid)
+    sheets = _sheet_instances(input_path, recursive, read, variant, root_kiid, tree)
     # The project's other top-level sheets, each with its sub-sheets
     for path, uuid in top_level if recursive else ():
         if path.resolve() == input_path.resolve():
@@ -699,7 +698,7 @@ def analyze(
         text = read(path)
         uuid = uuid or direct_value(text[text.find("("):], "uuid") or ""
         first = len(sheets)
-        for sheet in _sheet_instances(path, True, read, variant, "/" + uuid if uuid else ""):
+        for sheet in _sheet_instances(path, True, read, variant, "/" + uuid if uuid else "", tree):
             if sheet["parent"] is not None:
                 sheet["parent"] += first
             sheets.append(sheet)
@@ -742,30 +741,43 @@ def analyze(
 
     def alternate_fields(resolved: Path, block: str, alt_id: str, tilde_empty: bool) -> dict:
         if resolved not in lib_nodes:
-            root = parse(read(resolved))
-            lib_nodes[resolved] = {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
-                                   if len(node) > 1 and isinstance(node[1], str)}
+            lib_nodes[resolved] = _lib_nodes(parse(read(resolved)))
         node = parse(block)
         return alternate_symbol_fields(lib_nodes[resolved], get_value(node, "lib_id") or "", alt_id, tilde_empty,
                                        lib_name=get_value(node, "lib_name") or "")
+
+    text_ctx: dict = {}
+
+    def unit_suffix(unit: int) -> str:
+        """The unit KiCad appends to a multi-unit reference, by the project's sub-part settings."""
+        from schematic.reader import _sub_reference, text_context
+        if not text_ctx:
+            text_ctx.update(text_context(load_kicad_pro(str(input_path)), "", "", None))
+        return _sub_reference(unit, text_ctx)
 
     all_symbols = []
     for sheet in sheets:
         resolved = sheet["file"].resolve()
         file_version = _file_version(read(sheet["file"]))
         tilde_empty = tilde_is_empty(file_version)
+        # The sheet's rule areas that set a flag, as this instance and the variant have them
+        areas = tree(sheet["file"]) and flagged_areas(tree(sheet["file"]), sheet["root_kiid"] + sheet["path"],
+                                                      variant)
         for parsed_sym, block in parsed[resolved]:
             sym = dict(parsed_sym, raw_properties=dict(parsed_sym["raw_properties"]),
                        source_file=str(sheet["file"]))
             props = sym["raw_properties"]
+            replaced = {name.casefold() for name in k6_fields.get((resolved, sym["uuid"].lower()), {})}
             props.update(k6_fields.get((resolved, sym["uuid"].lower()), {}))
             # Inline instance value / footprint (files of late 2022) set the symbol's field
             for inst in symbol_instances_of(block, tilde_empty):
                 for key, name in (("value", "Value"), ("footprint", "Footprint")):
                     if key in inst:
                         props[name] = inst[key]
+                        replaced.add(key)
             hit = resolved_instance(block, sheet["root_kiid"] + sheet["path"], project_name=input_path.stem,
                                     candidates=k6_by_uuid.get(sym["uuid"].lower(), []))
+            var = {}
             if hit is not None:
                 if hit["reference"]:
                     sym["reference"] = hit["reference"]
@@ -792,7 +804,18 @@ def analyze(
             if sheet["dnp"]:
                 sym["dnp"] = True
             # A rule area adds its flags over the symbol's and its variant's (SCH_ITEM::ResolveDNP)
-            area = sym.pop("rule_area")
+            area = {}
+            if areas:
+                if resolved not in lib_nodes:
+                    lib_nodes[resolved] = _lib_nodes(tree(sheet["file"]))
+                instances = index_instances(k6_by_uuid.get(sym["uuid"].lower(), [])
+                                            + symbol_instances_of(block))["by_path"].values()
+                area = placed_symbol_flags(
+                    areas, parse(block), lib_nodes[resolved], file_version, unit=sym["unit"],
+                    reference=sym["reference"] if sheet["parent"] is None else None,
+                    unit_suffix=unit_suffix(sym["unit"]) if sym["unit_count"] > 1 else "",
+                    instance_refs={inst["reference"] for inst in instances},
+                    replaced=replaced, overrides=var)
             if area.get("in_bom") is False:
                 sym["in_bom"] = False
             if area.get("dnp"):

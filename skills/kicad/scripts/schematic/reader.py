@@ -18,8 +18,7 @@ from kicad_core.instances import (alternate_symbol_fields, index_instances, inli
                                   tilde_is_empty, variant_overrides)
 from kicad_core.pin_maps import lib_pin_maps, pad_map, pin_map_override
 from kicad_core.project import expand_sheet_file
-from kicad_core.rule_areas import (body_box, field_box, flagged_areas, merge_boxes, placed_box,
-                                   sheet_box, symbol_flags, symbol_transform)
+from kicad_core.rule_areas import flagged_areas, placed_symbol_flags, sheet_box, symbol_flags
 from kicad_core.model import Component, Pin, SheetData
 from kicad_core.textvars import resolve_text_vars, unescape_text_vars
 
@@ -926,34 +925,6 @@ def _instance_record(sym: list, uuid_val: str, si_by_uuid: dict, root_kiid: str,
     return (sym, index_instances(candidates), si_vf, inline_v, inline_f)
 
 
-def _fields_box(sym: list, shown: dict | None, tilde_empty: bool, transform: tuple):
-    """Box of a placed symbol's visible fields as KiCad has them when it tests the rule areas.
-    *shown* maps a case-folded field name to the text KiCad shows there, None when that is not
-    known; every other field shows its own text (*shown* None: no text is known).  Left out:
-    a name the symbol carries twice (which of the two KiCad keeps depends on its version) and
-    the simulation fields KiCad rewrites when it loads the file."""
-    props = []
-    for child in sym:
-        if isinstance(child, list) and len(child) >= 3 and child[0] == "property":
-            off = 1 if is_keyword(child[1], "private") else 0
-            if len(child) >= 3 + off:
-                props.append((str(child[1 + off]).casefold(), child[2 + off], child))
-    names = [name for name, _token, _node in props]
-    box = None
-    for name, token, node in props:
-        if names.count(name) > 1 or name.startswith(("sim.", "sim_", "spice_")):
-            continue
-        if shown is None:
-            text = None
-        elif name in shown:
-            text = shown[name]
-        else:
-            # KiCad shows a brace escape as its character: the text is laid out only as written
-            text = None if "{" in raw_text(token) else _field(str(token), tilde_empty)
-        box = merge_boxes(box, field_box(node, text, transform))
-    return box
-
-
 def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
                        symbol_instances: dict | None = None, *,
                        instance_path: str | None = None, root_kiid: str = "",
@@ -1159,43 +1130,11 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         if areas:
             # An area adds its flags over the symbol's and its variant's, never clears one
             # (SCH_ITEM::ResolveDNP and ResolveExcludedFrom*)
-            lib_node = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(lib_id)
-            box = body_box(lib_node, 1 if unit_num is None else unit_num, body_style) if lib_node else None
-            boxes = [box and placed_box(box, x, y, angle, mirror_x, mirror_y)]
-            if boxes[0]:
-                # KiCad's box of a symbol also covers its visible fields, with the texts they have
-                # when it tests the areas: while the file loads, with no variant
-                # (EESCHEMA_HELPERS::LoadSchematic).  The top sheet's symbols show their
-                # reference, with the unit in KiCad 11 only; a sub-sheet's show the reference of
-                # its first (KiCad 10) or last (KiCad 11) instance, without the unit; KiCad 10
-                # has renumbered the power symbols by then.
-                transform = symbol_transform(angle, mirror_x, mirror_y)
-                shown = dict.fromkeys(replaced)
-                if sym_def.get("is_power"):
-                    shown["reference"] = None
-                elif not instance_uuid:
-                    shown["reference"] = ref + (_sub_reference(unit_num or 1, text_ctx or {})
-                                                if unit_count > 1 and newer_than_kicad_10(file_version)
-                                                else "")
-                else:
-                    shown["reference"] = instance_refs.pop() if len(instance_refs or ()) == 1 else None
-                alt_id = overrides.get("symbol_override")
-                if alt_id or overrides.get("fields"):
-                    # Under a variant KiCad 11 marks the symbol only where an area touches its
-                    # box without the variant and its box with it: the variant's field texts,
-                    # the alternate symbol's body (its field texts are not known here)
-                    var_box, var_shown = boxes[0], None
-                    if alt_id:
-                        var_box = lib_nodes.get(alt_id) and body_box(
-                            lib_nodes[alt_id], 1 if unit_num is None else unit_num, body_style)
-                        var_box = var_box and placed_box(var_box, x, y, angle, mirror_x, mirror_y)
-                    else:
-                        var_shown = {**shown, **{name.casefold(): text
-                                                 for name, text in overrides["fields"].items()}}
-                    boxes.append(var_box and merge_boxes(
-                        var_box, _fields_box(sym, var_shown, tilde_empty, transform)))
-                boxes[0] = merge_boxes(boxes[0], _fields_box(sym, shown, tilde_empty, transform))
-            area_flags = symbol_flags(areas, *boxes)
+            area_flags = placed_symbol_flags(
+                areas, sym, lib_nodes, file_version, unit=1 if unit_num is None else unit_num,
+                reference=None if instance_uuid else ref,
+                unit_suffix=_sub_reference(unit_num or 1, text_ctx or {}) if unit_count > 1 else "",
+                instance_refs=instance_refs or (), replaced=replaced, overrides=overrides)
             if area_flags.get("dnp"):
                 dnp_token = "yes"
             in_bom = in_bom and area_flags.get("in_bom", True)

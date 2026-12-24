@@ -1,6 +1,6 @@
 """KiCad 10 schematic rule areas: a symbol whose body, pins or visible field text touch an area
-takes the area's dnp / in_bom no / on_board no / exclude_from_sim flags, in analyze_schematic;
-bom_manager goes by the body and pins alone.
+takes the area's dnp / in_bom no / on_board no / exclude_from_sim flags, in analyze_schematic
+and bom_manager.
 
 Expected values follow KiCad 10 (SCH_RULE_AREA::RefreshContainedItemsAndDirectives collides
 the area polygon with SCH_SYMBOL::GetBoundingBox; SCH_ITEM::ResolveDNP and its siblings OR
@@ -12,8 +12,7 @@ visible field of plain ASCII text in KiCad's stroke font counts by KiCad's text 
 that only such a text reaches stays fitted here (KiCad marks it).
 
 In a file newer than KiCad 10 writes, the flags of an area that a sheet symbol touches reach the
-sheet's symbols and a design variant can set an area's flags (kicad-cli 11.0.0-rc1 netlists);
-analyze_schematic only."""
+sheet's symbols and a design variant can set an area's flags (kicad-cli 11.0.0-rc1 netlists)."""
 import io, json, os, shutil, sys, tempfile, unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -154,6 +153,13 @@ class _Sheet(unittest.TestCase):
         report = _quiet(bom_manager.analyze, Path(path), recursive=True, variant=variant)
         return {ref: e for e in report["bom"] for ref in e["references"]}
 
+    def dnp(self, path, variant=None):
+        """Reference -> dnp, which bom_manager reports the same for every part in the BOM."""
+        comps, _ = self.comps(path, variant)
+        self.assertEqual({ref: e["dnp"] for ref, e in self.bom(path, variant).items()},
+                         {ref: c["dnp"] for ref, c in comps.items() if c["in_bom"]})
+        return {ref: c["dnp"] for ref, c in comps.items()}
+
     def dnp_area(self):
         return _area(self.uid, _rect(50, 50, 100, 100), dnp="yes")
 
@@ -281,8 +287,11 @@ class RuleAreaFlagsTest(_Sheet):
         for flag, value, key, want in (("dnp", "yes", "dnp", True), ("in_bom", "no", "in_bom", False),
                                        ("on_board", "no", "on_board", False)):
             with self.subTest(flag=flag):
-                comps, _ = self.comps(self.sheet_in_an_area(KICAD_11, **{flag: value}))
+                path = self.sheet_in_an_area(KICAD_11, **{flag: value})
+                comps, _ = self.comps(path)
                 self.assertEqual((comps["R81"][key], comps["R82"][key]), (want, want))
+                self.assertEqual(self.dnp(path), dict.fromkeys(("R81", "R82"), flag == "dnp"))
+                self.assertEqual(set(self.bom(path)), set() if flag == "in_bom" else {"R81", "R82"})
 
     def test_kicad_10_file_keeps_the_sheets_children_out_of_every_area_flag(self):
         # kicad-cli 10.0.8 on the same sheets in the format KiCad 10 writes
@@ -309,8 +318,10 @@ class RuleAreaFlagsTest(_Sheet):
         comps, _ = self.comps(path, variant="A")
         self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (True, False))
         self.assertEqual((comps["R52"]["dnp"], comps["R52"]["in_bom"]), (False, True))
+        self.assertEqual(set(self.bom(path, variant="A")), {"R52"})
         comps, _ = self.comps(path)
         self.assertEqual((comps["R51"]["dnp"], comps["R51"]["in_bom"]), (False, True))
+        self.assertEqual(self.dnp(path), {"R51": False, "R52": False})
 
     def test_kicad_10_file_ignores_a_variant_on_an_area(self):
         path = self.area_with_a_variant(KICAD_10)
@@ -339,10 +350,7 @@ class RuleAreaFlagsTest(_Sheet):
         # the body is 4.86 mm right of the area; only the Reference text crosses its edge
         path = self.write([self.dnp_area(),
                            _part(self.uid, "R3", 106, 75, path=self.rp, ref_at=(99.5, 75))])
-        comps, _ = self.comps(path)
-        self.assertTrue(comps["R3"]["dnp"])
-        # bom_manager goes by the body and pins
-        self.assertFalse(self.bom(path)["R3"]["dnp"])
+        self.assertEqual(self.dnp(path), {"R3": True})
 
     def test_field_text_that_reaches_the_area_from_an_anchor_outside_it(self):
         # Vertical 1.27 mm text is 2.04 mm wide across: anchored 0.3 mm right of the area it
@@ -489,9 +497,7 @@ class FieldTextSweepTest(_Sheet):
     def test_text_box_edge_matches_kicad_within_30_um(self):
         items = [self.dnp_area()]
         items += [_swept(self.uid, f"T{n}", row, self.rp) for n, row in enumerate(FIELD_SWEEP, 1)]
-        comps, _ = self.comps(self.write(items))
-        got = {ref: c["dnp"] for ref, c in comps.items()}
-        self.assertEqual(got, {f"T{n}": row[-1] for n, row in enumerate(FIELD_SWEEP, 1)})
+        self.assertEqual(self.dnp(self.write(items)), {f"T{n}": row[-1] for n, row in enumerate(FIELD_SWEEP, 1)})
 
 
 # Two units, each a 2 mm square with one pin
@@ -535,9 +541,6 @@ class ShownTextTest(_Sheet):
     the named text 0.03 mm inside the area's edge at 100 mm; the verdicts are the netlists of
     kicad-cli 10.0.8, 10.0.9 and 11.0.0-rc1, and a part is marked here only where all the
     builds that open the file mark it."""
-
-    def dnp(self, path, variant=None):
-        return {ref: c["dnp"] for ref, c in self.comps(path, variant)[0].items()}
 
     def test_text_with_a_leading_space_counts_by_its_anchor(self):
         # KiCad's box of " lead" is narrower than the five glyphs

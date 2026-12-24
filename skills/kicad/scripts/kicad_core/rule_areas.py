@@ -16,8 +16,9 @@ never reaches a symbol KiCad leaves alone.
 import math
 
 from kicad_core.coords import IU_PER_MM
-from kicad_core.instances import instance_variants, newer_than_kicad_10, variant_overrides
-from kicad_core.sexp import find_all, find_first, get_at, get_value, has_flag
+from kicad_core.instances import (instance_variants, newer_than_kicad_10, tilde_is_empty,
+                                  variant_overrides)
+from kicad_core.sexp import find_all, find_first, get_at, get_value, has_flag, is_keyword, raw_text
 
 # TARGET_PIN_RADIUS (15 mil): a library pin's box covers the end marker around its connection point
 PIN_END_RADIUS = 0.381
@@ -368,3 +369,88 @@ def symbol_flags(areas, *boxes) -> dict:
         if all(touches(poly, box) for box in boxes):
             out.update(flags)
     return out
+
+
+def _fields_box(sym: list, shown: dict | None, tilde_empty: bool, transform: tuple):
+    """Box of a placed symbol's visible fields as KiCad has them when it tests the rule areas.
+    *shown* maps a case-folded field name to the text KiCad shows there, None when that is not
+    known; every other field shows its own text (*shown* None: no text is known).  Left out:
+    a name the symbol carries twice (which of the two KiCad keeps depends on its version) and
+    the simulation fields KiCad rewrites when it loads the file."""
+    props = []
+    for child in sym:
+        if isinstance(child, list) and len(child) >= 3 and child[0] == "property":
+            off = 1 if is_keyword(child[1], "private") else 0
+            if len(child) >= 3 + off:
+                props.append((str(child[1 + off]).casefold(), child[2 + off], child))
+    names = [name for name, _token, _node in props]
+    box = None
+    for name, token, node in props:
+        if names.count(name) > 1 or name.startswith(("sim.", "sim_", "spice_")):
+            continue
+        if shown is None:
+            text = None
+        elif name in shown:
+            text = shown[name]
+        elif "{" in raw_text(token):
+            # KiCad shows a brace escape as its character: the text is laid out only as written
+            text = None
+        else:
+            text = "" if tilde_empty and str(token) == "~" else str(token)
+        box = merge_boxes(box, field_box(node, text, transform))
+    return box
+
+
+def placed_symbol_flags(areas: list, sym: list, lib_nodes: dict, file_version, *, unit: int,
+                        reference: str | None, unit_suffix: str = "", instance_refs=(),
+                        replaced=(), overrides: dict | None = None) -> dict:
+    """The flags *areas* (flagged_areas) set on unit *unit* of the placed symbol *sym*, whose
+    sheet has the library symbols *lib_nodes* (name -> node).
+
+    KiCad's box of a symbol covers its body, its pins and its visible fields, with the texts
+    they have when it tests the areas: while the file loads, with no variant
+    (EESCHEMA_HELPERS::LoadSchematic).  *reference* is the symbol's reference on the top sheet,
+    shown with *unit_suffix* in KiCad 11 only, and None on a sub-sheet: there KiCad shows the
+    reference of the symbol's first (KiCad 10) or last (KiCad 11) instance, without the unit,
+    known when the references of all its instances (*instance_refs*) are one.  KiCad 10 has
+    renumbered the power symbols by then.  *replaced* holds the case-folded names of the fields
+    an instance replaces.  Under a variant (*overrides*, as variant_overrides gives them)
+    KiCad 11 marks the symbol only where an area touches its box without the variant and its
+    box with it: the variant's field texts, the alternate symbol's body (its field texts are
+    not known here)."""
+    lib_name = get_value(sym, "lib_name")
+    lib = (lib_nodes.get(lib_name) if lib_name else None) or lib_nodes.get(get_value(sym, "lib_id"))
+    body = find_first(sym, "body_style") or find_first(sym, "convert")
+    try:
+        body_style = int(body[1]) if body and len(body) > 1 else 1
+    except (ValueError, TypeError):
+        body_style = 1
+    mirror = find_first(sym, "mirror") or ()
+    place = (*(get_at(sym) or (0, 0, 0)), "x" in mirror, "y" in mirror)
+    box = body_box(lib, unit, body_style) if lib else None
+    boxes = [box and placed_box(box, *place)]
+    if boxes[0]:
+        tilde_empty = tilde_is_empty(file_version)
+        transform = symbol_transform(*place[2:])
+        shown = dict.fromkeys(replaced)
+        if any(isinstance(child, list) and child and child[0] == "power" for child in lib):
+            shown["reference"] = None
+        elif reference is not None:
+            shown["reference"] = reference + (unit_suffix if newer_than_kicad_10(file_version) else "")
+        else:
+            refs = set(instance_refs)
+            shown["reference"] = refs.pop() if len(refs) == 1 else None
+        overrides = overrides or {}
+        alt_id = overrides.get("symbol_override")
+        if alt_id or overrides.get("fields"):
+            var_box, var_shown = boxes[0], None
+            if alt_id:
+                var_box = lib_nodes.get(alt_id) and body_box(lib_nodes[alt_id], unit, body_style)
+                var_box = var_box and placed_box(var_box, *place)
+            else:
+                var_shown = {**shown, **{name.casefold(): text
+                                         for name, text in overrides["fields"].items()}}
+            boxes.append(var_box and merge_boxes(
+                var_box, _fields_box(sym, var_shown, tilde_empty, transform)))
+        boxes[0] = merge_boxes(boxes[0], _fields_box(sym, shown, tilde_empty, transform))
+    return symbol_flags(areas, *boxes)
