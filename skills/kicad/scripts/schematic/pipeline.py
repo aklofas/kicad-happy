@@ -943,6 +943,14 @@ def analyze_signal_paths(ctx: AnalysisContext) -> dict:
 
 _LEGACY_SOURCE = "schematic.pipeline.analyze_legacy_schematic"
 _LIBRARY_RECORD_CAP = 20
+# Only run_analyses produces these, and a .sch run never reaches it.
+_LEGACY_SCOPE = ("Not run on KiCad 5 .sch, among others: NT-001 audit, IC pinouts, USB compliance, "
+                 "voltage derating, power budget, PDN, sleep current, inrush, sourcing, "
+                 "datasheet coverage and PWR_FLAG audits")
+
+
+class LegacyAnalysisScope(Exception):
+    """Names the diagnostic that a KiCad 5 run carries for the analyses it did not run."""
 
 
 def _record_library_gaps(components: list[dict], missing: list, projects: list,
@@ -1254,6 +1262,8 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
         legacy_resolution=legacy_resolution,
     )
     result["diagnostics"] = merge(parse_diagnostics, ctx.diagnostics)
+    record(result["diagnostics"], _LEGACY_SOURCE, LegacyAnalysisScope(_LEGACY_SCOPE),
+           "system-level analyses skipped")
     return result
 
 

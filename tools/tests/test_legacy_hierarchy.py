@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
-from schematic.pipeline import analyze_legacy_schematic  # noqa: E402
+from schematic.pipeline import _LEGACY_SCOPE, analyze_legacy_schematic, analyze_schematic  # noqa: E402
 
 HEAD = "EESchema Schematic File Version 4\nEELAYER 30 0\nEELAYER END\n$Descr A4 11693 8268\n$EndDescr\n"
 LIB_HEAD = "EESchema-LIBRARY Version 2.4\n#encoding utf-8\n"
@@ -239,6 +239,47 @@ class MissingSheetTest(unittest.TestCase):
         _r, missing, _err = self.run_tree({"t.sch": sheet("5A000001", "a", "sub\\gone.sch")})
         self.assertEqual([d["message"] for d in missing],
                          ["sheet file gone.sch named in t.sch does not exist"])
+
+
+class LegacyScopeNoteTest(unittest.TestCase):
+    """A KiCad 5 run records which of the KiCad 6+ analyses it did not run."""
+
+    NOTE = {"source": "schematic.pipeline.analyze_legacy_schematic",
+            "exception": "LegacyAnalysisScope",
+            "message": ("Not run on KiCad 5 .sch, among others: NT-001 audit, IC pinouts, USB compliance, "
+                        "voltage derating, power budget, PDN, sleep current, inrush, sourcing, "
+                        "datasheet coverage and PWR_FLAG audits"),
+            "effect": "system-level analyses skipped"}
+
+    def run_files(self, files):
+        """(result, stderr) of *files*, the first one the root."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            err = StringIO()
+            with redirect_stderr(err):
+                r = analyze_schematic(os.path.join(tmp, next(iter(files))))
+        return r, err.getvalue()
+
+    def test_one_record_after_every_other_one_on_a_multi_sheet_design(self):
+        root = sheet("5A000001", "a", "a.sch") + sheet("5A000002", "gone", "gone.sch")
+        r, err = self.run_files({"t.sch": HEAD + root + "$EndSCHEMATC\n",
+                                 "a.sch": HEAD + comp("R2", 1000, 1000, "5C000001") + "$EndSCHEMATC\n"})
+        self.assertEqual(r["sheets_parsed"], 2)
+        self.assertGreater(len(r["diagnostics"]), 1)
+        self.assertEqual(r["diagnostics"][-1], self.NOTE)
+        self.assertEqual([d for d in r["diagnostics"] if d["exception"] == "LegacyAnalysisScope"],
+                         [self.NOTE])
+        self.assertEqual(err.count("LegacyAnalysisScope"), 1)
+
+    def test_message_fits_the_diagnostic_limit(self):
+        self.assertLessEqual(len(_LEGACY_SCOPE), 200)
+
+    def test_kicad_6_schematic_has_no_such_record(self):
+        r, err = self.run_files({"t.kicad_sch": "(kicad_sch (version 20231120) (generator \"eeschema\"))\n"})
+        self.assertEqual([d for d in r["diagnostics"] if d["exception"] == "LegacyAnalysisScope"], [])
+        self.assertNotIn("LegacyAnalysisScope", err)
 
 
 class NamespaceHelperTest(unittest.TestCase):
