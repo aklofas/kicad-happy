@@ -56,6 +56,7 @@ from pcb.copper import (
     analyze_vias,
     analyze_thermal_pad_vias,
     analyze_copper_presence,
+    analyze_bare_copper_pads,
     analyze_via_in_pad,
     analyze_board_edge_via_clearance,
 )
@@ -287,6 +288,7 @@ class PcbChecks:
     orientation: Any
     silkscreen_overlaps: Any
     keepout_violations: Any
+    bare_copper_pads: Any
     via_in_pad: Any
     edge_via: Any
     diagnostics: list = field(default_factory=list)
@@ -573,6 +575,11 @@ def run_checks(board: BoardData, facts: PcbFacts, *, include_trace_segments: boo
                           else analyze_keepout_violations(footprints, vias, keepout_list,
                                                           diagnostics))
 
+    # the severity of the DRC check for the same fault drawn as a shape
+    bare_copper_pads = ([] if 'solder_mask_bridge' in ignored_checks
+                        else analyze_bare_copper_pads(footprints, board.tracks, vias, zones, zone_fills,
+                                                      net_names, board.graphics))
+
     via_in_pad = None
     edge_via = None
     if include_trace_segments:
@@ -598,6 +605,7 @@ def run_checks(board: BoardData, facts: PcbFacts, *, include_trace_segments: boo
         orientation=orientation,
         silkscreen_overlaps=silkscreen_overlaps,
         keepout_violations=keepout_violations,
+        bare_copper_pads=bare_copper_pads,
         via_in_pad=via_in_pad,
         edge_via=edge_via,
         diagnostics=diagnostics,

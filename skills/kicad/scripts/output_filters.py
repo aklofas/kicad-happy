@@ -63,7 +63,7 @@ _STAGE_RULES: Dict[str, List[str]] = {
         'TB-001',
         'TS-DET', 'TP-DET', 'CC-DET', 'CC-002',
         'TV-001', 'CP-001', 'CP-002', 'CP-003',
-        'SK-001', 'VP-001', 'BV-001', 'KO-001', 'OR-001',
+        'SK-001', 'SM-001', 'VP-001', 'BV-001', 'KO-001', 'OR-001',
         'TS-001', 'TS-002', 'TS-003', 'TS-004', 'TS-005',
         'TP-001', 'TP-002',
         'TH-DET',

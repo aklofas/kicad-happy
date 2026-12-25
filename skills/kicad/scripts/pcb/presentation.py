@@ -421,6 +421,9 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
     if keepout_violations:
         result["keepout_violations"] = keepout_violations
 
+    if checks.bare_copper_pads:
+        result["bare_copper_pads"] = checks.bare_copper_pads
+
     conn_graph = None
     if include_trace_segments:
         via_in_pad = checks.via_in_pad
@@ -467,7 +470,7 @@ def assemble_result(board: "BoardData", analyses: "PcbAnalyses", *, proximity: b
     _FINDING_LIST_KEYS = [
         'tombstoning_risk', 'thermal_pad_vias', 'orientation_consistency',
         'silkscreen_pad_overlaps', 'via_in_pad_issues',
-        'board_edge_via_clearance', 'keepout_violations',
+        'board_edge_via_clearance', 'keepout_violations', 'bare_copper_pads',
     ]
     for key in _FINDING_LIST_KEYS:
         data = result.pop(key, None)
