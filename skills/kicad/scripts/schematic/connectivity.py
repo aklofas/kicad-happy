@@ -889,6 +889,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
         # A power symbol is a pin: KiCad joins it to a wire only at a wire end.
         union_with_overlapping_wires(k, ps["x"], ps["y"], sheet, None, ps_info)
 
+    global_power_keys: list[tuple] = []  # positions of pins that are a global net by name
     # Legacy hidden power-in pins: in KiCad 4/5, ICs could have invisible
     # power-in pins (VCC, GND) that create implicit global net connections
     # by pin name.  These pins have no wires attached — they connect solely
@@ -903,6 +904,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             if ((pin.get("hidden") or comp.get("_global_power_part"))
                     and pin["type"] == "power_in" and pin["name"]):
                 k = key(pin["x"], pin["y"], sheet)
+                global_power_keys.append(k)
                 label_keys.setdefault(pin["name"], []).append(k)
                 label_keys.setdefault((pin["name"], sheet), []).append(k)
 
@@ -954,6 +956,28 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 parent[sk] = sk
             return sk
 
+        # A bus never merges two nets that each have a global driver (global label,
+        # global power symbol or global power pin): KiCad's propagateToNeighbors leaves a
+        # neighbour of PRIORITY::POWER_PIN or higher on its own net and re-points the bus
+        # member instead. Same-name globals are already one net here, so two different
+        # roots that are both global are two different nets.
+        global_roots = {find(k) for k in global_power_keys}
+        for pk, infos in point_info.items():
+            if any((i["source"] == "label" and i["label_type"] == "global_label")
+                   or (i["source"] == "power_symbol" and i["power_scope"] != "local")
+                   for i in infos):
+                global_roots.add(find(pk))
+
+        def bus_union(a, b, touching=False):
+            ra, rb = find(a), find(b)
+            if ra == rb:
+                return
+            if ra in global_roots:
+                if rb in global_roots and not touching:
+                    return
+                global_roots.add(rb)  # union() keeps rb as the root
+            union(ra, rb)
+
         # (A) Name-based member joining for local/global/hier bus labels. Sheet-pin
         # ("pin") labels are excluded: their members name the child's nets,
         # not the parent's local nets, so they map only positionally in (C).
@@ -995,21 +1019,21 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 slot = bus_slot(s, cid, member)
                 lk = label_keys.get((member, s))
                 if lk:
-                    union(slot, lk[0])
+                    bus_union(slot, lk[0])
                 rep = member_rep.get((s, member))
                 if rep is None:
                     member_rep[(s, member)] = slot
                 else:
-                    union(rep, slot)
+                    bus_union(rep, slot)
                 if role == "global":
                     grep_ = global_rep.get(member)
                     if grep_ is None:
                         global_rep[member] = slot
                     else:
-                        union(grep_, slot)
+                        bus_union(grep_, slot)
                     gk = label_keys.get(member)
                     if gk:
-                        union(slot, gk[0])
+                        bus_union(slot, gk[0])
 
         # (A2) Several bus labels on one bus wire: KiCad renames the other
         # labels' members onto the label that drives the bus (matchBusMember),
@@ -1018,7 +1042,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             g = bus_graphs[s]
             for cid in g.labelled_clusters():
                 for m, d in g.member_aliases(cid):
-                    union(bus_slot(s, cid, m), bus_slot(s, cid, d))
+                    bus_union(bus_slot(s, cid, m), bus_slot(s, cid, d))
 
         # (B1) Register every bus-entry tap point and union it with the wires
         # it lands on. This must precede the root_names sweep so a tapped
@@ -1031,7 +1055,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 for idx in wires_near(tap["x"], tap["y"], s):
                     wk1, _wk2, wx1, wy1, wx2, wy2, _ws = wire_segments[idx]
                     if _point_on_segment(tap["x"], tap["y"], wx1, wy1, wx2, wy2):
-                        union(tk, wk1)
+                        bus_union(tk, wk1, touching=True)
                 tap_points.append((s, tk, tap))
 
         # Local label names present on each union group, for tap member ID.
@@ -1062,7 +1086,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             cand = (names & mset) if mset is not None else set(names)
             if cand:
                 for member in sorted(cand):
-                    union(tk, bus_slot(s, tap["cluster"], member))
+                    bus_union(tk, bus_slot(s, tap["cluster"], member))
             elif names:
                 g.note_unresolved("entry_tap_name_not_in_bus", sorted(names)[0])
             else:
@@ -1109,13 +1133,13 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 member_pairs, _reason = pair_bus_members(
                     grp[0]["name"], grp[0]["members"], other["name"], other["members"])
                 for rm, em in member_pairs:
-                    union(bus_slot(grp[0]["sheet"], grp[0]["cluster"], rm),
-                          bus_slot(other["sheet"], other["cluster"], em))
+                    bus_union(bus_slot(grp[0]["sheet"], grp[0]["cluster"], rm),
+                              bus_slot(other["sheet"], other["cluster"], em))
 
         all_unresolved: list = []
         for (ps, pc, pm), (cs, cc, cm) in match_ports(
                 pin_ports, hier_ports, all_unresolved):
-            union(bus_slot(ps, pc, pm), bus_slot(cs, cc, cm))
+            bus_union(bus_slot(ps, pc, pm), bus_slot(cs, cc, cm))
 
         bus_elements["_unresolved"] = all_unresolved + [
             u for s in sorted(bus_graphs) for u in bus_graphs[s].unresolved]
