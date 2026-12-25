@@ -343,7 +343,7 @@ def _point_on_segment(px, py, x1, y1, x2, y2, tol=0.05):
 
 
 class BusGraph:
-    """Per-sheet bus connectivity graph (GH #25 phase 2).
+    """Per-sheet bus connectivity graph.
 
     Clusters bus wire segments (sharing an endpoint, or joined on a mid-span
     by a junction, a label or a sheet pin) via union-find, attaches bus labels
@@ -858,7 +858,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     another point or 0.05 mm of a wire is recorded in ``diagnostics`` as a
     ``CoordinateNearMiss`` (at most 20, then one summary record).
 
-    When ``bus_elements`` is given (GH #25) and the design carries a bus wire
+    When ``bus_elements`` is given and the design carries a bus wire
     or a bus-named label, hierarchical label or sheet pin, a per-sheet bus pass
     resolves bus connectivity: a bus-name label on a bus wire is consumed out
     of the ordinary label handling, and bus members are joined by name, by bus
@@ -1030,14 +1030,16 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             elif _point_on_segment(px, py, wx1, wy1, wx2, wy2):
                 near_wires.setdefault((k, idx), (px, py, info))
 
-    # Bus pass classification (GH #25). Group bus wires/entries per sheet,
-    # build a BusGraph for every sheet that carries bus wire, and attach each
-    # bus-name label to its cluster. Consumed bus-name labels are removed from
-    # ordinary label handling (they create no coordinate point, no label_keys
-    # entry, no net_labels) — this drops the 0-pin bus-name phantoms and the
-    # bare-name parent↔child union, both of which the bus pass replaces.
-    # A bus-named label on no bus wire is not consumed: it stays an ordinary
-    # label, and the bus pass makes it a bus as well when it drives its net.
+    # Bus pass classification. Group bus wires/entries per sheet, build a
+    # BusGraph for every sheet that carries bus wire, and attach each label on
+    # a bus wire to its cluster. Only a bus-named label on a bus wire is removed
+    # from ordinary label handling (it creates no coordinate point, no label_keys
+    # entry, no net_labels): it would otherwise be a net of its own with no pins,
+    # joined to the child's by name. Where a plain-named label outranks it, the
+    # bus pass makes the wire a net and joins that net by the port's name.
+    # Every other label stays an ordinary one: a plain-named label on a bus wire,
+    # and a bus-named label on no bus wire, which the bus pass makes a bus as
+    # well when it drives its net.
     bus_graphs: dict[int, BusGraph] = {}
     bus_aliases: dict = {}
     bus_label_idx: set[int] = set()
@@ -1241,7 +1243,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             # wire's net — a false-positive connection.
             add_point(nc["x"], nc["y"], {"source": "no_connect"}, sheet)
 
-    # Bus pass unions (GH #25). A bus member is joined into the coordinate
+    # Bus pass unions. A bus member is joined into the coordinate
     # union-find through a synthetic slot key ("bus", sheet, cluster, member).
     # Three mechanisms feed the same slot:
     #   (A) by name — a wire labelled with a member name (Increment0) IS that
@@ -1993,10 +1995,9 @@ def _record_near_misses(near_buckets, near_wires, wire_segments, find, sheet_nam
                _NEAR_MISS_EFFECT)
 
 
-# Internal-only fields the bus pass (GH #25) reads off namespaced hierarchical
-# labels. They must never reach the user-facing `labels` output. `_sheet` is
-# NOT one of these — it has leaked on every label since before this branch, so
-# stripping it would itself change baseline output.
+# Internal-only label fields, read by the bus pass and LB-001. They must never
+# reach the user-facing `labels` output. `_sheet` is NOT one of these: it is
+# part of that output on every label, so stripping it would change the output.
 _INTERNAL_LABEL_KEYS = ("_bare_name", "_hier_ns", "_is_sheet_pin", "_pin_shape", "_sheet_name")
 
 
