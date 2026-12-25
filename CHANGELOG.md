@@ -36,6 +36,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - LB-001 now gives one finding for all nets that carry the same global and hierarchical label names drawn in the same sheet files, lists each net and says in its text how many there are: the nets of a sheet used several times, and nets that join the same ports of several sheet symbols. A net that holds a sheet pin with no label of its name in its sheet keeps a finding of its own. Designs with repeated sheets show fewer LB-001 findings, and the run's `trust_level` can fall with it; `label_count` counts distinct labels (name and type).
 - LR-001: an LED drawn straight across a supply with no series resistor is a warning, not an error, when its symbol gives its two pins only numbers and no names; the text says that its polarity is unverified and what can go wrong either way round.
 - A pin named `~` in a schematic saved before KiCad's 20250318 format, or in a KiCad 5 schematic, is read as a pin with no name, as KiCad reads it. Pin names in `nets`, `components`, `ic_pin_analysis` and elsewhere in the output, and in finding texts, change from `~` to empty.
+- `connected_to` in `ic_pin_analysis` and `transistor_pin_analysis` pin entries lists at most the first 16 neighbours of a pin; `nets.<net>.pins` lists every pin of the net. On large designs the output shrinks.
 
 ### Fixed
 

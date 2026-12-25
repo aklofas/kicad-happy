@@ -233,13 +233,18 @@ def classify_ic_pinout_role(lib_id: str, value: str, description: str) -> str:
     return ""
 
 
+# Most neighbours listed per pin in connected_to: a rail pin otherwise repeats the whole net
+# for every pin on it, and the output grows with the square of the net's size.
+CONNECTED_TO_MAX = 16
+
+
 def analyze_ic_pinouts(ctx: AnalysisContext,
                        target_types: set[str] | None = None) -> list[dict]:
     """Analyze each IC's pinout for datasheet cross-referencing.
 
     For every IC, produces a detailed per-pin analysis showing:
     - What net each pin connects to
-    - What other components are on that net (with their values)
+    - What other components are on that net, with their values (the first 16 listed)
     - Whether power pins have decoupling capacitors
     - Whether input pins have pull-up/pull-down resistors
     - Pins that are unconnected (and whether they should be)
@@ -343,7 +348,8 @@ def analyze_ic_pinouts(ctx: AnalysisContext,
                 "pin_name": pin_name,
                 "pin_type": pin["type"],
                 "net": "NO_CONNECT" if has_no_connect else (net_name or "UNCONNECTED"),
-                "connected_to": neighbor_summary,
+                # the first neighbours only: nets[net].pins lists every pin of the net
+                "connected_to": neighbor_summary[:CONNECTED_TO_MAX],
             }
 
             # Determine if this is functionally a power pin based on type OR net name.
