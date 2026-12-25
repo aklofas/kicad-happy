@@ -49,6 +49,21 @@ def _groups(root_driver, child_driver):
     return out
 
 
+def _tip_on_two_wires(first, second, member_on_first, joined):
+    """One bus-entry tip on two wires, GA to R1 and GB to R2. Each wire ends at the tip or passes
+    through it. R3 taps SCL elsewhere on the bus."""
+    path, x, y = f"/{c.ROOT_UUID}", 112.54, 102.54
+    top, left = (y if first == "end" else y - 1.27), (x if second == "end" else x - 5.08)
+    items = [c.bus(100, 100, 160, 100), c.label("label", BUS, 102, 100),
+             f'(bus_entry (at 110 100) (size 2.54 2.54) (stroke (width 0) (type default)) (uuid "{c._uuid()}"))',
+             c.wire(x, top, x, y + 10), c.label("global_label", "GA", x, y + 7), c.resistor("R1", x, y + 13.81, path),
+             c.wire(left, y, x + 10, y), c.wire(x + 10, y, x + 10, y + 10),
+             c.label("global_label", "GB", x + 6, y), c.resistor("R2", x + 10, y + 13.81, path),
+             c.label("label", "SCL", *((x, y + 4) if member_on_first else (x + 3, y)))]
+    items += c.tap(140, 100, "SCL", "R3") + ([c.junction(x, y)] if joined else [])
+    return c.pin1_groups(c.analyze({"t.kicad_sch": c.doc(items)}))
+
+
 class GlobalNetsOnOneBusMember(unittest.TestCase):
     def test_different_global_drivers_stay_apart(self):
         for a, b in ((("global", "GA"), ("global", "GB")), (("power", "VX"), ("global", "GB")),
@@ -61,6 +76,21 @@ class GlobalNetsOnOneBusMember(unittest.TestCase):
                            (("global", "GA"), None, "GA"), (None, None, "SCL")):
             with self.subTest(root=a, child=b):
                 self.assertEqual(_groups(a, b), {name: ["R1", "R2"]})
+
+    def test_a_bus_entry_tip_does_not_join_two_global_wires(self):
+        for first, second in (("end", "mid"), ("mid", "end"), ("mid", "mid")):
+            for on_first, groups in ((True, {("R1", "R3"), ("R2",)}), (False, {("R1",), ("R2", "R3")})):
+                with self.subTest(first=first, second=second, member_on_first=on_first):
+                    self.assertEqual(_tip_on_two_wires(first, second, on_first, False),
+                                     {frozenset(g) for g in groups})
+
+    def test_wires_that_meet_at_the_tip_are_joined(self):
+        for first, second, joined in (("end", "end", False), ("end", "mid", True), ("mid", "end", True),
+                                      ("mid", "mid", True)):
+            for on_first in (True, False):
+                with self.subTest(first=first, second=second, member_on_first=on_first):
+                    self.assertEqual(_tip_on_two_wires(first, second, on_first, joined),
+                                     {frozenset(("R1", "R2", "R3"))})
 
 
 if __name__ == "__main__":

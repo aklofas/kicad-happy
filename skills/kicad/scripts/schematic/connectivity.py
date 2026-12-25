@@ -968,12 +968,12 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                    for i in infos):
                 global_roots.add(find(pk))
 
-        def bus_union(a, b, touching=False):
+        def bus_union(a, b):
             ra, rb = find(a), find(b)
             if ra == rb:
                 return
             if ra in global_roots:
-                if rb in global_roots and not touching:
+                if rb in global_roots:
                     return
                 global_roots.add(rb)  # union() keeps rb as the root
             union(ra, rb)
@@ -1055,7 +1055,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 for idx in wires_near(tap["x"], tap["y"], s):
                     wk1, _wk2, wx1, wy1, wx2, wy2, _ws = wire_segments[idx]
                     if _point_on_segment(tap["x"], tap["y"], wx1, wy1, wx2, wy2):
-                        bus_union(tk, wk1, touching=True)
+                        bus_union(tk, wk1)
                 tap_points.append((s, tk, tap))
 
         # Local label names present on each union group, for tap member ID.
