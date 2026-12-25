@@ -605,6 +605,10 @@ SCHEMAS = {
         identity_fields=["component", "keepout_name"],
         value_fields=["severity"],
     ),
+    "bare_copper_pads": DetectionSchema(
+        identity_fields=["component", "layer"],
+        value_fields=["pads"],
+    ),
     "board_edge_via_clearance": DetectionSchema(
         identity_fields=["via_x", "via_y"],
         value_fields=["edge_clearance_mm"],

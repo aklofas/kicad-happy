@@ -5,10 +5,12 @@ import math
 import re
 
 from kicad_core.classify import is_touch_pad
+from finding_schema import make_finding
 from kicad_core.netnames import is_ground_name, unbracket
 from pcb.dfm import _degenerate_drills, _is_real_drill, _pad_drills
-from pcb.geometry import (ZoneFills, _pad_on_layer, _pad_sample_points, _point_in_pad,
-                          copper_connected, outline_edge_distance)
+from pcb.geometry import (ZoneFills, _pad_cores, _pad_on_layer, _pad_sample_points, _point_in_pad,
+                          arc_points, copper_connected, outline_edge_distance,
+                          segment_to_pad_distance)
 
 
 def _via_exposed_by_pad(via: dict, pad_layers: list | None) -> bool:
@@ -1398,6 +1400,164 @@ def analyze_via_in_pad(footprints: list[dict], vias: dict,
                 })
                 break  # One finding per via
 
+    return findings
+
+
+# How far from a pad other-net copper counts as within reach of its solder.
+_BARE_COPPER_REACH_MM = 0.5
+_BARE_COPPER_STEP_MM = 0.1
+
+
+def _steps(length: float) -> int:
+    return max(1, math.ceil(length / _BARE_COPPER_STEP_MM))
+
+
+def _points_around_pad(pad: dict) -> set[tuple[float, float]]:
+    """Points around a pad's copper, about _BARE_COPPER_REACH_MM out, on a 0.1 mm grid."""
+    out = set()
+    for core, r in _pad_cores(pad):
+        dx, dy = core["x2"] - core["x1"], core["y2"] - core["y1"]
+        n = _steps(math.hypot(dx, dy))
+        for i in range(n + 1):
+            x, y = core["x1"] + dx * i / n, core["y1"] + dy * i / n
+            for k in range(1, _steps(_BARE_COPPER_REACH_MM) + 1):
+                for a in range(16):
+                    d = r + k * _BARE_COPPER_STEP_MM
+                    out.add((round((x + d * math.cos(a * math.pi / 8)) * 10) / 10,
+                             round((y + d * math.sin(a * math.pi / 8)) * 10) / 10))
+    return out
+
+
+def _pad_is_pasted(pad: dict, footprint: dict, side: str) -> bool:
+    """True when solder paste is printed on the pad: by its own paste layer, or by a
+    paste-only pad inside it (a split stencil opening on a thermal pad)."""
+    paste = {f"{side}.Paste", "*.Paste"}
+    if paste & set(pad.get("layers") or ()):
+        return True
+    return any(paste & set(p.get("layers") or ()) and "abs_x" in p
+               and not any(l.endswith(".Cu") for l in p["layers"])
+               and _point_in_pad(p["abs_x"], p["abs_y"], pad["abs_x"], pad["abs_y"],
+                                 pad.get("width", 0), pad.get("height", 0),
+                                 pad.get("shape", "rect"), pad.get("angle") or 0)
+               for p in footprint.get("pads", []))
+
+
+def _copper_lines(tracks: dict, vias: dict, graphics: list, layer: str) -> list[tuple[int, dict, float]]:
+    """(net, centreline segment, half width) of the tracks, vias and net-carrying shapes on
+    an outer layer. A filled shape counts by its outline."""
+    out = []
+
+    def add(net, pts, half):
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+            out.append((net, {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, half))
+
+    for t in tracks.get("segments", []):
+        if t["layer"] == layer:
+            out.append((t["net"], t, t["width"] / 2))
+    for t in tracks.get("arcs", []):
+        if t["layer"] == layer:
+            pts = (arc_points(t["start"], t["mid"], t["end"]) if t["mid"]
+                   else [t["start"], t["end"]])
+            add(t["net"], pts, t["width"] / 2)
+    for v in vias.get("vias", []):
+        if layer in (v.get("layers") or ("F.Cu", "B.Cu")):
+            add(v.get("net"), [(v["x"], v["y"])] * 2, v.get("size", 0) / 2)
+    for g in graphics:
+        if g["layer"] == layer:
+            add(g["net"], g["pts"] + g["pts"][:1] if g["closed"] else g["pts"], g["width"] / 2)
+    return out
+
+
+def analyze_bare_copper_pads(footprints: list[dict], tracks: dict, vias: dict, zones: list[dict],
+                             zone_fills: ZoneFills, net_names: dict,
+                             graphics: list | None = None) -> list[dict]:
+    """SM-001: soldered SMD pads in a solder mask zone, with bare copper of another net beside them.
+
+    A filled zone on F.Mask/B.Mask plots as an opening, so nothing stops solder running from a
+    pad inside it to the copper around it. KiCad 10's DRC reports solder_mask_bridge for a shape
+    drawn on the mask layer but not for a zone there. Not reported: a bare area whose copper is
+    all on the pad's own net (a heatsink area), pads without paste (fiducials, test points,
+    edge contacts), and pad-to-pad gaps, which are the footprint's own mask design."""
+    findings: list[dict] = []
+    open_sides = zone_fills.fill_layers(range(len(zones)))
+    for side in ("F", "B"):
+        mask, layer = f"{side}.Mask", f"{side}.Cu"
+        if mask not in open_sides:
+            continue
+
+        def bare(x, y):
+            return zone_fills.has_copper_at(x, y, mask)
+
+        lines = _copper_lines(tracks, vias, graphics or [], layer)
+        for fp in footprints:
+            hits: dict[str, set[int]] = {}
+            for pad in fp.get("pads", []):
+                net = pad.get("net_number", 0)
+                if (pad.get("type") != "smd" or not net or "abs_x" not in pad
+                        or not _pad_on_layer(pad, layer, fp.get("layer", ""))
+                        or not _pad_is_pasted(pad, fp, side)):
+                    continue
+                if not any(bare(x, y) for x, y in
+                           [(pad["abs_x"], pad["abs_y"]), *_pad_sample_points({"pads": [pad]}, layer)]):
+                    continue
+                other: set[int] = set()
+                around = _points_around_pad(pad)
+                for x, y in around:
+                    if not bare(x, y):
+                        continue
+                    found = {z["net"] for z in zone_fills.zones_at_point(x, y, layer, zones)} - other - {net}
+                    if found and segment_to_pad_distance(
+                            {"x1": x, "y1": y, "x2": x, "y2": y}, pad) <= _BARE_COPPER_REACH_MM + 1e-6:
+                        other |= found
+                px, py = pad["abs_x"], pad["abs_y"]
+                span = _BARE_COPPER_REACH_MM + max(math.hypot(x - px, y - py) for x, y in around)
+                for line_net, seg, half in lines:
+                    if (line_net in other or line_net == net
+                            or min(seg["x1"], seg["x2"]) - half > px + span
+                            or max(seg["x1"], seg["x2"]) + half < px - span
+                            or min(seg["y1"], seg["y2"]) - half > py + span
+                            or max(seg["y1"], seg["y2"]) + half < py - span
+                            or segment_to_pad_distance(seg, pad) > _BARE_COPPER_REACH_MM + half):
+                        continue
+                    dx, dy = seg["x2"] - seg["x1"], seg["y2"] - seg["y1"]
+                    n = _steps(math.hypot(dx, dy))
+                    for i in range(n + 1):
+                        x, y = seg["x1"] + dx * i / n, seg["y1"] + dy * i / n
+                        if bare(x, y) and segment_to_pad_distance(
+                                {"x1": x, "y1": y, "x2": x, "y2": y}, pad) <= _BARE_COPPER_REACH_MM + half:
+                            other.add(line_net)
+                            break
+                other -= {0, None, net}
+                if other:
+                    hits.setdefault(str(pad.get("number", "")), set()).update(other)
+            if not hits:
+                continue
+            ref = fp.get("reference", "")
+            nets = sorted({net_names.get(n, "") for ids in hits.values() for n in ids} - {""})
+            pads = sorted(hits)
+            findings.append(make_finding(
+                detector="analyze_bare_copper_pads",
+                rule_id="SM-001",
+                schema_era="v3.0",
+                category="dfm",
+                severity="warning",
+                confidence="heuristic",
+                evidence_source="geometry",
+                summary=f"{ref}: {len(pads)} pad(s) inside a zone on {mask}, beside bare copper of {', '.join(nets)}",
+                description=(
+                    f"Pad(s) {', '.join(pads)} of {ref} sit in a zone on {mask}, so the board has no "
+                    f"solder mask there, and copper of {', '.join(nets)} is exposed within "
+                    f"{_BARE_COPPER_REACH_MM}mm. Solder can bridge to it. KiCad's DRC does not report "
+                    f"a mask bridge for a zone on a mask layer."),
+                components=[ref],
+                nets=nets,
+                recommendation=f"Move {ref} out of the bare area, or cut the {mask} zone back around it.",
+                report_section="DFM",
+                impact="Solder bridge risk",
+                component=ref,
+                layer=layer,
+                pads=pads,
+            ))
     return findings
 
 

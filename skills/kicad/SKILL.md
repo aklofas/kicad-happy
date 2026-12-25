@@ -209,12 +209,13 @@ Add `--full` to include individual track/via coordinates, per-segment trace impe
 
 ### PCB Rich Format and Assembly Checks
 
-All PCB analysis sections now produce findings with the rich format (detector, rule_id, category, severity, confidence, summary, recommendation, report_context). Additionally, 7 new assembly/DFM checks run automatically:
+All PCB analysis sections now produce findings with the rich format (detector, rule_id, category, severity, confidence, summary, recommendation, report_context). Additionally, 8 new assembly/DFM checks run automatically:
 
 - **FD-001**: Fiducial marker presence (>= 3 per SMD side)
 - **TE-001**: Test point coverage across signal nets
 - **OR-001**: Passive component orientation consistency
 - **SK-001**: Silkscreen text overlapping exposed pads
+- **SM-001**: Soldered SMD pad inside a solder mask zone, with bare copper of another net within 0.5 mm (KiCad's DRC reports a mask bridge for a shape drawn on the mask layer, not for a zone)
 - **VP-001**: Via in an SMD pad — warning when the pad's mask opening exposes it or it is untented, info when tented (--full mode)
 - **BV-001**: Via clearance from board edges (--full mode)
 - **KO-001**: Keepout zone violations
