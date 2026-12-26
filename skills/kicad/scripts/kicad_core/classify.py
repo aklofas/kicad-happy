@@ -1,7 +1,7 @@
 """Component, IC-function, connector and jumper classification policies (kicad_core)."""
 import re
 
-from kicad_core.parts import (fixed_vout_is_table_code, is_r78_module, match_known_switching,
+from kicad_core.parts import (fixed_vout_is_table_code, is_78_switching_module, match_known_switching,
                               regulator_vref_key)
 
 
@@ -179,7 +179,7 @@ def _regulator_library_or_part(val_low: str, lib_low: str, fp_low: str) -> bool:
 def _names_regulator(value: str, lib_id: str, val_low: str, lib_low: str, fp_low: str,
                      desc_low: str) -> bool:
     """A voltage regulator: a regulator library, footprint or description, or a part number the
-    regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 module).
+    regulator tables know (an LM78xx / NCP1117 order code, a Vref table part, an R-78 or OKI-78SR module).
     A diode, transistor, varistor or SPICE source keeps its own type whatever its description says."""
     if _regulator_library_or_part(val_low, lib_low, fp_low):
         return True
@@ -192,7 +192,7 @@ def _names_regulator(value: str, lib_id: str, val_low: str, lib_low: str, fp_low
             or _REGULATOR_WORD.search(val_low + " " + sym)):
         return True
     return bool(regulator_vref_key(value, lib_id) or fixed_vout_is_table_code(value, lib_id)
-                or is_r78_module(value, lib_id) or match_known_switching(value, lib_id))
+                or is_78_switching_module(value, lib_id) or match_known_switching(value, lib_id))
 
 
 # An inductance written in the value: 22uH, 10 µH, or a bare 22u / 2u2 / 1m5.

@@ -120,6 +120,16 @@ class RegulatorPhases(unittest.TestCase):
         self.assertEqual(r["estimated_vout"], 3.3)
         self.assertEqual(r["output_rail"], "+3V3")
 
+    def test_78xx_footprint_modules_are_switching_and_78xx_regulators_linear(self):
+        pins = {"1": ("VI", "+12V"), "2": ("GND", "GND"), "3": ("VO", "+5V")}
+        for lib_id, value, topology in [
+                ("myLib:R-78E5.0-0.5", "IC1", "switching"),
+                ("Regulator_Linear:LM7805_TO220", "OKI-78SR-5", "switching"),
+                ("Regulator_Linear:LM7805_TO220", "LM7805", "LDO"),
+                ("murata-ml:OKI-78SR-5", "L7805CV", "LDO")]:
+            r = detect_power_regulators(_ctx([("U1", lib_id, value, pins)]), [])[0]
+            self.assertEqual(r["topology"], topology, (lib_id, value))
+
     def test_inverting_regulator_negates_vout_and_fb_at_top_cross_reference(self):
         # the divider's mid net X never returns to U3: FB senses its top rail, the divider is not feedback
         ctx = _ctx([("U3", "Regulator_Switching:LT3581", "LT3581", _BUCK_PINS), _INDUCTOR])

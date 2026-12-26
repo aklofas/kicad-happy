@@ -495,15 +495,16 @@ _SPX3819_CODE = re.compile(r"SPX3819[A-Z0-9]*-L-(1-2|1-5|1-8|2-5|3-0|3-3|5-0)(?!
 _SPX3819_FIXED_NAME = re.compile(r"SPX3819[A-Z0-9]*-L-\d-\d")
 
 
-def is_r78_module(value: str, lib_id: str) -> bool:
-    """True for a RECOM R-78 module, a switching regulator ("The R-78Cxx-1.0 series switching
-    regulators", R-78C-1.0 REV 3/2019 p1; R-78E-0.5 REV 9/2025 p1; R-78xx-0.5 REV 6/2023 p1), named by
-    its value or, under a value that names no other part, by its symbol."""
-    v = (value or "").upper()
-    if _R78_NAME.match(v):
+def is_78_switching_module(value: str, lib_id: str) -> bool:
+    """True for a switching module in a 78xx footprint: RECOM R-78 ("The R-78Cxx-1.0 series switching
+    regulators", R-78C-1.0 REV 3/2019 p1; R-78E-0.5 REV 9/2025 p1; R-78xx-0.5 REV 6/2023 p1) or Murata
+    OKI-78SR (MDC_OKI-78SR-W36.C07 p1), named by its value or, under a value that names no other part,
+    by its symbol."""
+    v, sym = (value or "").upper(), (lib_id or "").split(":")[-1].upper()
+    if any(name.match(v) for name in (_R78_NAME, _OKI78_NAME)):
         return True
-    return bool(_R78_NAME.match((lib_id or "").split(":")[-1].upper())) and not (
-        part_number_core(v) and not is_label_like_value(v))
+    return (any(name.match(sym) for name in (_R78_NAME, _OKI78_NAME))
+            and not _names_another_part([v], sym))
 
 
 # A Value that is only a 78xx / 79xx code names a part (79L05 on an LM7812 symbol is not the LM7812).

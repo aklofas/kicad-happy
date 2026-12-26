@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
 
 from kicad_core.parts import (  # noqa: E402
-    fixed_vout_is_explicit, fixed_vout_is_table_code, is_r78_module, lookup_regulator_vref, regulator_vref_key,
+    fixed_vout_is_explicit, fixed_vout_is_table_code, is_78_switching_module, lookup_regulator_vref, regulator_vref_key,
     vref_key_covers_part)
 
 
@@ -674,18 +674,41 @@ class RecomR78(unittest.TestCase):
         for name, volts in [("R-78AA5.0-0.5SMD", 5.0), ("R-78AA3.3-0.5SMD-R", 3.3), ("R_783.3-0.5", 3.3),
                             ("R_78E5.0-0.5", 5.0)]:
             self.assertEqual(lookup_regulator_vref(name, ""), (volts, "fixed_suffix"), name)
-        self.assertTrue(is_r78_module("R_783.3-0.5", ""))
+        self.assertTrue(is_78_switching_module("R_783.3-0.5", ""))
         self.assertEqual(lookup_regulator_vref("R-78S3.3-0.1", ""), (None, ""))
 
     def test_voltage_written_outside_the_model_number_is_still_read(self):
         self.assertEqual(lookup_regulator_vref("R-78B_9.0V-1.0A", ""), (9.0, "fixed_suffix"))
 
     def test_r78_module_is_recognised_by_value_or_symbol(self):
-        self.assertTrue(is_r78_module("R-78C3.3-1.0", "lsts-regul:REG_Recom"))
-        self.assertTrue(is_r78_module("U2", "Regulator_Switching:R-78E5.0-0.5"))
+        self.assertTrue(is_78_switching_module("R-78C3.3-1.0", "lsts-regul:REG_Recom"))
+        self.assertTrue(is_78_switching_module("U2", "Regulator_Switching:R-78E5.0-0.5"))
+        # a designator as the value names no other part
+        for value in ("IC1", "REG1", "PS1", "VR1"):
+            self.assertTrue(is_78_switching_module(value, "myLib:R-78E5.0-0.5"), value)
         # a symbol borrowed for another part says nothing
-        self.assertFalse(is_r78_module("L7805CV", "Regulator_Switching:R-78B5.0-2.0"))
-        self.assertFalse(is_r78_module("AMS1117-3.3", "Regulator_Linear:AMS1117-3.3"))
+        self.assertFalse(is_78_switching_module("L7805CV", "Regulator_Switching:R-78B5.0-2.0"))
+        self.assertFalse(is_78_switching_module("AMS1117-3.3", "Regulator_Linear:AMS1117-3.3"))
+
+    def test_oki78sr_module_is_recognised_by_value_or_symbol(self):
+        # Murata OKI-78SR is a switching regulator in a 78xx footprint (MDC_OKI-78SR-W36.C07 p1)
+        for value, lib_id in [("OKI-78SR-5v", "ariadne-rescue:OKI-78SR-5v-upuaut-rescue"),
+                              ("OKI-78SR-5/1.5-W36H-C", "dk_PMIC-Voltage-Regulators-Linear:L7805CV"),
+                              ("OKI-78SR-5", "Regulator_Linear:LM7805_TO220"),
+                              ("5V Reg", "Converter_DCDC:OKI-78SR-5_1.5-W36-C"),
+                              ("IC1", "Converter_DCDC:OKI-78SR-3.3_1.5-W36-C")]:
+            self.assertTrue(is_78_switching_module(value, lib_id), value)
+
+    def test_linear_78xx_parts_are_no_switching_module(self):
+        linear = ("7805", "78L05", "L7805", "LM7805", "MC78M05", "UA78L05", "NJM7805", "TS7805")
+        for value in linear:
+            for lib_id in ("Regulator_Linear:LM7805_TO220", "Regulator_Switching:R-78E5.0-0.5",
+                           "Converter_DCDC:OKI-78SR-5_1.5-W36-C"):
+                self.assertFalse(is_78_switching_module(value, lib_id), (value, lib_id))
+
+    def test_other_modules_and_78_numbers_are_not_named_modules(self):
+        for value in ("TSR 1-2450", "K7805", "V7805", "P7805", "VXO7805-500", "OKI-7805", "XOKI-78SR"):
+            self.assertFalse(is_78_switching_module(value, "Regulator_Linear:LM7805_TO220"), value)
 
 
 class KeyCover(unittest.TestCase):

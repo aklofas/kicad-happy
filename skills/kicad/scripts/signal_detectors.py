@@ -21,7 +21,7 @@ from kicad_core.parts import (
     lookup_regulator_vref as _lookup_regulator_vref,
     fixed_vout_is_explicit,
     fixed_vout_is_table_code,
-    is_r78_module,
+    is_78_switching_module,
     lookup_switching_freq,
     default_switching_freq,
     match_known_switching as _match_known_switching,
@@ -2390,7 +2390,7 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
             reg_info["topology"] = "switching"
         elif _match_known_switching(ic.get("value", ""), ic.get("lib_id", "")):
             reg_info["topology"] = "switching"
-        elif is_r78_module(ic.get("value", ""), ic.get("lib_id", "")):
+        elif is_78_switching_module(ic.get("value", ""), ic.get("lib_id", "")):
             reg_info["topology"] = "switching"
         else:
             reg_info["topology"] = "LDO"
