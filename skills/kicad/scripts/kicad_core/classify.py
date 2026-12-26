@@ -267,7 +267,8 @@ def _symbol_name_letter(lib_low: str, names: tuple = _PART_SYMBOL) -> str | None
 
 
 # A display module named in a value or symbol: a character LCD, an OLED, a display controller.
-_DISPLAY_WORD = re.compile(r"lcd|(?<![a-z])(oled|(tft|e-?paper|e-?ink)(?![a-z])|nhd-?[a-z]?\d)|ssd1[36]\d\d|sh110[67]"
+# LCDA05 and SLCDA05 are TVS arrays.
+_DISPLAY_WORD = re.compile(r"lcd(?!a\d)|(?<![a-z])(oled|(tft|e-?paper|e-?ink)(?![a-z])|nhd-?[a-z]?\d)|ssd1[36]\d\d|sh110[67]"
                            r"|hd44780|st77\d\d|ili9\d{3}")
 # A coil or diode that serves a display says so ("10uH OLED", "4u7 LCD", "LCD backlight LED").
 _COIL_WORD = re.compile(r"ferrite|\d\s*[pnuµμm]?h\b|^\d+([.,]\d+)?\s*[nuµμ]\d*(?![a-z\d])")
@@ -1065,16 +1066,27 @@ _CLOSED_JUMPER_NAME = re.compile(r"((?<![a-z])|jumper)closed(wire)?(?![a-z]|[ _]
 # A value is free text ("Closed: 3V3 mode"), so it counts only when all of it is such a name.
 _CLOSED_JUMPER_VALUE = re.compile(r"([a-z0-9_-]*(jumper|bridge|sj|sb|jp|jmp)[a-z0-9]*[ _-]?)?closed"
                                   r"|j?short[ _-]?(no_?hole|normal|ha\d+)")
+# "Not_Closed", "not shorted".
+_NOT_CLOSED = re.compile(r"no[nt][ _-]?(closed|short)")
+# A footprint that is copper to solder or cut: a solder jumper or bridge, a shorting link, chip-size pads named
+# closed (JP_0603_Closed). Chip-size pads alone (R_0402) can hold a 0 ohm part that is not fitted.
+_SOLDERED_FOOTPRINT = re.compile(r"solder[ _.-]?(jumper|bridge|link)|(?<![a-z])(sj|sb)(?![a-z]|[ _-]?\d{3})"
+                                 r"|(?<![a-z])(jshort|short(s|ed|[ _-]?no_?hole))(?![a-z])"
+                                 r"|(?<!\d)(0201|0402|0603|0805|1206)[ _-]closed(?![a-z])")
 # A pin header or shunt (1x2): its state is the removable part's.
-_REMOVABLE_JUMPER = re.compile(r"header|socket|shunt|(?<!\d)[12]x0?\d(?!\d*mm)")
+_REMOVABLE_JUMPER = re.compile(r"header|hdr|socket|shunt|(?<!\d)[12]x0?\d(?!\d*mm)")
 
 
 def _closed_jumper(val: str, sym: str, fp: str) -> bool:
-    """A soldered jumper or link named closed. An "open" in any of the names leaves it undecided."""
+    """A soldered jumper or link named closed. An "open" in any of the names, or a footprint that does not
+    read as a soldered one, leaves it undecided."""
     names = " ".join((val, sym, fp))
-    if "open" in names or _REMOVABLE_JUMPER.search(names):
+    if "open" in names or _NOT_CLOSED.search(names) or _REMOVABLE_JUMPER.search(names):
         return False
-    return bool(_CLOSED_JUMPER_NAME.search(sym) or _CLOSED_JUMPER_NAME.search(fp)
+    fp_name = fp.rpartition(":")[2]
+    if fp_name.strip(" ~") and not _SOLDERED_FOOTPRINT.search(fp_name):
+        return False
+    return bool(_CLOSED_JUMPER_NAME.search(sym) or _CLOSED_JUMPER_NAME.search(fp_name)
                 or _CLOSED_JUMPER_VALUE.fullmatch(val.strip()))
 
 
@@ -1124,7 +1136,7 @@ def classify_jumper_default_state(value: str, lib_id: str = "",
     if "conn_01x" in lib or "pinheader" in lib.replace("_", ""):
         return "switchable"
 
-    if pin_count <= 2 and _closed_jumper(val, _symbol_name(lib)[1], fp.rpartition(":")[2]):
+    if pin_count <= 2 and _closed_jumper(val, _symbol_name(lib)[1], fp):
         return "bridged"
 
     if "jumper" in lib or "jumper" in val:

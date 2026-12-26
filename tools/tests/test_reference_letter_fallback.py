@@ -192,6 +192,10 @@ class ReferenceLetterFallback(unittest.TestCase):
                    ("SC1", "MyLib:PART", "CONTACT", "other"),
                    ("SK1", "MyLib:PART", "Keystone", "other"), ("SO1", "MyLib:PART", "dip14", "other"))
 
+    def test_tvs_array_numbered_lcda_names_no_display(self):
+        self.check(("DA1", "MyLib:LCDA05", "LCDA05", "diode"), ("DT1", "MyLib:SLCDA05", "SLCDA05", "diode"),
+                   ("DA2", "MyLib:PART", "LCDA15C-1", "diode"), ("DS1", "MyLib:LCD-A2X1C50TR", "LCD-A2X1C50TR", "other"))
+
     def test_dip_package_or_switch_footprint_library_names_no_switch(self):
         self.check_drawn(("SR1", "74xx:74HC595", "74HC595", "Package_DIP:DIP-16_W7.62mm_Socket", "", "other"),
                          ("SUM1", "MyLib:SN74HC283N", "SN74HC283N", "MyLib:DIP794W45P254L1969H508Q16", "", "other"),

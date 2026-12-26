@@ -13,12 +13,12 @@ from kicad_types import build_analysis_context  # noqa: E402
 from signal_detectors import audit_power_pin_dc_paths, detect_solder_jumpers  # noqa: E402
 
 
-def _supply(ref, lib_id, value, footprint="", pads=2):
+def _supply(ref, lib_id, value, footprint="", pads=2, dnp=False):
     """+3V3 - jumper - the supply pin of U1, which has only a capacitor besides."""
     comps = [{"reference": "U1", "type": "ic", "value": "MCU"},
              {"reference": "C1", "type": "capacitor", "value": "100n"},
              {"reference": ref, "type": classify_component(ref, lib_id, value, False, footprint),
-              "value": value, "lib_id": lib_id, "footprint": footprint}]
+              "value": value, "lib_id": lib_id, "footprint": footprint, "dnp": dnp}]
     nets = {"+3V3": [(ref, "1", "passive")],
             "N_U1": [("U1", "1", "power_in"), (ref, "2", "passive"), ("C1", "1", "passive")],
             "GND": [("C1", "2", "passive")] + [(ref, str(n), "passive") for n in range(3, pads + 1)]}
@@ -57,6 +57,38 @@ class ClosedJumperState(unittest.TestCase):
     def test_removable_jumper_stays_undecided(self):
         self.check("unknown", ("H-WX-1x2-LF(Closed)", "MyLib:JP1E", "MyLib:HN1x2(SMD)_H-WX-1x2-LF"),
                    ("JP_Closed", "MyLib:JP_Closed", "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"))
+
+    def test_closed_symbol_counts_by_the_footprint_it_is_drawn_on(self):
+        jumper = ("Jumper_Closed", "MyLib:Jumper_Closed")
+        self.check("unknown", *(jumper + (fp,) for fp in (
+            "MyLib:CONN-TH_2P-P2.54", "MyLib:HDR-2", "MyLib:SIP-2", "MyLib:TSW-102", "Connector_PinHeader_2.54mm:P2.54_2pin",
+            "Connector_PinHeader_2.54mm:SJ_2", "MyLib:HDR-2_Closed", "MyLib:Jumper_Closed", "MyLib:HDR-2_shorted",
+            "MyLib:MSB_2", "MyLib:Shorting_Block", "MyLib:TSW-102_Short")))
+        self.check("bridged", *(jumper + (fp,) for fp in (
+            "", "~", "MyLib:SJ_1_SMALLER_TIED", "MyLib:SB_2", "MyLib:Solder_Bridge", "MyLib:SOLDER-JUMPER_1-WAY",
+            "MyLib:JP_0603_Closed", "MyLib:SHORT_NOHOLE", "MyLib:xess-JSHORT")))
+        for name in ("SB_Closed", "SHORTNOHOLE"):
+            self.check("unknown", (name, "MyLib:" + name, "MyLib:HDR-2"), (name, "MyLib:Link", "MyLib:CONN-TH_2P-P2.54"))
+        for fp, expect in (("MyLib:CONN-TH_2P-P2.54", (["unknown"], 1)), ("MyLib:SJ_2", (["bridged"], 0))):
+            with self.subTest(fp=fp):
+                self.assertEqual(_supply("JP1", "MyLib:Jumper_Closed", "Jumper_Closed", fp), expect)
+
+    def test_link_on_a_chip_footprint_stays_undecided_fitted_or_not(self):
+        for value, dnp in (("Jumper_Closed", False), ("Jumper_Closed", True), ("DNP", False)):
+            for fp in ("Resistor_SMD:R_0402_1005Metric", "MyLib:0603"):
+                with self.subTest(value=value, dnp=dnp, fp=fp):
+                    self.assertEqual(_supply("JP1", "MyLib:Jumper_Closed", value, fp, dnp=dnp), (["unknown"], 1))
+
+    def test_copper_bridge_marked_dnp_stays_closed(self):
+        for fp in ("MyLib:SJ_2", "Jumper:SolderJumper-2_P1.3mm", "MyLib:JP_0603_Closed"):
+            for dnp in (False, True):
+                with self.subTest(fp=fp, dnp=dnp):
+                    self.assertEqual(_supply("JP1", "MyLib:Jumper_Closed", "Jumper_Closed", fp, dnp=dnp), (["bridged"], 0))
+
+    def test_negated_name_stays_undecided(self):
+        self.check("unknown", ("", "MyLib:SB_Not_Closed", ""), ("SB_Not_Closed", "MyLib:Link", ""),
+                   ("SolderJumperNotClosed", "MyLib:Link", ""), ("", "MyLib:JP2 not shorted", ""),
+                   ("Not_Closed", "MyLib:Jumper", "MyLib:SJ_Closed"), ("JP2", "MyLib:JP2", "MyLib:JP2 not shorted"))
 
     def test_selector_stays_undecided(self):
         self.check("unknown", ("SJ2W", "MyLib:SJ2W_Closed(1-2)", "MyLib:SJ_2_SMALL_12_TIED"),
