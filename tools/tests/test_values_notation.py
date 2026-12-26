@@ -286,6 +286,23 @@ class CrystalFrequency(unittest.TestCase):
             self.assertAlmostEqual(got / want, 1.0, places=9, msg=text)
 
 
+class CapacitorCodes(unittest.TestCase):
+    def test_code_with_tolerance_letter_is_picofarads(self):
+        for text, want in [("104K", 100e-9), ("472K", 4.7e-9), ("101J", 100e-12), ("272M", 2.7e-9),
+                           ("100J", 10e-12), (" 333K ", 33e-9), ("106M", 10e-6), ("107M", 100e-6)]:
+            got = parse_value(text, component_type="capacitor")
+            self.assertIsNotNone(got, msg=text)
+            self.assertAlmostEqual(got / want, 1.0, places=9, msg=text)
+
+    def test_other_spellings_and_types_keep_their_reading(self):
+        # A lower-case k and a two-digit number are a prefix, not a tolerance letter.
+        for text, ctype, want in [("104k", "capacitor", 104e3), ("47K", "capacitor", 47e3),
+                                  ("104K", "resistor", 104e3), ("472K", "resistor", 472e3),
+                                  ("104K", None, 104e3), ("220M", "resistor", 220e6)]:
+            self.assertAlmostEqual(parse_value(text, component_type=ctype) / want, 1.0, places=9,
+                                   msg=(text, ctype))
+
+
 def _ctx(components):
     with contextlib.redirect_stderr(io.StringIO()):
         return build_analysis_context(components, {}, {})

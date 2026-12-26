@@ -98,6 +98,11 @@ _PREFIX_THEN_R = re.compile(r"([0-9.]*[0-9][kKmMG][0-9]*)[Rr]")
 _MANTISSA = re.compile(r"[+-]?[0-9][0-9.,]*|[+-]?[.,][0-9][0-9.,]*")
 
 
+# A capacitor's three-digit code with its tolerance letter, in picofarads: two digits and a power
+# of ten ("104K" is 100 nF +-10 %). A lower-case k is kilo.
+_CAP_CODE = re.compile(r"([1-9][0-9])([0-7])[JKM]")
+
+
 class AmbiguousValueSeparator(ValueError):
     """A value whose only separator is a comma that may be a decimal mark or a thousands separator."""
 
@@ -161,7 +166,9 @@ def parse_value(value_str: str, component_type: str | None = None) -> float | No
     microfarads below (legacy KiCad 5 convention). An explicit F ("1F") or an
     exponent ("1e-6") is already in farads. A lowercase f is femto when a unit
     follows ("10fF") or the part is typed and not a capacitor. Uppercase N/U/P
-    are nano/micro/pico on a capacitor and N/U on an inductor ("100N", "4U7").
+    are nano/micro/pico on a capacitor and N/U on an inductor ("100N", "4U7"). A capacitor value
+    that is only a code (a digit 1-9, a digit, a digit 0-7, then J, K or M) is in picofarads
+    ("104K" is 100 nF); "768K", "109K" and "047K" keep the kilo or mega reading.
     A typed resistor, capacitor or inductor written like a library symbol name
     reads its value field ("R_5k1_0402", "C_100n_0402", "10k_0603"); an SI prefix
     followed by R is ohms ("10kR", "100mR") on any part but a capacitor or inductor.
@@ -243,6 +250,8 @@ def _parse_value(value_str: str, component_type: str | None) -> float | None:
         return None
 
     value_str = _symbol_field_value(value_str.strip(), component_type)
+    if component_type == "capacitor" and (code := _CAP_CODE.fullmatch(value_str)):
+        return float(f"{code.group(1)}e{int(code.group(2)) - 12}")
 
     # Strip tolerance, voltage rating, package, and other suffixes
     # Common formats: "680K 1%", "220k/R0402", "22uF/6.3V/20%/X5R/C0603"

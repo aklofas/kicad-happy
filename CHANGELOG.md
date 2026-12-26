@@ -101,6 +101,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A rule area KiCad cannot collide with marks nothing: one with all its points on one line, or a four-point rectangle less than 0.003 mm wide.
 - KiCad 11 schematics: a rule area's flags reach the symbols of a sheet whose sheet symbol it touches, a design variant can set a rule area's flags and a power symbol's value, and a pin map is applied before a part is classified. With `--variant`, a part of the top sheet is marked only where the area reaches it with and without the variant: the field texts the variant changes, and the body of an alternate symbol when KiCad accepts the one the variant names. A sub-sheet read on its own goes by the texts KiCad shows on it below its root.
 - KiCad 11 schematics: a bus-alias member that names another alias stands for that alias's members. No alias is expanded when one leads back to itself or is defined in two different ways. Where the project file has an alias table that is not empty, the sheets' own aliases are no longer read, as in KiCad 11. A schematic whose root file KiCad 10 saved keeps KiCad 10's reading, also when KiCad 11 would open it.
+- A capacitor value that is nothing but a code with its tolerance letter (`104K`) reads as 100 nF, not 104 kF, and such a part is no longer reported as a supercapacitor. A value that holds more than the code (`104K 50V`) reads as before.
 
 ## v3.0.3 — 2026-12-19
 
