@@ -169,6 +169,20 @@ class RadioFindings(unittest.TestCase):
                 (chain,) = _detect(part, _part("SKY13350", ref="U2"))[2]
                 self.assertEqual(chain["component_roles"]["U1"], "transceiver")
 
+    def test_a_chip_name_on_a_chip_symbol_with_a_suffix_is_the_chip(self):
+        for symbol in ("ESP32-P4_1", "ESP32-P4-QFN-104_10x10", "ESP32-P4NRW32_rev2"):
+            for value, mpn in (("ESP32-P4NRW32", ""), ("CPU", "ESP32-P4")):
+                with self.subTest(symbol=symbol, value=value, mpn=mpn):
+                    self.assertEqual(self.assert_no_radio(_part(value, "parts:" + symbol, mpn=mpn)), ([], []))
+
+    def test_a_chip_name_on_a_symbol_that_says_module_is_a_radio(self):
+        for symbol in ("ESP32-P4NRW32-Module", "ESP32-P4-Function-EV-Board", "ESP32-P4-WIFI6",
+                       "ESP32-P4_Wi-Fi", "ESP32-P4-C6", "ESP32P4C5",
+                       "ESP32-P4-NANO", "ESP32-P4-WROOM", "ESP32-P4-MINI-1", "ESP32-P4-DevKit"):
+            for value, mpn in (("ESP32-P4", ""), ("CPU", "ESP32-P4NRW32")):
+                with self.subTest(symbol=symbol, value=value, mpn=mpn):
+                    self.assert_radio("Wireless module detected: U1", _part(value, "parts:" + symbol, mpn=mpn))
+
     def test_the_mpn_and_the_value_decide_before_a_p4_symbol(self):
         for value, mpn in (("ESP32-S3", ""), ("ESP-WROOM-32", ""), ("ESP32-P4", "ESP32-S3FN8"),
                            ("ESP32 CPU", "ESP32-C6-MINI-1")):

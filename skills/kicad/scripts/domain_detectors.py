@@ -1158,14 +1158,14 @@ def _is_esp32_p4_chip(comp: dict) -> bool:
     """The ESP32-P4 chip, which has no radio; a P4 module or board can carry an ESP32-C6 that has one.
 
     The first of MPN, value and symbol name that names a radio family decides, but a chip
-    name drawn on the symbol of a P4 module is that module.
+    name drawn on a P4 symbol that names a module or board (NANO, WROOM), Wi-Fi, C5 or C6 is that module.
     """
     symbol = symbol_name(comp.get("lib_id") or "").strip().lower()
     names = [(comp.get("mpn") or "").strip().lower(), (comp.get("value") or "").strip().lower(), symbol]
     named = next((n for n in names if any(k in n for k in _WIFI_BLE_KEYWORDS)), "")
     if not _ESP32_P4_CHIP.fullmatch(named):
         return False
-    return not re.search(r"esp32[-_ ]?p4", symbol) or bool(_ESP32_P4_CHIP.fullmatch(symbol))
+    return not re.search(r"esp32[-_ ]?p4.*(?:module|board|devkit|nano|mini|wroom|wi-?fi|c[56])", symbol)
 
 
 def detect_rf_chains(ctx: AnalysisContext) -> list[dict]:
