@@ -141,6 +141,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - When the value of the resistor in the place of a CAN terminator that is always in circuit cannot be read (`R_1206_120`, an order code), PR-003 names the resistor and asks for a check; it said that no termination was found.
 - PR-003's "no termination found" says so when a bus line leaves, by a global or hierarchical label, a sheet that was read without the rest of its project.
 - A CAN transceiver on a sub-sheet read alone is listed as a bus when its CANH and CANL nets leave the sheet by a global or hierarchical label.
+- `cross_domain_signals`: a part whose value or symbol names a logic gate (SN74LVC1G08, SN74LVC2G32, a symbol called `inverter` or `schmitt`) is no longer listed under `level_translators`; the level-shifter detector already left it out. This includes a translator drawn on such a symbol, for example an SN74LVC1T45 on `74LVC1G04`. `needs_level_shifter` does not change on its nets.
+- `cross_domain_signals`: where a pull-up and a pull-down hold an open-drain output below the pull-up rail, `needs_level_shifter` is read from that level and not from the rail. No shifter is needed when the level reaches the other IC's VIH and is at most 0.3 V above its supply, but not above the input maximum VM-001 uses.
 
 ## v3.0.3 — 2026-12-19
 

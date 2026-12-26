@@ -13,8 +13,11 @@ from detector_helpers import (
 from kicad_core.sexp import unescape_string
 from kicad_core.values import component_value
 from schematic import erc_pins
-from domain_detectors import is_single_supply_lvc
-from validation_detectors import _en_endpoint_compatible, _is_open_drain_endpoint, _pull_up_rails
+from domain_detectors import is_logic_gate, is_single_supply_lvc
+from validation_detectors import (
+    _closest_threshold, _en_endpoint_compatible, _family_vih, _is_open_drain_endpoint, _pull_level,
+    _pull_up_rails,
+)
 from kicad_core.parts import (
     _OUTPUT_DRIVE_KEYWORDS,
 )
@@ -609,10 +612,13 @@ def _open_drain_ref(ctx: AnalysisContext, ref: str, net_name: str, net_info: dic
 
 
 def _io_levels_compatible(ctx: AnalysisContext, a: str, b: str, open_drain: set,
-                          pull_ups: dict, power_domains: dict) -> bool:
+                          pull_ups: dict, pull_level: float | None, power_domains: dict) -> bool:
     """True when ICs *a* and *b* on a net need no level shifter. An open-drain output swings
     to its pull-up rail, so the other IC must run from that rail or from a higher one; a
-    pull-up rail of unknown voltage that the other IC does not share is not known to fit."""
+    pull-up rail of unknown voltage that the other IC does not share is not known to fit.
+    Where resistors hold the net at a *pull_level* below the rail, that level must reach the
+    other IC's VIH and may exceed its supply by 0.3 V, the usual input maximum, within the
+    maximum VM-001 uses."""
     if a in open_drain and b in open_drain:
         return True
 
@@ -626,8 +632,17 @@ def _io_levels_compatible(ctx: AnalysisContext, a: str, b: str, open_drain: set,
         if set(pull_ups) & reader_io:
             return True
         reader = [v for v in map(volt, reader_io) if v is not None]
-        return (None not in pull_ups.values() and bool(reader)
-                and max(reader) >= max(pull_ups.values()))
+        if None in pull_ups.values() or not reader:
+            return False
+        supply, rail = max(reader), max(pull_ups.values())
+        if supply >= rail:
+            return True
+        if pull_level is None or pull_level >= rail:
+            return False
+        row = _closest_threshold(supply)
+        vih = _family_vih(ctx.comp_lookup.get(b if a in open_drain else a, {}), supply)
+        return ((row[3] if vih is None else vih) <= pull_level
+                <= max(supply, min(round(supply + 0.3, 2), row[4])))
     return _rails_voltage_compatible(a_io, b_io, volt)
 
 
@@ -661,9 +676,9 @@ def _detect_cross_domain_signals(ctx: AnalysisContext, power_domains: dict,
         "level translator", "level shifter", "level-shifting",
         "voltage translator", "voltage level",
     )
-    # A single-supply SN74LVC / SN74AVC buffer's tolerant inputs bridge the domains (its nets
-    # need no shifter, as in VM-001), but it is not listed as a level translator: the
-    # level-shifter detector does not report it as one.
+    # The nets of a single-supply SN74LVC / SN74AVC buffer or of a logic gate matched here are
+    # not flagged, but the part is not listed as a level translator: the level-shifter
+    # detector does not report it as one.
     level_translator_refs, tolerant_buffers = set(), set()
     for ic in components:
         if ic["type"] != "ic":
@@ -675,7 +690,7 @@ def _detect_cross_domain_signals(ctx: AnalysisContext, power_domains: dict,
         if (any(k in val_low or k in lib_low for k in level_translator_keywords) or
                 any(k in desc_low or k in kw_low for k in level_translator_desc_keywords)):
             level_translator_refs.add(ic["reference"])
-            if is_single_supply_lvc(ctx, ic):
+            if is_logic_gate(ic) or is_single_supply_lvc(ctx, ic):
                 tolerant_buffers.add(ic["reference"])
     for net_name, net_info in nets.items():
         if is_power_net(net_name) or is_ground(net_name):
@@ -720,6 +735,7 @@ def _detect_cross_domain_signals(ctx: AnalysisContext, power_domains: dict,
                                if not _en_tolerant_ref(ctx, r, net_name, net_info, power_domains)]
                     # An open-drain output with no pull-up drives nothing high: left out.
                     pull_ups = _pull_up_rails(ctx, net_name)
+                    pull_level = _pull_level(ctx, net_name)
                     open_drain = {r for r in ic_list if _open_drain_ref(ctx, r, net_name, net_info)}
                     if not pull_ups:
                         ic_list = [r for r in ic_list if r not in open_drain]
@@ -727,7 +743,8 @@ def _detect_cross_domain_signals(ctx: AnalysisContext, power_domains: dict,
                     for i_idx in range(len(ic_list)):
                         for j_idx in range(i_idx + 1, len(ic_list)):
                             if not _io_levels_compatible(ctx, ic_list[i_idx], ic_list[j_idx],
-                                                         open_drain, pull_ups, power_domains):
+                                                         open_drain, pull_ups, pull_level,
+                                                         power_domains):
                                 needs_shifter = True
                                 break
                         if needs_shifter:

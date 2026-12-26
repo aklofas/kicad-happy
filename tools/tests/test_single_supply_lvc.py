@@ -166,6 +166,25 @@ class CrossDomainTranslators(unittest.TestCase):
             ("3", "A1", "bidirectional", "IN"), ("4", "B1", "bidirectional", "OUT"), GND])),
             (["U2"], False))
 
+    def test_logic_gate_is_not_listed(self):
+        for value, lib_id in (("SN74LVC1G08DBVR", "74xGxx:74LVC1G08"), ("SN74LVC2G32DCUR", ""),
+                              ("SN74AVC1G14", ""), ("SN74LVC04A", "Logic:Inverter")):
+            with self.subTest(value=value):
+                ctx = ctx_of({"U2": buffer(value, lib_id=lib_id)}, RAILS)
+                self.assertEqual(shifters(ctx), [])
+                self.assertEqual(self._translators(buffer(value, lib_id=lib_id)), (None, False))
+
+    def test_gate_at_the_lower_rail_still_bridges_the_domains(self):
+        self.assertEqual(self._translators(buffer("SN74LVC1G08", vcc_net="+1V8")), (None, False))
+
+    def test_translator_parts_stay_listed(self):
+        for value in ("TXB0104", "TXS0108E", "SN74LVC1T45", "SN74AVC4T245"):
+            with self.subTest(value=value):
+                self.assertEqual(self._translators((value, "", [
+                    ("1", "VCCA", "power_in", "+3V3"), ("2", "VCCB", "power_in", "+5V"),
+                    ("3", "A1", "bidirectional", "OUT"), ("4", "B1", "bidirectional", "IN"), GND])),
+                    (["U2"], False))
+
 
 if __name__ == "__main__":
     unittest.main()

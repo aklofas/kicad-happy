@@ -4295,6 +4295,12 @@ _OUTPUT_PIN_TYPES = frozenset({"output", "tri_state"})
 _DUAL_SUPPLY_PART = re.compile(r"\dt\d|[34]245|avca\d")
 
 
+def is_logic_gate(comp: dict) -> bool:
+    """A logic gate or a gate symbol by its value or lib_id: not a level shifter."""
+    combined = (comp.get("value", "") + " " + comp.get("lib_id", "")).lower()
+    return any(g in combined for g in _LOGIC_GATE_PATTERNS)
+
+
 def is_single_supply_lvc(ctx: AnalysisContext, comp: dict) -> bool:
     """An SN74LVC / SN74AVC part with one supply: a buffer or gate with 5 V-tolerant
     (LVC: TI SN74LVC1G11, SCES487J, p. 4, VI 0 to 5.5 V) or 3.6 V-tolerant (AVC: TI
@@ -4314,8 +4320,7 @@ def is_single_supply_lvc(ctx: AnalysisContext, comp: dict) -> bool:
     if any(kw in family for kw in _LEVEL_SHIFTER_KEYWORDS
            if kw not in ("sn74lvc", "sn74avc")):
         return False
-    combined = (comp.get("value", "") + " " + comp.get("lib_id", "")).lower()
-    if any(g in combined for g in _LOGIC_GATE_PATTERNS):
+    if is_logic_gate(comp):
         return False
     if _DUAL_SUPPLY_PART.search(family):
         return False
@@ -4364,8 +4369,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
             continue
 
         # Exclude pure logic gates (not level shifters)
-        _val_lib = (comp.get("value", "") + " " + comp.get("lib_id", "")).lower()
-        if any(g in _val_lib for g in _LOGIC_GATE_PATTERNS):
+        if is_logic_gate(comp):
             continue
         if is_single_supply_lvc(ctx, comp):
             continue

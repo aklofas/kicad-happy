@@ -408,6 +408,86 @@ class CrossDomainOpenDrain(unittest.TestCase):
         self.assertFalse(entry["needs_level_shifter"])
 
 
+class CrossDomainDividedPullUp(unittest.TestCase):
+    """``needs_level_shifter`` reads an open-drain output at the level its pull-up and pull-down
+    hold, as VM-001 does; a level a pull-down lowers may exceed the reader's supply by 0.3 V."""
+
+    def _board(self, pull_up=("+12V", "13k"), pull_down="5.11k", reader="+3V3",
+               pin=("~{FLT}", "open_collector"), value="MCU", **pull_down_fields):
+        rail, r_up = pull_up
+        comps = [ic("U1", "TPS26600RHFT"), ic("U2", value),
+                 {"reference": "R1", "type": "resistor", "value": r_up}]
+        nets = {"+24V": [("U1", "1", "IN", "power_in")],
+                reader: [("U2", "1", "VDD", "power_in")],
+                "GND": [("U1", "2", "GND", "power_in"), ("U2", "2", "GND", "power_in")],
+                "SIG": [("U1", "3", *pin), ("U2", "3", "PA0", "bidirectional"),
+                        ("R1", "1", "~", "passive")]}
+        nets.setdefault(rail, []).append(("R1", "2", "~", "passive"))
+        if pull_down is not None:
+            comps.append({"reference": "R2", "type": "resistor", "value": pull_down, **pull_down_fields})
+            nets["SIG"].append(("R2", "1", "~", "passive"))
+            nets["GND"].append(("R2", "2", "~", "passive"))
+        return ctx_of(comps, nets, {"+24V", rail, reader, "GND"})
+
+    def _verdicts(self, **board_args):
+        """(needs_level_shifter, VM-001 reports the net)."""
+        ctx = self._board(**board_args)
+        pd = na._map_power_domains(ctx)["ic_power_rails"]
+        (entry,) = [e for e in na._detect_cross_domain_signals(ctx, pd) if e["net"] == "SIG"]
+        return entry["needs_level_shifter"], bool(vm001(ctx))
+
+    def test_level_divided_to_the_reader_supply_needs_none(self):
+        self.assertEqual(self._verdicts(), (False, False))          # 12 V over 13k / 5.11k = 3.39 V
+
+    def test_divided_level_must_reach_the_reader_vih(self):
+        for reader, pull_up, pull_down, needs in (
+                ("+5V", ("+12V", "10k"), "4.1k", True),             # 3.49 V, VIH 3.5 V
+                ("+5V", ("+12V", "10k"), "4.2k", False),            # 3.55 V
+                ("+3V3", ("+5V", "10k"), "6.6k", True),             # 1.99 V, VIH 2.0 V
+                ("+3V3", ("+5V", "10k"), "6.8k", False)):           # 2.02 V
+            with self.subTest(reader=reader, pull_down=pull_down):
+                self.assertEqual(self._verdicts(reader=reader, pull_up=pull_up, pull_down=pull_down)[0], needs)
+
+    def test_reader_of_a_known_logic_family_has_its_own_vih(self):
+        for value, reader, pull_down, needs in (
+                ("74LVC1G97", "+5V", "5.11k", False),               # 3.39 V, VT+ about 3.04 V
+                ("74HC04", "+5V", "5.11k", True),                   # 3.39 V, VIH 3.5 V
+                ("74HC04", "+3V3", "2.9k", True)):                  # 2.19 V, VIH 2.31 V
+            with self.subTest(value=value, reader=reader):
+                self.assertEqual(self._verdicts(value=value, reader=reader, pull_down=pull_down)[0], needs)
+
+    def test_without_the_pull_down_it_needs_a_shifter(self):
+        self.assertEqual(self._verdicts(pull_down=None), (True, True))
+
+    def test_divided_level_at_the_margin(self):
+        self.assertEqual(self._verdicts(pull_up=("+12V", "7k"), pull_down="3k"), (False, False))     # 3.60 V
+        self.assertEqual(self._verdicts(pull_up=("+12V", "10k"), pull_down="4.3k"), (True, True))    # 3.61 V
+
+    def test_margin_is_0v3(self):
+        for pull_down, needs in (("3.79k", False), ("3.87k", True)):   # 3.30 V and 3.35 V into 3.0 V
+            with self.subTest(pull_down=pull_down):
+                self.assertEqual(self._verdicts(reader="+3V0", pull_up=("+12V", "10k"),
+                                                pull_down=pull_down)[0], needs)
+
+    def test_level_divided_too_little_needs_a_shifter(self):
+        self.assertEqual(self._verdicts(pull_down="10k"), (True, True))                              # 5.22 V
+
+    def test_margin_never_exceeds_the_vm001_maximum(self):
+        # 2.06 V into 1.8 V logic: within 0.3 V of the supply, above the 2.0 V maximum
+        self.assertEqual(self._verdicts(pull_down="2.7k", reader="+1V8"), (True, True))
+
+    def test_undivided_pull_up_gets_no_margin(self):
+        self.assertEqual(self._verdicts(pull_up=("+3V6", "10k"), pull_down=None)[0], True)
+
+    def test_pull_down_that_does_not_lower_the_level(self):
+        for fields in ({"dnp": True}, {"pull_down": "DNP 5.11k"}, {"pull_down": ""}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self._verdicts(**fields), (True, True))
+
+    def test_push_pull_output_is_not_read_at_the_divided_level(self):
+        self.assertEqual(self._verdicts(pin=("OUT", "output"))[0], True)
+
+
 class OpenDrainLevel(unittest.TestCase):
     """An open-drain output sits at the level its pull-up and pull-down resistors set; a logic
     optocoupler's output is an open collector."""
