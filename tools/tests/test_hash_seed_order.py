@@ -62,7 +62,7 @@ print(json.dumps(ctx.nq.trace_through("N_E", "U1")))
         # whose pin 1 (away from SW) is OUT_A.
         code = """
 from signal_detectors import detect_power_regulators
-comps = [{"reference": "U1", "type": "ic", "value": "BUCK1", "pins": [1]}]
+comps = [{"reference": "U1", "type": "ic", "value": "BUCK1", "pins": [{"number": "3", "name": "SW"}]}]
 nets = {"+5V": [("U1", "1", "VIN", "power_in")],
         "GND": [("U1", "2", "GND", "power_in")],
         "SWN": [("U1", "3", "SW", "output")]}

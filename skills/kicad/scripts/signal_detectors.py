@@ -2066,6 +2066,18 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
             # driver (STSPIN32); it is not the regulator's bootstrap
             boot_pin = (pname, net)
 
+    # OUT1 / OUT2 driven from IN1 / IN2 are a motor driver's half bridges, not a regulator's rails,
+    # unless a supply sits on them (a dual LDO's IN1 / OUT1): a power net, or a pin typed as power
+    if (vin_pin and vout_pin and not fb_candidates and not sw_pin and not boot_pin
+            and vin_pin[0][-1:].isdigit()
+            and sum(re.fullmatch(r"V?OUT_?\d+", n) is not None and not ctx.is_ground(net)
+                    for n, (net, _) in ic_pins.items()) > 1
+            and not any(ctx.is_power_net(net) or any(
+                p["component"] == ref and p.get("pin_name", "").upper() == name
+                and p.get("pin_type") in ("power_in", "power_out") for p in ctx.nets.get(net, {}).get("pins", []))
+                for name, net in (vin_pin, vout_pin))):
+        return None
+
     # Order several FB pins by name (ADJ1 before ADJ2), not by net enumeration order
     fb_candidates.sort(key=lambda c: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", c[0])])
     if fb_candidates:
@@ -2200,15 +2212,7 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
                 return None
         if sw_pin and not has_reg_keyword:
             # SW pin but check if inductor is connected
-            sw_net_name = sw_pin[1]
-            sw_has_inductor = bool(ctx.nq and ctx.nq.inductors_on_net(sw_net_name, exclude_ref=ref))
-            if not sw_has_inductor and ctx.nq:
-                # Try the part's other switch, input and output pins (SW1 / SW2 on separate nets)
-                for other_net in _other_switch_pin_nets(ctx, ref, sw_net_name):
-                    if ctx.nq.inductors_on_net(other_net):
-                        sw_has_inductor = True
-                        break
-            if not sw_has_inductor:
+            if not _switch_node_inductor(ctx, ref, sw_pin[1])[1]:
                 return None
 
     return _RegulatorCandidate(
@@ -2221,30 +2225,179 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
     )
 
 
-# Regulator pin names (digits and a trailing _ stripped) through which the switch-node search may
-# reach the inductor on another net of the part: a second switch pin (also any name starting with SW
-# or LX, such as SWN or LXA, which SWDIO and SWCLK match too), an input, an output, a feedback or a
-# bootstrap pin. Not an RF output or an IC supply (VDD, VCC).
-_REGULATOR_ROLE_PINS = frozenset({"SW", "LX", "PH", "VLX", "VIN", "IN", "VI", "PVIN", "AVIN", "INPUT",
-                                  "VOUT", "VO", "OUT", "OUTPUT", "FB", "VFB", "BST", "BOOT", "CBST"})
+# A part's switch pins: SW, LX, PH, VLX and their lettered or numbered forms (SW2, SW1A, SWN, SWAB2,
+# LX2-1, SW@1, LX_(PAD)). Not a debug pin (SWDIO, SWCLK, SWO) nor a supply, enable or sense pin that
+# starts the same way (SWIN, SWOUT, SWEN, LXSNS).
+_SWITCH_PIN = re.compile(r"(?:SW|LX|PH|VLX)(?:[A-CNP]|AB|CD)?(?:[-_@]*\d[A-D]?|_[A-D])*(?:_?\(PAD\))?")
+_SHUNT_OHMS = 0.1  # a resistor of up to this value in series with the inductor is a current-sense shunt
 
 
-def _other_switch_pin_nets(ctx: AnalysisContext, ref: str, sw_net: str) -> list[str]:
-    """The part's other nets whose pin plays a regulator role (SW2 on its own net, a buck's VIN or
-    VOUT, a mis-wired BST), sorted: where the switch-node search may find the inductor."""
+def _is_switch_pin_name(name: str) -> bool:
+    return any(_SWITCH_PIN.fullmatch(x.strip()) for x in name.upper().split("/"))
+
+
+def _switch_pin_nets(ctx: AnalysisContext, ref: str) -> list[str]:
+    """The nets on *ref*'s switch pins, sorted, ground left out."""
+    pins = [(net, (p.get("pin_name") or "").upper()) for net in _part_nets(ctx, ref)
+            for p in ctx.nets.get(net, {}).get("pins", []) if p.get("component") == ref]
+    has_gpio_ports = any(_GPIO_PORT_PIN.match(name) for _, name in pins)
+    return sorted({net for net, name in pins
+                   if _is_switch_pin_name(name)
+                   and not (has_gpio_ports and name != "PH" and name.startswith("PH"))
+                   and not ctx.is_ground(net)})
+
+
+def _series_shunt_nets(ctx: AnalysisContext, net: str) -> set[str]:
+    """The far nets of the fitted current-sense shunts and 0 ohm links on *net*, ground left out."""
     out = set()
-    for net, _ in ctx.ref_pins.get(ref, {}).values():
-        if not net or net == sw_net:
+    for p in ctx.nets.get(net, {}).get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"]) or {}
+        ohms = ctx.parsed_values.get(p["component"])
+        if comp.get("type") == "resistor" and ohms is not None and ohms <= _SHUNT_OHMS and is_fitted(comp):
+            out.update(n for n in ctx.get_two_pin_nets(p["component"]) if n and n != net and not ctx.is_ground(n))
+    return out
+
+
+def _switch_node_inductor(ctx: AnalysisContext, ref: str, sw_net: str) -> tuple[str, str | None]:
+    """(net, inductor): the switch node of *ref* that carries an inductor and that inductor, else
+    (*sw_net*, None). *sw_net* first, then the part's other switch pins (SW1 / SW2 on separate nets),
+    then the far side of a sense shunt in series with one, then a boost's input inductor. A fitted
+    inductor comes before an unfitted one."""
+    if not ctx.nq or not sw_net:
+        return sw_net, None
+    nets = [n for n in _switch_pin_nets(ctx, ref) if n != sw_net]
+    # a grounded switch pin is an unused channel's: it comes last
+    nets = nets + [sw_net] if ctx.is_ground(sw_net) else [sw_net] + nets
+    past_shunt = sorted(n for n in {far for net in nets for far in _series_shunt_nets(ctx, net)}
+                        if n not in nets and not ctx.is_power_net(n))
+    found = [(net, ind["reference"]) for net in nets + past_shunt
+             for ind in ctx.nq.inductors_on_net(net, exclude_ref=ref)]
+    fitted = [f for f in found if is_fitted(ctx.comp_lookup.get(f[1]) or {})]
+    return (fitted or found or [_boost_input_inductor(ctx, ref, sw_net)])[0]
+
+
+def _rectifier_joins(ctx: AnalysisContext, anode_net: str, net: str) -> bool:
+    """A diode with its anode on *anode_net*, or a transistor's channel, has another pin on *net*."""
+    far = {p["component"] for p in ctx.nets.get(net, {}).get("pins", [])}
+    return any(p["component"] in far
+               and (p.get("pin_name") or "").upper() not in ("K", "C", "CATHODE", "G", "GATE", "B", "BASE")
+               and (ctx.comp_lookup.get(p["component"]) or {}).get("type") in ("diode", "transistor", "other")
+               for p in ctx.nets.get(anode_net, {}).get("pins", []))
+
+
+def _capacitor_to_ground(ctx: AnalysisContext, net: str) -> bool:
+    """A capacitor joins *net* to ground: a supply or filter node, not a switch node."""
+    return any((ctx.comp_lookup.get(p["component"]) or {}).get("type") == "capacitor"
+               and any(ctx.is_ground(n) for n in _part_nets(ctx, p["component"]))
+               for p in ctx.nets.get(net, {}).get("pins", []))
+
+
+def _boost_input_inductor(ctx: AnalysisContext, ref: str, sw_net: str) -> tuple[str, str | None]:
+    """(node, inductor) of a boost whose switch pin is not on the inductor: the inductor runs from the
+    part's input pin to a node that a diode or a transistor joins to *sw_net* (a controller's external
+    switch, or a switch pin drawn on the cathode side of the diode), else (*sw_net*, None). A node with
+    a capacitor to ground is the far side of an input filter, not such a node."""
+    for vin in _part_nets(ctx, ref):
+        if ctx.is_ground(vin) or not any(
+                p.get("component") == ref and _pin_leaf(p) in _SWITCH_OUT_VIN_PINS
+                for p in ctx.nets.get(vin, {}).get("pins", [])):
             continue
-        for p in ctx.nets.get(net, {}).get("pins", []):
-            if p.get("component") != ref:
-                continue
-            name = (p.get("pin_name") or "").upper()
-            base = name.rstrip("0123456789").rstrip("_")
-            if (({x.strip() for x in name.split("/")} | {base}) & _REGULATOR_ROLE_PINS
-                    or base.startswith(("SW", "LX"))):
-                out.add(net)
-    return sorted(out)
+        for ind in ctx.nq.inductors_on_net(vin, exclude_ref=ref):
+            a, b = ctx.get_two_pin_nets(ind["reference"])
+            node = b if a == vin else a
+            if (node and node != vin and not ctx.is_ground(node) and _rectifier_joins(ctx, node, sw_net)
+                    and not _capacitor_to_ground(ctx, node)):
+                return node, ind["reference"]
+    return sw_net, None
+
+
+def _filtered_from(ctx: AnalysisContext, vin_net: str | None, nets: set[str]) -> bool:
+    """The input pin's net is fed from one of *nets* through a filter resistor (up to 100 ohm)."""
+    for p in ctx.nets.get(vin_net or "", {}).get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"]) or {}
+        ohms = ctx.parsed_values.get(p["component"])
+        if (comp.get("type") == "resistor" and ohms is not None and ohms <= 100 and is_fitted(comp)
+                and not nets.isdisjoint(set(_part_nets(ctx, p["component"])) - {vin_net})):
+            return True
+    return False
+
+
+def _shunt_on_input(ctx: AnalysisContext, sw_net: str, vin_net: str | None, rail: str,
+                    fb_tops: list[str]) -> bool:
+    """The shunt between the inductor and *rail* is on a boost's input: a rectifier feeds the top net of
+    a feedback divider (*fb_tops*) from the switch node, a diode's anode sits on the switch node and its
+    cathode on a net that is neither ground nor the input, or the part's input pin is fed from *rail*
+    through a filter resistor (up to 100 ohm)."""
+    if any(_rectifier_joins(ctx, sw_net, top) for top in fb_tops):
+        return True
+    for p in ctx.nets.get(sw_net, {}).get("pins", []):
+        if ((ctx.comp_lookup.get(p["component"]) or {}).get("type") == "diode"
+                and (p.get("pin_name") or "").upper() in ("A", "ANODE")
+                and any(n not in (sw_net, vin_net) and not ctx.is_ground(n)
+                        for n in _part_nets(ctx, p["component"]))):
+            return True
+    return _filtered_from(ctx, vin_net, {rail})
+
+
+# A pin that senses or takes the converter's output: a charger's battery sense, a buck controller's VOUT
+# sense, or its bias supply taken from the output.
+_OUTPUT_SENSE_PIN = re.compile(r"SRN|BAT_?SENSE?\+?|VOUT\d?|VOS|EXTVCC|VCCX")
+
+
+def _shunt_side_unknown(ctx: AnalysisContext, ref: str, sw_net: str, vin_net: str | None, rail: str,
+                        far: str, fb_tops: list[str]) -> bool:
+    """A transistor from the switch node to another supply, or a SEPIC's coupling capacitor, fits a boost
+    with the shunt (*rail* to *far*) on its input as well as a buck. True when nothing tells them apart:
+    no feedback divider or output sense pin on the shunt, and the transistor's supply does not feed the
+    part's input pin."""
+    if rail in fb_tops or far in fb_tops or any(
+            p.get("component") == ref and _OUTPUT_SENSE_PIN.fullmatch((p.get("pin_name") or "").upper())
+            for p in ctx.nets.get(rail, {}).get("pins", [])):
+        return False
+    supplies, sepic = set(), False
+    for p in ctx.nets.get(sw_net, {}).get("pins", []):
+        kind = (ctx.comp_lookup.get(p["component"]) or {}).get("type")
+        nets = set(_part_nets(ctx, p["component"]))
+        others = {n for n in nets if n != sw_net and not ctx.is_ground(n)}
+        # a single transistor to ground is the low-side switch, its third net the gate
+        if kind in ("transistor", "other") and (len(nets) > 3 or not any(ctx.is_ground(n) for n in nets)):
+            supplies |= others
+        elif kind == "capacitor":
+            sepic = sepic or any((q.get("pin_name") or "").upper() in ("A", "ANODE")
+                                 for n in others for q in ctx.nets.get(n, {}).get("pins", []))
+    return sepic or bool(supplies and vin_net not in supplies and not _filtered_from(ctx, vin_net, supplies))
+
+
+# Not PSYS, a charger's power monitor output.
+_SUPPLY_OUT_PIN = re.compile(r"(?:P?VOUT|VO|OUT|(?:P?V)?SYS)[AS]?_?\d*")
+
+
+def _inductor_output_net(ctx: AnalysisContext, ref: str, inductor: str, sw_net: str,
+                         vin_net: str | None, fb_tops: list[str]) -> tuple[str | None, str | None]:
+    """(output net, inductor end). The output net is the inductor's end away from the switch node, or the
+    named rail one sense shunt or 0 ohm link past that, unless the shunt is on a boost's input (_shunt_on_input);
+    unknown when it may be (_shunt_side_unknown). A
+    buck-boost's inductor ends on the part's second switch pin; its output is then the net on a VOUT or
+    SYS pin, or unknown. The inductor end is the net ahead of a shunt or link that was crossed, else
+    the output net."""
+    n1, n2 = ctx.get_two_pin_nets(inductor)
+    far = n2 if n1 == sw_net else n1
+    if not far or far == sw_net:
+        return far, far
+    if far in _switch_pin_nets(ctx, ref):
+        outs = {net for net in _part_nets(ctx, ref) if not ctx.is_ground(net)
+                for p in ctx.nets.get(net, {}).get("pins", [])
+                if p.get("component") == ref and _SUPPLY_OUT_PIN.fullmatch((p.get("pin_name") or "").upper())}
+        out = outs.pop() if len(outs) == 1 else None
+        return out, out
+    if far == vin_net or ctx.is_power_net(far) or ctx.is_ground(far):
+        return far, far
+    rails = [n for n in _series_shunt_nets(ctx, far) if ctx.is_power_net(n)]
+    if len(rails) == 1 and not _shunt_on_input(ctx, sw_net, vin_net, rails[0], fb_tops):
+        if _shunt_side_unknown(ctx, ref, sw_net, vin_net, rails[0], far, fb_tops):
+            return None, None
+        return rails[0], far
+    return far, far
 
 
 # Common feedback reference voltages, tried in order when the part is not known.
@@ -2346,33 +2499,27 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
     }
     # Boost/inverting stages run the inductor from the input to SW; its far side is not the output.
     far_side_is_input = False
+    inductor_ref = None
+    fb_tops = [vd["top_net"] for vd in voltage_dividers if any(vd["mid_net"] == c[1] for c in cand.fb_candidates)]
 
     # Determine topology
     if sw_pin:
         # Check if SW pin connects to an inductor
-        sw_net = sw_pin[1]
-        has_inductor = False
-        inductor_ref = None
-        inductors = ctx.nq.inductors_on_net(sw_net, exclude_ref=ref) if ctx.nq else []
-        if not inductors and ctx.nq:
-            # Try the part's other switch, input and output pins (SW1 / SW2 on separate nets)
-            for other_net in _other_switch_pin_nets(ctx, ref, sw_net):
-                inductors = ctx.nq.inductors_on_net(other_net)
-                if inductors:
-                    break
-        if inductors:
-            has_inductor = True
-            inductor_ref = inductors[0]["reference"]
-        if has_inductor:
+        sw_net, inductor_ref = _switch_node_inductor(ctx, ref, sw_pin[1])
+        if inductor_ref:
             reg_info["topology"] = "switching"
-            reg_info["inductor"] = inductor_ref
+            # an unfitted inductor still shows where the output is drawn; it is no part of a fitted converter
+            if is_fitted(ctx.comp_lookup.get(inductor_ref) or {}) or not is_fitted(ic):
+                reg_info["inductor"] = inductor_ref
             reg_info["sw_net"] = sw_net
             if cand.bootstrap_pin:
                 reg_info["has_bootstrap"] = True
             # Trace through inductor to find output rail
-            if inductor_ref and not vout_pin:
-                ind_n1, ind_n2 = ctx.get_two_pin_nets(inductor_ref)
-                out_rail = ind_n2 if ind_n1 == sw_net else ind_n1
+            out_rail, inductor_end = _inductor_output_net(ctx, ref, inductor_ref, sw_net,
+                                                          vin_pin[1] if vin_pin else None, fb_tops)
+            if not vout_pin:
+                if inductor_end != out_rail:
+                    reg_info["_inductor_end"] = inductor_end  # read by _attach_regulator_capacitors, which removes it
                 if out_rail and vin_pin and out_rail == vin_pin[1]:
                     far_side_is_input = True
                 elif out_rail and out_rail != sw_net:
@@ -2451,11 +2598,9 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
         reg_info["output_rail"] = None
 
     # Trace output rail through inductor (retry after sanitization)
-    if reg_info.get("topology") == "switching" and not reg_info.get("output_rail") and reg_info.get("inductor"):
-        ind_ref = reg_info["inductor"]
-        ind_n1, ind_n2 = ctx.get_two_pin_nets(ind_ref)
-        sw_net_2 = sw_pin[1] if sw_pin else None
-        out_rail = ind_n2 if ind_n1 == sw_net_2 else ind_n1
+    if reg_info.get("topology") == "switching" and not reg_info.get("output_rail") and inductor_ref:
+        out_rail, _ = _inductor_output_net(ctx, ref, inductor_ref, reg_info["sw_net"],
+                                           vin_pin[1] if vin_pin else None, fb_tops)
         if out_rail and vin_pin and out_rail == vin_pin[1]:
             far_side_is_input = True
         elif out_rail and not ctx.is_ground(out_rail):
@@ -2712,11 +2857,15 @@ def _attach_regulator_capacitors(ctx: AnalysisContext, power_regulators: list[di
     # Detect output capacitors on each regulator's output rail
     for reg in power_regulators:
         output_rail = reg.get("output_rail")
+        # the capacitors ahead of a sense shunt or 0 ohm link behind the inductor stand in when the rail has none
+        inductor_end = reg.pop("_inductor_end", None)
+        cap_net = inductor_end if inductor_end and not _has_cap_to_ground(ctx, output_rail, reg.get("ref", "")) \
+            else output_rail
         reg_ref = reg.get("ref", "")
         if output_rail and output_rail in ctx.nets:
             output_caps = []
             seen_refs = set()
-            for p in ctx.nets[output_rail]["pins"]:
+            for p in ctx.nets[cap_net]["pins"]:
                 cref = p["component"]
                 if cref == reg_ref or cref in seen_refs:
                     continue
@@ -2726,7 +2875,7 @@ def _attach_regulator_capacitors(ctx: AnalysisContext, power_regulators: list[di
                 # the cap's other pin must be ground -- a
                 # feedforward cap wired rail->FB (or similar) isn't a
                 # decoupler and shouldn't be modeled as one.
-                other = [n for n in ctx.get_two_pin_nets(cref) if n != output_rail]
+                other = [n for n in ctx.get_two_pin_nets(cref) if n != cap_net]
                 if not other or not ctx.is_ground(other[0]):
                     continue
                 c_val = ctx.parsed_values.get(cref)
@@ -2814,7 +2963,7 @@ def _attach_regulator_capacitors(ctx: AnalysisContext, power_regulators: list[di
                     "value": comp["value"],
                     "farads": c_val,
                     "other_net": other_net,
-                    "role": "feed_forward" if other_net == output_rail else
+                    "role": "feed_forward" if other_net in (output_rail, inductor_end or output_rail) else
                             "compensation" if ctx.is_ground(other_net) else "unknown",
                 })
             if comp_caps:
@@ -4634,7 +4783,7 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
         if (in_rail and in_rail not in decoupled_rails
                 and not _has_cap_to_ground(ctx, in_rail, reg["ref"])):
             missing["input"] = in_rail
-        if (out_rail and out_rail not in decoupled_rails
+        if (out_rail and out_rail not in decoupled_rails and not reg.get("output_capacitors")
                 and not _has_cap_to_ground(ctx, out_rail, reg["ref"])):
             missing["output"] = out_rail
         if missing:
@@ -6076,6 +6225,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     components = {c.get("reference"): c for c in (ctx.components or [])}
     reg_output_nets = {reg.get("output_rail") or reg.get("vout_net")
                        for reg in (power_regulators or [])} - {None, ""}
+    switch_nodes = {(reg["ref"], net) for reg in (power_regulators or []) if reg.get("sw_net")
+                    for net in _switch_pin_nets(ctx, reg["ref"])}
 
     # Map component ref -> list of (pin_number, net_name, pin_type) for net hops.
     ref_pins = build_ref_pins(nets)
@@ -6224,7 +6375,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             if any(ctx.is_ground(n) for n in conductor_of(ties, net_name)):
                 continue
 
-            if _is_bootstrap_supply_pin(ctx, ref, net_name, pin_name):
+            if _is_bootstrap_supply_pin(ctx, ref, net_name, pin_name) or (
+                    (ref, net_name) in switch_nodes and _is_switch_pin_name(pin_name)):
                 continue
 
             # If a connector is on this net, external DC supply is plausible.
