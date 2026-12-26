@@ -1057,8 +1057,29 @@ def classify_connector(lib_id: str, value: str, pin_count: int = 0,
     return is_external, layout
 
 
+# A jumper whose symbol or footprint is named closed (SB_Closed, SolderBridge_Closed, SOLDERJUMPER_CLOSEDWIRE)
+# or is a shorting link with nothing to open (SHORTNOHOLE, JSHORTNORMAL, SHORT-HA5, "JP2 shorted").
+# Closed(1-2) names one side of a selector.
+_CLOSED_JUMPER_NAME = re.compile(r"((?<![a-z])|jumper)closed(wire)?(?![a-z]|[ _]?\(?\d)"
+                                 r"|(?<![a-z])(shorted(?![a-z])|j?short[ _-]?(no_?hole|normal|ha\d))")
+# A value is free text ("Closed: 3V3 mode"), so it counts only when all of it is such a name.
+_CLOSED_JUMPER_VALUE = re.compile(r"([a-z0-9_-]*(jumper|bridge|sj|sb|jp|jmp)[a-z0-9]*[ _-]?)?closed"
+                                  r"|j?short[ _-]?(no_?hole|normal|ha\d+)")
+# A pin header or shunt (1x2): its state is the removable part's.
+_REMOVABLE_JUMPER = re.compile(r"header|socket|shunt|(?<!\d)[12]x0?\d(?!\d*mm)")
+
+
+def _closed_jumper(val: str, sym: str, fp: str) -> bool:
+    """A soldered jumper or link named closed. An "open" in any of the names leaves it undecided."""
+    names = " ".join((val, sym, fp))
+    if "open" in names or _REMOVABLE_JUMPER.search(names):
+        return False
+    return bool(_CLOSED_JUMPER_NAME.search(sym) or _CLOSED_JUMPER_NAME.search(fp)
+                or _CLOSED_JUMPER_VALUE.fullmatch(val.strip()))
+
+
 def classify_jumper_default_state(value: str, lib_id: str = "",
-                                  footprint: str = "") -> str:
+                                  footprint: str = "", pin_count: int = 2) -> str:
     """Classify a jumper's default conduction state from its symbol/footprint.
 
     KiCad ships distinct symbol and footprint variants for solder jumpers,
@@ -1068,8 +1089,9 @@ def classify_jumper_default_state(value: str, lib_id: str = "",
     Returns one of:
       'bridged'     — closed/conducting by default (e.g.
                       Jumper:SolderJumper_2_Bridged,
-                      footprint ending *_Bridged*). The user has to score/
-                      cut the bridge to break the connection.
+                      footprint ending *_Bridged*), or a two-pin soldered
+                      jumper named closed (SB_Closed, SHORTNOHOLE). The
+                      user has to score/cut the bridge to break the connection.
       'open'        — open/non-conducting by default (e.g.
                       Jumper:Jumper_2_Open, footprint ending *_Open*). The
                       user has to solder the pads to close it.
@@ -1101,6 +1123,9 @@ def classify_jumper_default_state(value: str, lib_id: str = "",
     # A shorting block across a pin header is user-configurable.
     if "conn_01x" in lib or "pinheader" in lib.replace("_", ""):
         return "switchable"
+
+    if pin_count <= 2 and _closed_jumper(val, _symbol_name(lib)[1], fp.rpartition(":")[2]):
+        return "bridged"
 
     if "jumper" in lib or "jumper" in val:
         return "unknown"

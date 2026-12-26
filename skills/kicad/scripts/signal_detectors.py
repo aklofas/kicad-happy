@@ -5202,12 +5202,11 @@ def detect_solder_jumpers(ctx: AnalysisContext) -> list[dict]:
         value = comp.get("value", "") or ""
         lib_id = comp.get("lib_id", "") or ""
         footprint = comp.get("footprint", "") or ""
-        state = classify_jumper_default_state(value, lib_id, footprint)
-
         # A 2-pin jumper is the common case; 3-pin selector jumpers exist
         # but carry multiple bridge variants (Bridged12, Bridged23). We
         # report them but don't attempt per-pin state inference here.
         pins = sorted(set(ref_pins.get(ref, [])))
+        state = classify_jumper_default_state(value, lib_id, footprint, len(pins))
         net_list = []
         for pnum, net in pins:
             if net and net not in net_list:
