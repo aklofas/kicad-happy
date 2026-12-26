@@ -1,0 +1,27 @@
+LTspice 26.2.1 for Windows
+Circuit: C:\decks\check_a.cir
+Start Time: Mon Dec 21 23:04:03 2026
+solver = Normal
+Maximum thread count: 16
+tnom = 27
+temp = 27
+method = trap
+WARNING: Node n_esl_1 is floating.
+
+.OP point found by inspection.
+.OP point found by inspection.
+
+Files loaded:
+C:\decks\check_a.cir
+
+fc: db(V(out))=-3 AT 15877.9229967
+g1k: mag(V(out))=(-0.0171115043446dB,0°) at 1000
+p1k: ph(V(out))=(11.1146393495dB,180°) at 1000
+z_min: MIN(mag(V(rail)))=(-44.4373325534dB,0°) FROM 1000 TO 100000000
+z_max: MAX(mag(V(rail)))=(23.9499689836dB,0°) FROM 1000 TO 100000000
+Measurement "f_at_zmin" FAIL'ed
+z_f0: mag(V(rail))=(19.9494379377dB,0°) at 1585
+z_f1: mag(V(rail))=(-43.2776693243dB,0°) at 1000000
+Measurement "nohit" FAIL'ed
+
+Total elapsed time: 0.065 seconds.

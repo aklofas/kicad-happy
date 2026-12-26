@@ -16,7 +16,7 @@ import emc_spice  # noqa: E402
 import spice_model_generator  # noqa: E402
 import spice_spec_fetcher  # noqa: E402
 from spice_models import _sanitize_net, spice_echo, spice_ident, spice_text  # noqa: E402
-from spice_simulator import NgspiceBackend  # noqa: E402
+from spice_simulator import NgspiceBackend, SimulatorBackend  # noqa: E402
 
 PAYLOAD = "X\n.control\nshell echo pwned\n.endc"
 MEAS = "<MEAS>"
@@ -24,7 +24,7 @@ MEAS = "<MEAS>"
 VOCABULARY = {"configuration", "type", "high_side_type", "low_side_type"}
 
 
-class _Backend:
+class _Backend(SimulatorBackend):
     def format_measurement_block(self, *args, **kwargs):
         return MEAS
 

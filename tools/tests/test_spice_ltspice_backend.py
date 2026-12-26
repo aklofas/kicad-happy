@@ -7,7 +7,7 @@ No LTspice and no Wine runs here. Each test's docstring says what its expected v
   before "=", two spaces before AT, MAX(...)= FROM/TO, the FAIL'ed line), with our
   names and numbers;
 - "analytic": the circuit's own value;
-- "native LTspice log": a recorded log of DECK_A, read when it is present;
+- "native LTspice log": the log a user recorded of DECK_A with LTspice 26.2.1 on Windows;
 - "reported under Wine": what a contributor measured with LTspice 26.2.1 under Wine.
 """
 import cmath, math, os, posixpath, re, subprocess, sys, tempfile, unittest
@@ -21,6 +21,7 @@ for _p in (ROOT / "skills" / "spice" / "scripts", ROOT / "skills" / "emc" / "scr
 
 import spice_simulator as S  # noqa: E402
 import emc_spice  # noqa: E402
+from spice_templates import SpiceTestbench  # noqa: E402
 
 RECORDED = Path(__file__).resolve().parent / "fixtures" / "ltspice"
 
@@ -129,7 +130,7 @@ class NativeShapesTest(unittest.TestCase):
         """Native LTspice 26.0.2 log: every measurement name in it is lowercase. That a name
         rendered in mixed case is logged in lowercase too, and the collision, are format-derived."""
         log = "zmin: mag(V(rail))=(-20dB,0°) at 1000\n" 'Measurement "f_zmin" FAIL\'ed\n'
-        got = _parse(log, [("Zmin", "find", "vm(rail)", "at=1k"), ("F_Zmin", "when", "vm(rail)", "Zmin")])
+        got = _parse(log, [("Zmin", "find", "vm(rail)", "at=1k"), ("F_Zmin", "when", "vm(rail)", "50")])
         self.assertEqual(list(got), ["Zmin", "F_Zmin"])
         self.assertAlmostEqual(got["Zmin"], 0.1, places=12)
         self.assertIsNone(got["F_Zmin"])
@@ -165,8 +166,9 @@ class RenderTest(unittest.TestCase):
 
 
 # An AC deck for recording a native log: an RC low-pass and a current-driven node with two
-# capacitors. Save the circuit below with the DECK_A_MEAS lines and .end as check_a.cir, run
-# `LTspice -b check_a.cir`, and put the check_a.log it writes in fixtures/ltspice/.
+# capacitors. fixtures/ltspice/check_a.log is the log LTspice 26.2.1 wrote for the circuit below
+# with the DECK_A_MEAS lines, `.meas ac f_at_zmin when mag(V(rail))=z_min` after z_max, and .end.
+# Its inductors have no Rser, so each carries LTspice's default 1 mOhm (R_LTSPICE).
 #   V1 in 0 AC 1
 #   R1 in out 10k
 #   C1 out 0 1n
@@ -185,15 +187,16 @@ DECK_A = [("fc", "when", "vdb(out)", "-3"), ("g1k", "find", "vm(out)", "at=1k"),
           ("nohit", "when", "vdb(out)", "10")]
 DECK_A_MEAS = [".meas ac fc when db(V(out))=-3", ".meas ac g1k find mag(V(out)) at=1k",
                ".meas ac p1k find ph(V(out)) at=1k", ".meas ac z_min min mag(V(rail))",
-               ".meas ac z_max max mag(V(rail))", ".meas ac f_at_zmin when mag(V(rail))=z_min",
+               ".meas ac z_max max mag(V(rail))",
                ".meas ac z_f0 find mag(V(rail)) at=1.585k", ".meas ac z_f1 find mag(V(rail)) at=1Meg",
                ".meas ac nohit when db(V(out))=10"]
 FC = 1 / (2 * math.pi * 10e3 * 1e-9)
+R_LTSPICE = 1e-3
 
 
 def _z_rail(f):
     w = 2 * math.pi * f
-    y = sum(1 / complex(r, w * l - 1 / (w * c)) for r, l, c in ((10e-3, 1e-9, 100e-9), (5e-3, 2e-9, 10e-6)))
+    y = sum(1 / complex(r + R_LTSPICE, w * l - 1 / (w * c)) for r, l, c in ((10e-3, 1e-9, 100e-9), (5e-3, 2e-9, 10e-6)))
     return abs(1 / y)
 
 
@@ -203,31 +206,55 @@ def _h_rc(f):
 
 class DeckATest(unittest.TestCase):
     def test_rendered_block_is_the_deck(self):
-        """Reported LTspice 26.1.1 lines for db() in WHEN and mag() in FIND; the ph(), MIN / MAX
-        and measurement-valued WHEN statements are format-derived."""
+        """Reported LTspice 26.1.1 lines for db() in WHEN and mag() in FIND; the ph() and MIN / MAX
+        statements are in the native log. A WHEN on the sweep's own minimum is not rendered: the
+        native log reports it as failed."""
         block = S.LtspiceBackend().format_measurement_block([("ac", "dec 20 1k 100Meg")], DECK_A, "x")
         self.assertEqual(block.splitlines(), [".ac dec 20 1k 100Meg"] + DECK_A_MEAS)
 
+    def test_other_simulators_keep_the_when_on_a_minimum(self):
+        for backend, line in ((S.NgspiceBackend(), "meas ac f_at_zmin when vm(rail)=z_min"),
+                              (S.XyceBackend(), ".measure ac f_at_zmin when vm(rail)=z_min")):
+            with self.subTest(backend=backend.name):
+                block = backend.format_measurement_block([("ac", "dec 20 1k 100Meg")], DECK_A, "x")
+                self.assertIn(line, block.splitlines())
+
     def test_values(self):
         """Native LTspice log of DECK_A, checked against analytic values."""
-        log = RECORDED / "check_a.log"
-        if not log.is_file():
-            self.skipTest(f"no recorded LTspice log at {log.relative_to(ROOT).as_posix()}")
-        got = _parse(None, DECK_A, raw=log.read_bytes())
+        got = _parse(None, DECK_A, raw=(RECORDED / "check_a.log").read_bytes())
         self.assertAlmostEqual(got["fc"] / (FC * math.sqrt(10 ** 0.3 - 1)), 1, delta=5e-3)
         self.assertAlmostEqual(got["g1k"], abs(_h_rc(1e3)), delta=1e-4)
         self.assertAlmostEqual(got["p1k"], math.degrees(cmath.phase(_h_rc(1e3))), delta=0.02)
-        self.assertAlmostEqual(got["z_f0"] / _z_rail(1585), 1, delta=1e-2)
-        self.assertAlmostEqual(got["z_f1"] / _z_rail(1e6), 1, delta=1e-2)
+        self.assertAlmostEqual(got["z_f0"] / _z_rail(1585), 1, delta=1e-3)
+        self.assertAlmostEqual(got["z_f1"] / _z_rail(1e6), 1, delta=1e-3)
         self.assertIsNone(got["nohit"])
         # MIN / MAX over the points of the deck's sweep, 20 per decade from 1 kHz to 100 MHz
         grid = [1e3 * 10 ** (i / 20) for i in range(101)]
         f_min = min(grid, key=_z_rail)
-        self.assertAlmostEqual(got["z_min"] / _z_rail(f_min), 1, delta=1e-2)
-        self.assertAlmostEqual(got["z_max"] / max(map(_z_rail, grid)), 1, delta=1e-2)
-        # the WHEN on z_min either fails or crosses within a sweep step of the minimum
-        if got["f_at_zmin"] is not None:
-            self.assertAlmostEqual(math.log10(got["f_at_zmin"] / f_min), 0, delta=1 / 20)
+        self.assertAlmostEqual(got["z_min"] / _z_rail(f_min), 1, delta=1e-3)
+        self.assertAlmostEqual(got["z_max"] / max(map(_z_rail, grid)), 1, delta=1e-3)
+        self.assertNotIn("f_at_zmin", got)
+
+
+class InductorSeriesResistanceTest(unittest.TestCase):
+    CIRCUIT = ("* L1 a b 1n\nL_esl_0 n1 n2 1n\nl2 a b 10u \nL3 a b 1u Rser=5m\nR1 L1 L2 1k\n"
+               ".model Lx D(Is=1)\nC1 a 0 1n")
+
+    def _deck(self, backend):
+        bench = SpiceTestbench(self.CIRCUIT, [("ac", "dec 1 1 10")], [("z", "find", "vm(a)", "at=1")])
+        return bench.render(backend, "x.out")
+
+    def test_ltspice_inductors_have_no_default_series_resistance(self):
+        """LTspice help, "L. Inductor": 1 mOhm unless Rser is given (seen in the native log).
+        An inductor that sets its own Rser, and every other line, stays as written."""
+        got = self._deck(S.LtspiceBackend()).splitlines()[:7]
+        self.assertEqual(got, ["* L1 a b 1n", "L_esl_0 n1 n2 1n Rser=0", "l2 a b 10u Rser=0 ",
+                               "L3 a b 1u Rser=5m", "R1 L1 L2 1k", ".model Lx D(Is=1)", "C1 a 0 1n"])
+
+    def test_other_simulators_get_the_circuit_as_written(self):
+        for backend in (None, S.NgspiceBackend(), S.XyceBackend()):
+            with self.subTest(backend=backend):
+                self.assertTrue(self._deck(backend).startswith(self.CIRCUIT + "\n"))
 
 
 class LogFileTest(unittest.TestCase):

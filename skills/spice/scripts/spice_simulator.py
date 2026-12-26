@@ -57,6 +57,10 @@ class SimulatorBackend:
         """
         raise NotImplementedError
 
+    def format_circuit(self, circuit):
+        """The portable netlist as this simulator needs it: unchanged unless overridden."""
+        return circuit
+
     def format_measurement_block(self, analyses, measurements, output_file,
                                   extra_vars=None):
         """Generate simulator-specific measurement + output commands.
@@ -337,6 +341,12 @@ class LtspiceBackend(SimulatorBackend):
         except OSError as e:
             return False, "", str(e)
 
+    def format_circuit(self, circuit):
+        """Add Rser=0 to each plain inductor line: LTspice otherwise gives an inductor
+        1 mOhm of series resistance, which the other simulators do not."""
+        return re.sub(r"^L\S*(?:[ \t]+\S+){3}(?=[ \t]*$)", r"\g<0> Rser=0", circuit,
+                      flags=re.MULTILINE | re.IGNORECASE)
+
     # A whole expression that is one ngspice vector function of one node
     _VFUNC_RE = re.compile(r'^\s*(vdb|vm|vp)\s*\(([^()]*)\)\s*$', re.IGNORECASE)
 
@@ -387,6 +397,10 @@ class LtspiceBackend(SimulatorBackend):
             func = meas[1]
             atype = analyses[0][0] if analyses else "ac"
 
+            if func == "when" and meas[3] in self._meas_kind:
+                # The target is an earlier measurement: in our decks the sweep's own
+                # minimum, which is touched, not crossed, and LTspice fails such a WHEN.
+                continue
             if func == "when":
                 expr, _ = self._ltspice_expr(meas[2], in_when=True)
                 value = meas[3]

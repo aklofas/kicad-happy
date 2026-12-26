@@ -91,7 +91,7 @@ class SpiceTestbench:
         meas_block = backend.format_measurement_block(
             self.analyses, self.measurements, output_file, self.extra_vars
         )
-        return f"{self.circuit}\n{meas_block}\n\n.end\n"
+        return f"{backend.format_circuit(self.circuit)}\n{meas_block}\n\n.end\n"
 
 
 # ---------------------------------------------------------------------------
