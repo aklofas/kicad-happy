@@ -146,11 +146,12 @@ class UnfittedIc(unittest.TestCase):
     def test_unfitted_bus_devices_get_no_protocol_checks(self):
         def bus(fit):
             comps = [_part("U1", "ic", "PCA9555", fit), _part("U2", "ic", "W25Q32", fit),
-                     _part("U3", "ic", "MCP2562", fit),
+                     _part("U3", "ic", "MCP2562", fit), _part("J2", "connector", "CAN", fit),
                      _part("J1", "connector", "USB_B_Micro", fit, lib_id="Connector:USB_B_Micro")]
             wiring = {"SDA": [("U1", "1", "SDA", "bidirectional")], "SCL": [("U1", "2", "SCL", "input")],
                       "FLASH_CS": [("U2", "1", "CS", "input")],
-                      "CANH": [("U3", "7", "CANH", "bidirectional")], "CANL": [("U3", "6", "CANL", "bidirectional")],
+                      "CANH": [("U3", "7", "CANH", "bidirectional"), ("J2", "1", "1", P)],
+                      "CANL": [("U3", "6", "CANL", "bidirectional"), ("J2", "2", "2", P)],
                       "USB_DP": [("J1", "3", "D+", P)], "USB_DM": [("J1", "2", "D-", P)],
                       "+3V3": [("U1", "9", "VDD", "power_in"), ("U2", "8", "VCC", "power_in"),
                                ("U3", "3", "VDD", "power_in")],

@@ -7,6 +7,7 @@ domain_detectors.py to eliminate boilerplate and reduce copy-paste risk.
 from __future__ import annotations
 
 import re
+from collections import deque
 from collections.abc import Iterable
 
 from kicad_core.classify import classify_ic_function
@@ -203,6 +204,26 @@ def rail_behind_bridged_jumper(ctx: AnalysisContext, net: str | None) -> str | N
     return None
 
 
+# CAN transceivers, and controllers that hold or drive one, by part-number stem. Families that
+# share a stem with other buses are listed by block: SN65HVD10-24 and 3x / 7x are RS-485, TJA1020-1029
+# LIN, TJA1080-1089 FlexRay, TJA1100-1121 Ethernet PHYs, MAX3301E a USB transceiver.
+CAN_TRANSCEIVER_KEYWORDS = (
+    "sn65hvd230", "sn65hvd231", "sn65hvd232", "sn65hvd233", "sn65hvd234", "sn65hvd235",
+    "sn65hvd25", "sn65hvd104", "sn65hvd105", "sn65hvda1040", "sn65hvda54",
+    # Microchip: MCP2510 / 2515 / 2517FD / 2518FD controllers; mcp2562 also takes the MCP25625
+    "mcp251", "mcp2551", "mcp2561", "mcp2562", "mcp2542", "mcp2544", "mcp2557", "mcp2558",
+    "ata6561",
+    # NXP TJA104x / TJA105x, TJA1145 (partial networking), TJA115x (secure CAN), TJA14xx
+    "tja104", "tja105", "tja1145", "tja115", "tja14",
+    # TI TCAN33x / TCAN34xx / TCAN10xx / TCAN14xx, ISO1042 / 1044 / 1050, ISOW1044
+    "tcan33", "tcan34", "tcan10", "tcan14", "iso1042", "iso1044", "iso1050", "isow1044",
+    # Maxim MAX3050-3059 (MAX305 is an analog switch), MAX3301x / 3304x / 3305x
+    "max3050", "max3051", "max3053", "max3054", "max3055", "max3056", "max3057", "max3058", "max3059",
+    "max33011", "max33012", "max33014", "max33015", "max33040", "max33041", "max33042", "max33053", "max33054",
+    # onsemi NCV734x, Infineon TLE925x, ADI ADM305x, SIT1042 / SIT1050
+    "ncv734", "tle925", "adm305", "sit104", "sit105",
+)
+
 _CAN_SPLIT_PIN_NAMES = ("SPLIT", "VSPLIT", "VREF", "REF")
 CAN_H_PIN_NAMES = ('CANH', 'CAN_H', 'CANHI', 'CAN_HIGH')
 CAN_L_PIN_NAMES = ('CANL', 'CAN_L', 'CANLO', 'CAN_LOW')
@@ -210,15 +231,18 @@ _CAN_NUMBERED_LINE = re.compile(r"(?<![A-Z0-9])(?:M|FD)?CAN_?\d+_?(H(?:IGH)?|L(?
 
 
 def can_pin_pair(ctx: AnalysisContext, ref: str) -> tuple[str, str] | None:
-    """A transceiver's (CANH net, CANL net) when both pins reach something else: a
-    no-connect or a pin alone on its net is no bus."""
+    """A transceiver's (CANH net, CANL net) when both pins reach something else, on the sheet or
+    through a global or hierarchical label: a no-connect, or a pin alone on a net that does not
+    leave the sheet, is no bus."""
     h_net = get_pin_net(ctx, ref, CAN_H_PIN_NAMES)
     l_net = get_pin_net(ctx, ref, CAN_L_PIN_NAMES)
     if not h_net or not l_net or h_net == l_net:
         return None
     for net in (h_net, l_net):
         info = ctx.nets.get(net, {})
-        if len(info.get("pins", [])) < 2 or info.get("no_connect"):
+        leaves = any(lb.get("type") in ("global_label", "hierarchical_label")
+                     for lb in info.get("labels") or [])
+        if (len(info.get("pins", [])) < 2 and not leaves) or info.get("no_connect"):
             return None
     return h_net, l_net
 
@@ -275,6 +299,112 @@ def can_split_termination(ctx: AnalysisContext, canh_net: str, canl_net: str
                     return found
                 unfitted = unfitted or found
     return unfitted
+
+
+def can_other_termination(ctx: AnalysisContext, canh_net: str, canl_net: str
+                          ) -> tuple[list[str], list[str], list[str]] | None:
+    """A fitted terminator that is not one resistor or a plain split pair across the transceiver's
+    two lines: beyond a common-mode choke or 0 ohm links, a split pair with a jumper on its
+    midpoint, one that a jumper, switch or small header puts in, or a resistor in a terminator's
+    place whose value cannot be read, which is no evidence that the terminator is missing.
+
+    Returns ``(resistors, switches, unreadable)``: the parts in series from one line to the other,
+    without 0 ohm links, and those of the resistors whose value cannot be read; no switches means
+    the terminator is always in. Whether a jumper is closed is not read.
+    """
+    on_bus = {p["component"] for net in (canh_net, canl_net) for p in ctx.nets.get(net, {}).get("pins", [])}
+
+    def nets_of(ref):
+        return list(dict.fromkeys(net for net, _ in ctx.ref_pins.get(ref, {}).values() if net))
+
+    def by_hand(comp):
+        """A jumper, a switch or a header of up to 2x3 pins; a larger connector is the bus's own."""
+        return (comp.get("type") in ("jumper", "switch")
+                or comp.get("type") == "connector" and len(comp.get("pins", [])) <= 6)
+
+    def series_net(net, kind):
+        """Only the terminator's own parts sit on the net: no rail, no other signal. Around an
+        unreadable resistor that is two resistors and capacitors, nothing else."""
+        if ctx.is_ground(net):
+            return False
+        resistors, reference = set(), False
+        for p in ctx.nets.get(net, {}).get("pins", []):
+            comp = ctx.comp_lookup.get(p["component"], {})
+            if comp.get("type") == "resistor":
+                resistors.add(p["component"])
+            elif (p["component"] in on_bus
+                  and (p.get("pin_name") or "").upper().strip("~{}") in _CAN_SPLIT_PIN_NAMES):
+                reference = True
+            elif not (comp.get("type") == "capacitor" or (by_hand(comp) and kind != "unreadable")):
+                return False
+        # a midpoint on the transceiver's own reference pin may have a name that reads as a rail (2Vref)
+        if ctx.is_power_net(net) and not reference:
+            return False
+        return kind != "unreadable" or len(resistors) <= 2
+
+    ways_on: dict[str, list[tuple]] = {}
+
+    def steps(net):
+        """``(far net, ohms, resistors, switches)`` for each way on; resistors in parallel are one,
+        with None for the ohms when a value cannot be read."""
+        if net not in ways_on:
+            ways_on[net] = out = []
+            parallel: dict[tuple[str, bool], list[str]] = {}
+            for ref in dict.fromkeys(p["component"] for p in ctx.nets.get(net, {}).get("pins", [])):
+                comp = ctx.comp_lookup.get(ref) or {}
+                far_nets = [n for n in nets_of(ref) if n != net]
+                if by_hand(comp):
+                    out.extend((far, 0.0, [], [ref]) for far in far_nets)
+                elif comp.get("type") == "resistor" and len(far_nets) == 1 and is_fitted(comp):
+                    readable = ctx.parsed_values.get(ref) is not None
+                    parallel.setdefault((far_nets[0], readable), []).append(ref)
+            for (far, readable), refs in parallel.items():
+                ohms = [ctx.parsed_values[r] for r in refs] if readable else []
+                out.append((far, None if not readable else 1 / sum(1 / v for v in ohms) if all(ohms) else 0.0,
+                            refs, []))
+        return ways_on[net]
+
+    def path(start, end, kind, low):
+        """The shortest way from *start* to *end* of that kind: "fixed", "switched" (a switch is in
+        it) or "unreadable" (no switch, and a resistor whose value cannot be read)."""
+        # a switched one may be half of a parallel terminator (240 ohms)
+        high = 250 if kind == "switched" else 150
+        queue = deque([(start, 0.0, [], [], {start}, [])])
+        reached = set()  # a net is entered once for each resistance on the way to it
+        while queue:
+            net, total, resistors, switches, seen, unreadable = queue.popleft()
+            for far, ohms, more, by in steps(net):
+                if (far in seen or (by and kind != "switched") or (ohms is None and kind != "unreadable")
+                        or total + (ohms or 0.0) > high):
+                    continue
+                # both sides of a terminator can go through one switch or header
+                way = (total + (ohms or 0.0), resistors + more, switches + [s for s in by if s not in switches])
+                odd = unreadable + (more if ohms is None else [])
+                if far == end:
+                    if odd or (way[0] >= low and bool(way[2]) == (kind == "switched")
+                               and kind != "unreadable"):
+                        return [r for r in way[1] if ctx.parsed_values.get(r) != 0], way[2], odd
+                    continue
+                state = (far, round(way[0], 3), bool(way[2]), bool(odd))
+                if len(seen) < 5 and state not in reached and series_net(far, kind):
+                    reached.add(state)
+                    queue.append((far, *way, seen | {far}, odd))
+        return None
+
+    # 60 ohms stands for both ends of a bus; straight across the transceiver's own lines it is
+    # left to the caller, which asks for 120
+    pairs = [(canh_net, canl_net, 100)]
+    for p in ctx.nets.get(canh_net, {}).get("pins", []):
+        if ctx.comp_lookup.get(p["component"], {}).get("type") in ("inductor", "filter", "ferrite_bead"):
+            nets = nets_of(p["component"])
+            if len(nets) == 4 and canl_net in nets:
+                pairs.append((*(n for n in nets if n not in (canh_net, canl_net)), 50))
+    for kind in ("fixed", "switched", "unreadable"):
+        for a, b, low in pairs:
+            found = path(a, b, kind, low)
+            if found:
+                return found
+    return None
 
 
 def get_components_by_type(

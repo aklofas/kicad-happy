@@ -36,7 +36,7 @@ except ImportError:
 
 from domain_detectors import _VREF_IC_KEYWORDS, is_single_supply_lvc
 from detector_helpers import (
-    CAN_H_PIN_NAMES, CAN_L_PIN_NAMES, can_split_termination, get_components_by_type,
+    CAN_TRANSCEIVER_KEYWORDS, can_other_termination, can_pin_pair, can_split_termination, get_components_by_type,
     get_pin_net, get_unique_ics, index_two_pin_components, is_addressable_led, is_fitted, is_led_rail,
     led_forward_voltage, led_string, match_ic_keywords, part_label, rail_behind_bridged_jumper,
     symbol_name,
@@ -1416,15 +1416,6 @@ _SPI_IC_KEYWORDS = (
 )
 _SPI_CS_NAMES = ('CS', 'SS', 'NSS', 'SPI_CS', 'SPI_SS', 'CSN', 'NCS', 'CE0', 'CE1')
 
-_CAN_IC_KEYWORDS = (
-    'mcp2515', 'mcp2551', 'mcp2562', 'mcp25625',
-    'sn65hvd', 'sn65hvd230', 'sn65hvd231', 'sn65hvd232',
-    'tja1', 'tja1050', 'tja1051', 'tja1040', 'tja1042', 'tja1043',
-    'iso1050', 'iso1042',
-    'max3', 'max33',
-    'adm3053',
-)
-
 _USB_DP_NAMES = ('D+', 'DP', 'USB_DP', 'USB_D+', 'USBDP', 'D_P')
 _USB_DM_NAMES = ('D-', 'DM', 'USB_DM', 'USB_D-', 'USBDM', 'D_N')
 
@@ -1562,17 +1553,14 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
 
     can_transceivers = []
     for ic in get_unique_ics(ctx):
-        if is_fitted(ic) and match_ic_keywords(ic, _CAN_IC_KEYWORDS):
+        if is_fitted(ic) and match_ic_keywords(ic, CAN_TRANSCEIVER_KEYWORDS):
             ref = ic['reference']
-            canh = get_pin_net(ctx, ref, CAN_H_PIN_NAMES)
-            canl = get_pin_net(ctx, ref, CAN_L_PIN_NAMES)
-            if canh or canl:
-                can_transceivers.append({'ref': ref, 'label': part_label(ic), 'canh': canh, 'canl': canl})
+            pair = can_pin_pair(ctx, ref)
+            if pair:
+                can_transceivers.append({'ref': ref, 'label': part_label(ic), 'canh': pair[0], 'canl': pair[1]})
 
     for xcvr in can_transceivers:
         canh, canl = xcvr['canh'], xcvr['canl']
-        if not canh or not canl:
-            continue
         term_found = False
         unfitted = None
         for rref in net_to_resistors.get(canh, []):
@@ -1594,7 +1582,42 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
                 term_found = True
             elif split:
                 unfitted = unfitted or split[1]
-        if not term_found:
+        other = None if term_found else can_other_termination(ctx, canh, canl)
+        if other and other[1]:
+            resistors, switches = ' + '.join(other[0]), ' and '.join(other[1])
+            closed = f'{switches} {"is" if len(other[1]) == 1 else "are"} closed'
+            findings.append(make_finding(
+                detector='validate_can_bus', rule_id='PR-003', category='protocol_integrity',
+                summary=f'CAN transceiver {xcvr["ref"]}: terminator {resistors} is in circuit only when {closed}',
+                description=(f'CAN transceiver {xcvr["ref"]} ({xcvr["label"]}): terminator {resistors} between CANH ({canh}) '
+                             f'and CANL ({canl}) is in circuit only when {closed}. A bus needs 120R at each '
+                             f'end and none at a node in the middle.'),
+                severity='info', confidence='deterministic', evidence_source='topology',
+                components=[xcvr['ref']], nets=[canh, canl],
+                recommendation=(f'Close {switches} if this node is at a bus end, and leave '
+                                f'{"it" if len(other[1]) == 1 else "them"} open otherwise.'),
+                standard_ref='ISO 11898-2 section 7.3', impact='An unterminated bus end causes reflections and communication errors',
+                provenance=make_provenance('pr_can_spec', 'deterministic'),
+                source=ctx.source, schema_era="v3.0"))
+        elif other and other[2]:
+            resistors, unread = ' + '.join(other[0]), ' + '.join(other[2])
+            values = ', '.join(dict.fromkeys(v for r in other[2] if (v := ctx.comp_lookup[r].get('value'))))
+            unread += f' {"has" if len(other[2]) == 1 else "have"} no readable value' + (f' ({values})' if values else '')
+            check = (f'{other[0][0]} is 120R' if len(other[0]) == 1
+                     else f'{" and ".join(other[0])} make 120R between CANH and CANL')
+            findings.append(make_finding(
+                detector='validate_can_bus', rule_id='PR-003', category='protocol_integrity',
+                summary=f'CAN transceiver {xcvr["ref"]}: terminator {unread}',
+                description=(f'CAN transceiver {xcvr["ref"]} ({xcvr["label"]}): {resistors} between CANH ({canh}) and '
+                             f'CANL ({canl}) sits where a terminator does, but {unread}, so the termination was '
+                             f'not checked. A bus needs 120R at each end and none at a node in the middle.'),
+                severity='info', confidence='deterministic', evidence_source='topology',
+                components=[xcvr['ref']], nets=[canh, canl],
+                recommendation=f'Check that {check}.',
+                standard_ref='ISO 11898-2 section 7.3', impact='A wrong terminator value causes reflections and communication errors',
+                provenance=make_provenance('pr_can_spec', 'deterministic'),
+                source=ctx.source, schema_era="v3.0"))
+        elif not term_found and not other:
             # Only bus-end nodes carry a terminator, and it may sit in the cable or connector
             option = f' {unfitted} is placed but not fitted.' if unfitted else ''
             findings.append(make_finding(
@@ -1605,7 +1628,7 @@ def validate_can_bus(ctx: AnalysisContext) -> list[dict]:
                              f'shared midpoint). A bus needs 120R at each end; a node in the middle of the bus, '
                              f'or one terminated in the cable, has none on the board.{option}'),
                 severity='info', confidence='deterministic', evidence_source='topology',
-                components=[xcvr['ref']], nets=[n for n in [canh, canl] if n],
+                components=[xcvr['ref']], nets=[canh, canl],
                 recommendation=f'Fit 120R between {canh} and {canl} if this node is at a bus end.',
                 fix_params={'type': 'add_component', 'components': [{'type': 'resistor', 'value': '120', 'net_from': canh, 'net_to': canl}], 'basis': 'ISO 11898 requires 120R termination at each bus end'},
                 standard_ref='ISO 11898-2 section 7.3', impact='An unterminated bus end causes reflections and communication errors',

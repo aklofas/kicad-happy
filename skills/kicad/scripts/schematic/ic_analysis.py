@@ -4,7 +4,7 @@ from __future__ import annotations
 from kicad_types import (
     AnalysisContext,
 )
-from detector_helpers import is_fitted
+from detector_helpers import CAN_TRANSCEIVER_KEYWORDS, is_fitted
 from kicad_core.coords import to_iu
 from kicad_core.netnames import unbracket
 from schematic.connectivity import (
@@ -106,8 +106,8 @@ _IC_VALUE_KEYWORDS = [
     (("cd4", "hef4", "mc14"), "logic IC (CMOS)"),
     # Communication
     (("max232", "max3232", "sp3232"), "RS-232 transceiver"),
+    (CAN_TRANSCEIVER_KEYWORDS, "CAN transceiver"),  # before the RS-485 parts that share the SN65HVD stem
     (("max485", "max3485", "sn65hvd", "thvd1", "isl317"), "RS-485 transceiver"),
-    (("mcp2515", "mcp2551", "mcp2562", "sn65hvd23", "tja1"), "CAN transceiver"),
     (("cp2102", "ch340", "ft232", "ft2232", "pl2303", "ch9102"), "USB-UART bridge"),
     (("usb3300", "usb3320", "usb2514", "tusb"), "USB IC"),
     (("lan87", "lan91", "lan8720", "lan8710", "ksz", "dp83", "rtl81", "ip101"), "Ethernet PHY"),

@@ -7,10 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 from kicad_types import build_analysis_context  # noqa: E402
-from detector_helpers import can_line  # noqa: E402
+from detector_helpers import can_line, can_other_termination, can_pin_pair  # noqa: E402
 from schematic.net_analysis import (  # noqa: E402
     _analyze_bus_protocols, _detect_can_buses, _detect_differential_pairs, _detect_i2c_buses, _detect_spi_buses,
     _map_power_domains, can_bus_pairs)
+from schematic.ic_analysis import classify_ic_pinout_role  # noqa: E402
 from schematic.system_analyses import analyze_protocol_compliance  # noqa: E402
 from validation_detectors import validate_can_bus  # noqa: E402
 
@@ -237,8 +238,12 @@ class CanTerminationPerBus(unittest.TestCase):
         x1 = _comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
         nets = {"CAN_P": [("U7", "7", "CANH", "bidirectional"), ("R1", "1", "~", "passive")],
                 "CAN_N": [("U7", "6", "CANL", "bidirectional"), ("R1", "2", "~", "passive")]}
-        _, findings = _can_findings([x1, _res("R1", "see note")], nets)
+        comps = [x1, _res("R1", "see note")]
+        _, findings = _can_findings(comps, nets)
         self.assertFalse(findings[0]["has_termination"])
+        # nor is it evidence that a terminator is missing
+        (f,) = _pr003(comps, nets)
+        self.assertEqual(f["summary"], "CAN transceiver U7: terminator R1 has no readable value (see note)")
 
     def test_unannotated_resistors_are_read_by_their_own_value(self):
         x1 = _comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
@@ -376,6 +381,293 @@ class CanSplitTermination(unittest.TestCase):
         term, _ = _can_findings(comps, nets)
         self.assertEqual(term["CAN_H"], "120\u03a9 (R1)")
         self.assertEqual(_pr003(comps, nets), [])
+
+
+class CanTransceiverList(unittest.TestCase):
+    """The bus list and PR-003 read one list of CAN transceivers."""
+
+    def _outputs(self, value):
+        """(a bus entry, a PR-003 record) for a part of that number with CANH / CANL pins."""
+        x = _comp("U7", "ic", value, f"custom:{value}", CAN_XCVR)
+        nets = {"BUS_A": [("U7", "7", "CANH", "bidirectional"), ("J1", "1", "1", "passive")],
+                "BUS_B": [("U7", "6", "CANL", "bidirectional"), ("J1", "2", "2", "passive")]}
+        comps = [x, _header("J1", 2)]
+        return bool(_detect_can_buses(_ctx(comps, nets))), bool(_pr003(comps, nets))
+
+    def test_can_transceivers_are_in_both_outputs(self):
+        for value in ("TCAN332", "MCP2557FD", "ISOW1044", "MCP2542FD", "TJA1051T", "TJA1145", "TJA1462",
+                      "SN65HVD230", "SN65HVD251", "SN65HVD1050", "SN65HVDA1040A", "SN65HVDA541", "MAX3051", "MAX33041E", "MAX33042E", "MAX33053E", "MCP25625", "NCV7341",
+                      "ADM3053", "SIT1050T", "ATA6561"):
+            self.assertEqual(self._outputs(value), (True, True), value)
+
+    def test_other_buses_are_in_neither(self):
+        # LIN, FlexRay, Ethernet PHY, RS-485 and USB parts that share a stem with a CAN family
+        for value in ("TJA1021", "TJA1027", "TJA1080", "TJA1103", "TJA1100HNZ", "MAX3485", "MAX3301E", "MAX305CPE",
+                      "SN65HVD75", "SN65HVD10", "SN65HVD23", "SIT1021QT"):
+            self.assertEqual(self._outputs(value), (False, False), value)
+
+
+    def test_the_pinout_label_follows_the_list(self):
+        for value, label in (("TJA1051T", "CAN transceiver"), ("SN65HVD230", "CAN transceiver"),
+                             ("TCAN332", "CAN transceiver"), ("SN65HVD75", "RS-485 transceiver"),
+                             ("TJA1021", ""), ("TJA1103", "")):
+            self.assertEqual(classify_ic_pinout_role(f"custom:{value}", value, ""), label, value)
+
+
+class CanPinsThatReachNothing(unittest.TestCase):
+    def _alone(self, label_type=None, no_connect=False):
+        x = _comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
+        ctx = _ctx([x], {"BUS_A": [("U7", "7", "CANH", "bidirectional")],
+                         "BUS_B": [("U7", "6", "CANL", "bidirectional")]})
+        for name in ("BUS_A", "BUS_B"):
+            ctx.nets[name]["labels"] = [{"type": label_type, "name": name}] if label_type else []
+            ctx.nets[name]["no_connect"] = no_connect
+        return ctx
+
+    def test_a_pin_whose_net_leaves_the_sheet_by_a_label_is_a_bus(self):
+        for kind in ("hierarchical_label", "global_label"):
+            self.assertEqual(can_pin_pair(self._alone(kind), "U7"), ("BUS_A", "BUS_B"), kind)
+
+    def test_a_pin_alone_or_with_a_local_label_is_no_bus(self):
+        self.assertIsNone(can_pin_pair(self._alone(), "U7"))
+        self.assertIsNone(can_pin_pair(self._alone("label"), "U7"))
+
+    def test_an_unconnected_transceiver_needs_no_terminator(self):
+        ctx = self._alone(no_connect=True)
+        self.assertIsNone(can_pin_pair(ctx, "U7"))
+        self.assertEqual(validate_can_bus(ctx), [])
+
+    def test_a_line_that_reaches_nothing_needs_no_terminator(self):
+        self.assertEqual(validate_can_bus(self._alone()), [])
+        self.assertEqual(validate_can_bus(self._alone("label")), [])
+        self.assertEqual(len(validate_can_bus(self._alone("global_label"))), 1)
+
+    def test_both_bus_pins_on_one_net_get_no_record(self):
+        x = _comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
+        nets = {"BUS": [("U7", "7", "CANH", "bidirectional"), ("U7", "6", "CANL", "bidirectional")]}
+        self.assertEqual(_pr003([x], nets), [])
+
+
+def _header(ref, pins, ctype="connector", value="Conn"):
+    return _comp(ref, ctype, value, "Connector:" + value, [(str(n), str(n), "passive") for n in range(1, pins + 1)])
+
+
+def _p(ref, pin):
+    return (ref, pin, "", "passive")
+
+
+class CanOtherTermination(unittest.TestCase):
+    """A terminator that is not one resistor or a plain split pair across the transceiver's lines."""
+
+    def _run(self, parts, nets):
+        """Findings with *nets* added to a transceiver's CAN_H and CAN_L."""
+        x = _comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
+        full = dict(nets)
+        full["CAN_H"] = [("U7", "7", "CANH", "bidirectional")] + nets.get("CAN_H", [])
+        full["CAN_L"] = [("U7", "6", "CANL", "bidirectional")] + nets.get("CAN_L", [])
+        for line in ("CAN_H", "CAN_L"):  # to the bus
+            full[line].append(_p("J9", line))
+        return _pr003([x, _comp("J9", "connector", "Bus", "Connector:Bus",
+                                [("CAN_H", "", "passive"), ("CAN_L", "", "passive")]
+                                + [(str(n), "", "passive") for n in range(8)])] + parts, full)
+
+    def _switched(self, parts, nets, resistors, closed):
+        (f,) = self._run(parts, nets)
+        self.assertEqual(f["summary"],
+                         f"CAN transceiver U7: terminator {resistors} is in circuit only when {closed} closed")
+        self.assertEqual((f["severity"], f["nets"], f["components"]), ("info", ["CAN_H", "CAN_L"], ["U7"]))
+        self.assertNotIn("fix_params", f)
+        return f
+
+    def _none(self, parts, nets):
+        (f,) = self._run(parts, nets)
+        self.assertEqual(f["summary"], "CAN transceiver U7: no termination found on this board")
+
+    def test_resistor_behind_a_jumper_switch_or_header(self):
+        nets = {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("S1", "1")], "CAN_L": [_p("S1", "2")]}
+        for kind in ("jumper", "switch", "connector"):
+            f = self._switched([_res("R1", "120"), _header("S1", 2, kind)], nets, "R1", "S1 is")
+            self.assertEqual(f["recommendation"],
+                             "Close S1 if this node is at a bus end, and leave it open otherwise.")
+
+    def test_split_pair_with_a_jumper_in_the_middle(self):
+        self._switched([_res("R1", "60"), _res("R2", "60"), _header("JP1", 2, "jumper")],
+                       {"CAN_H": [_p("R1", "1")], "A": [_p("R1", "2"), _p("JP1", "1")],
+                        "B": [_p("JP1", "2"), _p("R2", "1")], "CAN_L": [_p("R2", "2")]}, "R1 + R2", "JP1 is")
+
+    def test_split_pair_with_a_jumper_on_each_line(self):
+        f = self._switched([_res("R1", "60"), _res("R2", "60"), _cap("C1"), _header("JP1", 2, "jumper"),
+                            _header("JP2", 2, "jumper")],
+                           {"CAN_H": [_p("JP1", "1")], "A": [_p("JP1", "2"), _p("R1", "1")],
+                            "MID": [_p("R1", "2"), _p("R2", "2"), _p("C1", "1")], "GND": [_p("C1", "2")],
+                            "B": [_p("R2", "1"), _p("JP2", "2")], "CAN_L": [_p("JP2", "1")]},
+                           "R1 + R2", "JP1 and JP2 are")
+        self.assertEqual(f["recommendation"],
+                         "Close JP1 and JP2 if this node is at a bus end, and leave them open otherwise.")
+
+    def test_both_sides_through_one_two_pole_switch(self):
+        self._switched([_res("R1", "60"), _res("R2", "60"), _header("SW1", 8, "switch")],
+                       {"CAN_H": [_p("SW1", "1")], "A": [_p("SW1", "8"), _p("R1", "1")],
+                        "MID": [_p("R1", "2"), _p("R2", "2")],
+                        "B": [_p("R2", "1"), _p("SW1", "7")], "CAN_L": [_p("SW1", "2")]}, "R1 + R2", "SW1 is")
+
+    def test_parallel_resistors_behind_a_jumper(self):
+        self._switched([_res("R1", "240"), _res("R2", "240"), _header("JP1", 2, "jumper")],
+                       {"CAN_H": [_p("JP1", "1")], "A": [_p("JP1", "2"), _p("R1", "1"), _p("R2", "1")],
+                        "CAN_L": [_p("R1", "2"), _p("R2", "2")]}, "R1 + R2", "JP1 is")
+
+    def test_split_pair_with_a_jumper_on_its_midpoint_is_always_in(self):
+        self.assertEqual(self._run(
+            [_res("R1", "60"), _res("R2", "60"), _header("JP1", 2, "jumper")],
+            {"CAN_H": [_p("R1", "1")], "MID": [_p("R1", "2"), _p("R2", "2"), _p("JP1", "1")],
+             "VREF_OUT": [_p("JP1", "2")], "CAN_L": [_p("R2", "1")]}), [])
+
+    def _choke(self, far, parts):
+        choke = _header("L1", 4, "inductor")
+        nets = {"CAN_H": [_p("L1", "1")], "CAN_L": [_p("L1", "4")], "CON_H": [_p("L1", "2"), _p("J1", "1")],
+                "CON_L": [_p("L1", "3"), _p("J1", "2")]}
+        for net, pins in far.items():
+            nets[net] = nets.get(net, []) + pins
+        return [choke, _header("J1", 10)] + parts, nets
+
+    def test_terminator_beyond_a_common_mode_choke_is_one(self):
+        for value in ("120", "60"):  # 60 ohms: both ends of the bus on one board
+            self.assertEqual(self._run(*self._choke({"CON_H": [_p("R1", "1")], "CON_L": [_p("R1", "2")]},
+                                                    [_res("R1", value)])), [], value)
+
+    def test_split_pair_beyond_a_choke_is_a_terminator(self):
+        self.assertEqual(self._run(*self._choke(
+            {"CON_H": [_p("R1", "1")], "MID": [_p("R1", "2"), _p("R2", "2"), _p("C1", "1")],
+             "GND": [_p("C1", "2")], "CON_L": [_p("R2", "1")]},
+            [_res("R1", "60"), _res("R2", "60"), _cap("C1")])), [])
+
+    def test_jumpered_terminator_beyond_a_choke_is_switched(self):
+        self._switched(*self._choke({"CON_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("JP1", "1")],
+                                     "CON_L": [_p("JP1", "2")]},
+                                    [_res("R1", "120"), _header("JP1", 2, "jumper")]), "R1", "JP1 is")
+
+    def test_choke_with_no_terminator_beyond_it(self):
+        self._none(*self._choke({}, []))
+
+    def test_resistor_to_a_bus_connector_is_no_terminator(self):
+        self._none([_res("R1", "120"), _header("J1", 10)],
+                   {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("J1", "5")], "CAN_L": [_p("J1", "6")]})
+
+    def test_jumper_that_does_not_reach_the_other_line(self):
+        self._none([_res("R1", "120"), _header("JP1", 2, "jumper")],
+                   {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("JP1", "1")], "GND": [_p("JP1", "2")]})
+        self._none([_res("R1", "120"), _header("JP1", 2, "jumper")],
+                   {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("JP1", "1")], "SENSE": [_p("JP1", "2")]})
+
+    def test_net_with_another_signal_is_not_followed(self):
+        self._none([MCU, _res("R1", "120"), _header("JP1", 2, "jumper")],
+                   {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("JP1", "1"), _p("U1", "1")],
+                    "CAN_L": [_p("JP1", "2")]})
+
+    def test_resistors_to_ground_through_jumpers_are_no_terminator(self):
+        self._none([_res("R1", "60"), _res("R2", "60"), _header("JP1", 2, "jumper")],
+                   {"CAN_H": [_p("R1", "1")], "GND": [_p("R1", "2"), _p("JP1", "1")],
+                    "T": [_p("JP1", "2"), _p("R2", "1")], "CAN_L": [_p("R2", "2")]})
+
+    def test_values_that_do_not_terminate(self):
+        for value in ("0", "47", "10k", "DNF"):
+            self._none([_res("R1", value), _header("JP1", 2, "jumper")],
+                       {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("JP1", "1")], "CAN_L": [_p("JP1", "2")]})
+        for value in ("0R", "10k"):
+            self._none([_res("R1", value)], {"CAN_H": [_p("R1", "1")], "CAN_L": [_p("R1", "2")]})
+
+    def _unreadable(self, parts, nets, terminator, check):
+        (f,) = self._run(parts, nets)
+        self.assertEqual(f["summary"], f"CAN transceiver U7: terminator {terminator}")
+        self.assertEqual(f["recommendation"], check)
+        self.assertEqual((f["severity"], f["confidence"], f["nets"], f["components"]),
+                         ("info", "deterministic", ["CAN_H", "CAN_L"], ["U7"]))
+        self.assertNotIn("fix_params", f)
+
+    def test_unreadable_resistor_in_a_terminators_place_is_named(self):
+        odd = "0603WAF604JT5E"
+        both = "Check that R1 and R2 make 120R between CANH and CANL."
+        split = {"CAN_H": [_p("R1", "1")], "MID": [_p("R1", "2"), _p("R2", "2"), _p("C1", "1")],
+                 "GND": [_p("C1", "2")], "CAN_L": [_p("R2", "1")]}
+        across = {"CAN_H": [_p("R1", "1")], "CAN_L": [_p("R1", "2")]}
+        self._unreadable([_res("R1", "R_1206_120")], across, "R1 has no readable value (R_1206_120)",
+                         "Check that R1 is 120R.")
+        self._unreadable([_res("R1", "")], across, "R1 has no readable value", "Check that R1 is 120R.")
+        self._unreadable([_res("R1", odd), _res("R2", odd), _cap("C1")], split,
+                         f"R1 + R2 have no readable value ({odd})", both)
+        # one leg can be read
+        self._unreadable([_res("R1", odd), _res("R2", "60.4"), _cap("C1")], split,
+                         f"R1 has no readable value ({odd})", both)
+        # 0 ohm links in the lines are no part of the terminator
+        linked = {"CAN_H": [_p("R3", "1")], "A": [_p("R3", "2"), _p("R1", "1")], "MID": split["MID"],
+                  "GND": split["GND"], "B": [_p("R2", "1"), _p("R4", "1")], "CAN_L": [_p("R4", "2")]}
+        self._unreadable([_res("R1", odd), _res("R2", odd), _cap("C1"), _res("R3", "0R"), _res("R4", "0R")],
+                         linked, f"R1 + R2 have no readable value ({odd})", both)
+
+    def test_unreadable_resistor_elsewhere_does_not_hide_the_record(self):
+        odd = "0603WAF604JT5E"
+        for parts, mid in (([], []), ([_header("J1", 2)], [_p("J1", "1")]), ([_res("R3", "10k")], [_p("R3", "1")]),
+                           ([MCU], [_p("U1", "1")])):
+            nets = {"CAN_H": [_p("R1", "1")], "MID": [_p("R1", "2"), _p("R2", "2")] + mid, "CAN_L": [_p("R2", "1")]}
+            if not mid:  # the other leg says that it is no terminator
+                self._none([_res("R1", odd), _res("R2", "10k")], nets)
+            else:
+                self._none([_res("R1", odd), _res("R2", odd)] + parts, nets)
+        self._none([_res("R1", odd)], {"CAN_H": [_p("R1", "1")], "GND": [_p("R1", "2")]})
+        self._none([dict(_res("R1", odd), dnp=True)], {"CAN_H": [_p("R1", "1")], "CAN_L": [_p("R1", "2")]})
+
+    def test_midpoint_on_the_reference_pin_may_be_named_like_a_rail(self):
+        x = _comp("U7", "ic", "SN65HVD230", "Interface_CAN_LIN:SN65HVD230", CAN_XCVR + [("5", "VREF", "output")])
+        nets = {"CAN_H": [("U7", "7", "CANH", "bidirectional"), _p("R1", "1")],
+                "CAN_L": [("U7", "6", "CANL", "bidirectional"), _p("R2", "1")]}
+        ref = ("U7", "5", "VREF", "output")
+        for name, pins, credited in (("2Vref", [ref], True), ("+3V3", [], False),
+                                     ("+3V3", [ref, _p("U1", "1")], False)):
+            for value in ("60", "0603WAF604JT5E"):
+                got = _pr003([x, MCU, _res("R1", value), _res("R2", value)],
+                             {**nets, name: [_p("R1", "2"), _p("R2", "2")] + pins})
+                self.assertEqual(any("no termination" in f["summary"] for f in got), not credited, (name, value))
+                self.assertEqual(len(got), 0 if credited and value == "60" else 1, (name, value))
+
+    def test_terminator_behind_0_ohm_links_is_one(self):
+        self.assertEqual(self._run([_res("R1", "120"), _res("R3", "0R")],
+                                   {"CAN_H": [_p("R3", "1")], "A": [_p("R3", "2"), _p("R1", "1")],
+                                    "CAN_L": [_p("R1", "2")]}), [])
+
+    def test_series_resistors_to_a_small_bus_connector_are_no_terminator(self):
+        for value in ("33", "47"):
+            for pins in (2, 4):
+                self._none([_res("R1", value), _res("R2", value), _header("J1", pins)],
+                           {"CAN_H": [_p("R1", "1")], "A": [_p("R1", "2"), _p("J1", "1")],
+                            "B": [_p("R2", "2"), _p("J1", "2")], "CAN_L": [_p("R2", "1")]})
+
+    def test_a_choke_of_another_pair_leads_nowhere(self):
+        self._none([_header("L1", 4, "inductor"), _res("R1", "120")],
+                   {"CAN_H": [_p("L1", "1")], "SIG": [_p("L1", "4")], "CON_H": [_p("L1", "2"), _p("R1", "1")],
+                    "CON_L": [_p("L1", "3"), _p("R1", "2")]})
+
+    def test_a_large_switch_is_searched_once(self):
+        """40 pins, 38 of them free: every order of the free pins would be a way of its own."""
+        nets = {f"N{i}": [_p("SW1", str(i))] for i in range(3, 41)}
+        nets.update(CAN_H=[_p("SW1", "1")], CAN_L=[_p("SW1", "2")])
+        entered = []
+
+        class Nets(dict):
+            def get(self, key, default=None):
+                entered.append(key)
+                return super().get(key, default)
+
+        x = _comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)
+        nets["CAN_H"].append(("U7", "7", "CANH", "bidirectional"))
+        nets["CAN_L"].append(("U7", "6", "CANL", "bidirectional"))
+        ctx = _ctx([x, _header("SW1", 40, "switch")], nets)
+        ctx.nets = Nets(ctx.nets)
+        self.assertIsNone(can_other_termination(ctx, "CAN_H", "CAN_L"))
+        self.assertLess(len(entered), 2000)
+
+    def test_unfitted_resistor_behind_a_jumper_is_no_terminator(self):
+        self._none([dict(_res("R1", "120"), dnp=True), _header("JP1", 2, "jumper")],
+                   {"CAN_H": [_p("R1", "1")], "T": [_p("R1", "2"), _p("JP1", "1")], "CAN_L": [_p("JP1", "2")]})
 
 
 class CanNumberedLineNames(unittest.TestCase):
@@ -609,9 +901,9 @@ class CanTransceiverOnUnnamedNets(unittest.TestCase):
 
 class CanNoTerminatorOnBoard(unittest.TestCase):
     def test_transceiver_without_a_terminator_gets_an_info_note(self):
-        nets = {"CAN_H": [("U7", "7", "CANH", "bidirectional")],
-                "CAN_L": [("U7", "6", "CANL", "bidirectional")]}
-        comps = [_comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR)]
+        nets = {"CAN_H": [("U7", "7", "CANH", "bidirectional"), _p("J1", "1")],
+                "CAN_L": [("U7", "6", "CANL", "bidirectional"), _p("J1", "2")]}
+        comps = [_comp("U7", "ic", "MCP2562", "Interface_CAN_LIN:MCP2562", CAN_XCVR), _header("J1", 2)]
         (f,) = _pr003(comps, nets)
         self.assertEqual(f["severity"], "info")
         self.assertEqual(f["summary"], "CAN transceiver U7: no termination found on this board")

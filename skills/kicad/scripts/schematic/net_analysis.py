@@ -8,7 +8,7 @@ from kicad_types import (
 from kicad_core.classify import classify_ic_function
 from kicad_core.coords import to_iu
 from detector_helpers import (
-    _CAN_NUMBERED_LINE, can_line, can_pin_pair, can_split_termination, differential_i2c_net, is_fitted, is_protection_part, not_i2c_despite_name, rail_behind_bridged_jumper,
+    CAN_TRANSCEIVER_KEYWORDS, _CAN_NUMBERED_LINE, can_line, can_pin_pair, can_split_termination, differential_i2c_net, is_fitted, is_protection_part, not_i2c_despite_name, rail_behind_bridged_jumper,
 )
 from kicad_core.sexp import unescape_string
 from kicad_core.values import component_value
@@ -1285,16 +1285,6 @@ def _detect_can_buses(ctx: AnalysisContext) -> list[dict]:
     parsed_values = ctx.parsed_values
 
     can_keywords = ("can_tx", "can_rx", "cantx", "canrx", "canh", "canl", "can_h", "can_l")
-    # SN65HVD2xx/10xx are CAN; SN65HVD7x are RS-485 -- use specific prefixes
-    can_transceiver_kw = ("sn65hvd2", "sn65hvd10", "mcp2551", "mcp2562", "mcp251",
-                          "tja10", "tja11", "iso1050", "max3051", "ata6561",
-                          "mcp2561", "iso1042",
-                          # TI TCAN33x / TCAN34xx / TCAN10xx / TCAN14xx and ISO1044
-                          "tcan33", "tcan34", "tcan10", "tcan14", "iso1044",
-                          # Microchip MCP2542FD / MCP2544FD / MCP2558FD, onsemi NCV734x
-                          "mcp2542", "mcp2544", "mcp2558", "ncv734",
-                          # NXP TJA14xx, Infineon TLE925x, ADI ADM305x, SIT1042 / SIT1050
-                          "tja14", "tle925", "adm305", "sit104", "sit105")
     can_nets_found = {}
     for net_name, net_info in nets.items():
         nu = net_name.upper()
@@ -1317,7 +1307,7 @@ def _detect_can_buses(ctx: AnalysisContext) -> list[dict]:
             continue
         val = comp.get("value", "").lower()
         lib = comp.get("lib_id", "").lower()
-        if any(k in val or k in lib for k in can_transceiver_kw):
+        if any(k in val or k in lib for k in CAN_TRANSCEIVER_KEYWORDS):
             ref = comp["reference"]
             pair = can_pin_pair(ctx, ref)
             if pair and pair in bare_bus.values():

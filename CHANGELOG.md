@@ -135,6 +135,12 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A net with a UART word of its own in its name (`UART1_TX`, `RXD0`) is no longer read as SDA or SCL from a multi-function pin (`PB6/SCL1/TX1`).
 - `SDATA` nets and pins are no longer read as an I2C SDA line, unless the net's name also says I2C.
 - A net with I2C in its name but not SDA or SCL is now also listed as an I2C line when the name has the word `SDIN` or `SDIO` (`I2C_SDIO`), when it ends in `I2C_D` or `I2C_C`, with or without a number (`I2C1_D`, `I2C_0C`), or when it is wired to a channel pin (`SD0`, `SC0`) of a part that has both pins of that channel, as an I2C multiplexer does.
+- LIN transceivers (TJA1021, TJA1027), FlexRay transceivers (TJA1080), automotive Ethernet PHYs (TJA1103) and the RS-485 parts SN65HVD10 and SN65HVD20 to SN65HVD24 are no longer listed as CAN transceivers, also not in `ic_pin_analysis`, where TCAN, ISO104x, SN65HVD23x and other parts of the list now have that label.
+- The CAN bus list and PR-003 (CAN termination) recognise the same transceivers. PR-003 now also covers, among others, the TCAN33x, TCAN10xx and TCAN14xx, MCP2542FD, MCP2557FD, MCP2561, ISO1044 and ISOW1044, TJA14xx, ATA6561 and NCV734x families, and the bus list the MCP2557FD and ISOW1044.
+- PR-003 says so when a CAN terminator is in circuit only while a jumper, switch or small header is closed, and names the resistors and the jumper; it said that no termination was found. It no longer reports a missing terminator when one sits beyond a common-mode choke or 0 ohm links, or when a split pair has a jumper or a link on its midpoint, nor for a transceiver whose CANH or CANL is not connected.
+- When the value of the resistor in the place of a CAN terminator that is always in circuit cannot be read (`R_1206_120`, an order code), PR-003 names the resistor and asks for a check; it said that no termination was found.
+- PR-003's "no termination found" says so when a bus line leaves, by a global or hierarchical label, a sheet that was read without the rest of its project.
+- A CAN transceiver on a sub-sheet read alone is listed as a bus when its CANH and CANL nets leave the sheet by a global or hierarchical label.
 
 ## v3.0.3 — 2026-12-19
 

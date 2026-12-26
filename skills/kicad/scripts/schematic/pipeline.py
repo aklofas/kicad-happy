@@ -1652,6 +1652,26 @@ def _qualify_absence_findings(result: dict, schematic_path: str) -> None:
             finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
 
 
+_LINE_LEAVES = (" A bus line leaves this sheet by a label and only this sheet was read, so the terminator may "
+                "be on another sheet.")
+
+
+def _note_can_line_leaving_sheet(result: dict, schematic_path: str) -> None:
+    """PR-003's "no termination found" says so when a bus line leaves, by a global or hierarchical
+    label, a sheet that was read without the rest of its project.  Mutates *result*."""
+    if len(result.get("sheets") or result.get("sheet_files") or []) > 1 or not (
+            result.get("hierarchy_warning") or _incomplete_legacy_read(result, schematic_path)[1]):
+        return
+    nets = result.get("nets") or {}
+    for finding in result.get("findings") or []:
+        # only the record of a missing terminator proposes a part
+        if (finding.get("rule_id") == "PR-003" and finding.get("fix_params")
+                and not finding["description"].endswith(_LINE_LEAVES)
+                and any(label.get("type") in ("global_label", "hierarchical_label")
+                        for net in finding["nets"] for label in (nets.get(net) or {}).get("labels") or [])):
+            finding["description"] += _LINE_LEAVES
+
+
 _SHORT_NET_NAME = re.compile(r"\$\{SHORT_NET_NAME\(([^(){}]+)\)\}")
 
 
@@ -1841,6 +1861,7 @@ def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecyc
 
     # Before the filters and the rollups below, which count severities and confidences.
     _qualify_absence_findings(result, schematic_path)
+    _note_can_line_leaving_sheet(result, schematic_path)
 
     from output_filters import apply_output_filters
     apply_output_filters(result, stage)
