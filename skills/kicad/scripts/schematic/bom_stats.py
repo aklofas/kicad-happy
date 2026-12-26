@@ -20,7 +20,8 @@ _PACKAGE_FIELDS = ("value", "footprint", "datasheet", "description", "mpn", "man
 def package_fields(components: list[dict]) -> dict[str, dict]:
     """reference -> the merged fields of each multi-unit part: each field from the lowest
     unit that sets it (KiCad's netlist rule). Single-unit symbols are absent; they keep
-    their own fields."""
+    their own fields. "dnp" is set when the reference is one part, each unit placed once
+    from one library symbol: KiCad's BOM marks it DNP when any unit it lists is."""
     by_ref: dict[str, list[dict]] = {}
     for c in components:
         if c["type"] not in _NON_PARTS:
@@ -34,6 +35,9 @@ def package_fields(components: list[dict]) -> dict[str, dict]:
             (c.get("unit") or 1, {f: c[f] for f in _PACKAGE_FIELDS if c.get(f)})
             for c in records)
         out[ref] = {f: merged.get(f, "") for f in _PACKAGE_FIELDS}
+        if ("?" not in ref and len({c.get("unit") or 1 for c in records}) == len(records)
+                and len({c["lib_id"] for c in records}) == 1):
+            out[ref]["dnp"] = any(c["dnp"] for c in records if c["in_bom"])
     return out
 
 
