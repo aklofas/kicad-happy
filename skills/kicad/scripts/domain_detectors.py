@@ -1150,6 +1150,24 @@ RF_ROLE_GAIN_DB = {
 }
 
 
+# The bare chip by its name: ESP32-P4, ESP32-P4NRW32X, ESP32-P4NRWxx(QFN104)
+_ESP32_P4_CHIP = re.compile(r"(?:mcu[-_, ]+)?esp32[-_ ]?p4(?:x|nrw(?:\d+x?|x+))?(?:[-_ ]?\(?qfn-?\d*\)?)?")
+
+
+def _is_esp32_p4_chip(comp: dict) -> bool:
+    """The ESP32-P4 chip, which has no radio; a P4 module or board can carry an ESP32-C6 that has one.
+
+    The first of MPN, value and symbol name that names a radio family decides, but a chip
+    name drawn on the symbol of a P4 module is that module.
+    """
+    symbol = symbol_name(comp.get("lib_id") or "").strip().lower()
+    names = [(comp.get("mpn") or "").strip().lower(), (comp.get("value") or "").strip().lower(), symbol]
+    named = next((n for n in names if any(k in n for k in _WIFI_BLE_KEYWORDS)), "")
+    if not _ESP32_P4_CHIP.fullmatch(named):
+        return False
+    return not re.search(r"esp32[-_ ]?p4", symbol) or bool(_ESP32_P4_CHIP.fullmatch(symbol))
+
+
 def detect_rf_chains(ctx: AnalysisContext) -> list[dict]:
     """Detect RF signal chain components."""
     rf_chains: list[dict] = []
@@ -1188,7 +1206,10 @@ def detect_rf_chains(ctx: AnalysisContext) -> list[dict]:
         "fpc0", "tcd-", "adc-", "bd-", "mdc-",
     )
     rf_power_detector_keywords = (
-        "ltc559", "ad836", "hmc10", "hmc61", "hmc71",
+        # Not "hmc10": Honeywell's HMC1001, HMC1002 and others are magnetic sensors. Both makers
+        # have an HMC1021, so that one needs Hittite's package suffix
+        "ltc559", "ad836", "hmc1010", "hmc1020", "hmc1021lp", "hmc1021-lp", "hmc1021 lp",
+        "hmc1030", "hmc61", "hmc71",
     )
     rf_freq_multiplier_keywords = (
         "xx1000", "hmc57", "hmc20",
@@ -1216,6 +1237,8 @@ def detect_rf_chains(ctx: AnalysisContext) -> list[dict]:
         # reference designators and get classified as "other"
         if c["type"] in ("ic", "other"):
             role = match_family(c, rf_families)
+            if role == "transceiver" and _is_esp32_p4_chip(c):
+                role = None
         elif c["type"] == "transformer":
             val_lib = (c.get("value", "") + " " + c.get("lib_id", "")).lower()
             if any(k in val_lib for k in ("balun", "bal-", "b0310", "bl14")):
@@ -5860,9 +5883,22 @@ def suggest_certifications(ctx: AnalysisContext, signal_analysis: dict) -> list[
     """
     suggestions: list[dict] = []
 
+    def add_radio(reason, fcc_reason=None, **fields):
+        suggestions.append({"standard": "FCC Part 15", "region": "US",
+                            "reason": fcc_reason or reason, **fields})
+        # The general EMC finding names the EMC Directive, which excludes radio equipment
+        red = "CE RED (Radio Equipment Directive)"
+        suggestions.append({
+            "standard": red, "region": "EU", "reason": reason,
+            "description": f"{red}: {reason}. EMC limits still apply, through Article 3(1)(b) "
+                           "of the directive (2014/53/EU).",
+            **{k: list(v) for k, v in fields.items()}})
+
     # Wireless modules / RF → FCC/CE/IC
     rf_chains = signal_analysis.get("rf_chains", [])
     if rf_chains:
+        found_rf = ("RF transceiver detected" if any(chain.get("transceivers") for chain in rf_chains)
+                    else "RF signal chain detected")
         # Each chain is named by its transceivers, or by its parts when it has none.
         rf_parts: list[str] = []
         for chain in rf_chains[:3]:
@@ -5870,26 +5906,18 @@ def suggest_certifications(ctx: AnalysisContext, signal_analysis: dict) -> list[
             for ref in refs or chain.get("components", []):
                 if ref not in rf_parts:
                     rf_parts.append(ref)
-        suggestions.append({
-            "standard": "FCC Part 15",
-            "region": "US",
-            "reason": f"RF transceiver detected ({len(rf_chains)} chain(s))",
-            "components": rf_parts,
-        })
-        suggestions.append({
-            "standard": "CE RED (Radio Equipment Directive)",
-            "region": "EU",
-            "reason": "RF transceiver detected",
-            "components": list(rf_parts),
-        })
+        add_radio(found_rf, f"{found_rf} ({len(rf_chains)} chain(s))", components=rf_parts)
 
     # WiFi/BT modules, by value or symbol name (the library nickname and a rescue suffix name
-    # a library or project, not the part). A power symbol, connector or passive can carry the
-    # radio word in its symbol name (WIFI_ANT_ESP8266): it marks the sheet but is never named
-    # as the module. A part whose value names the radio, or that WL-001 found, is named first;
-    # then WL-001's module; then a part matched by its symbol name alone.
-    radio_words = ("esp32", "esp8266", "nrf52", "cc254", "wl18", "cyw43", "ap621", "bcm43",
-                   "esp-wroom", "esp-01", "esp-12", "esp-32", "wt32", "ttgo", "wroom", "wrover")
+    # a library or project, not the part). A power symbol, connector, passive, crystal, LED,
+    # switch or test point can carry the radio word in its value or symbol name
+    # (WIFI_ANT_ESP8266, ESP32_XTAL), and the ESP32-P4 chip has no radio: such a part marks
+    # the sheet but is never named as the module, nor is a GPS receiver. A part whose value
+    # names the radio, or that WL-001 found, is named first; then WL-001's module; then a part
+    # matched by its symbol name alone.
+    radio_words = ("esp32", "esp8266", "nrf52", "cc254", "wl18", "cyw43", "ap6210", "ap6212", "ap6214", "bcm43",
+                   "esp-wroom", "esp-01", "esp-12", "esp-32", "wt32", "ttgo", "wroom", "wrover",
+                   "bt840")
 
     def _radio_word(text):
         return any(k in text.lower() for k in radio_words)
@@ -5897,21 +5925,20 @@ def suggest_certifications(ctx: AnalysisContext, signal_analysis: dict) -> list[
     matches = [c for c in ctx.components
                if _radio_word(c.get("value", "") + " " + symbol_name(c.get("lib_id", "")))]
     if matches and not any(s["standard"] == "FCC Part 15" for s in suggestions):
-        found = [w["reference"] for w in signal_analysis.get("wireless_modules", []) if w.get("reference")]
+        found = [w["reference"] for w in signal_analysis.get("wireless_modules", [])
+                 if w.get("reference") and w.get("wireless_type") != "gps"]
         radios = [c for c in matches if not c["reference"].startswith("#")
                   and c.get("type") not in ("connector", "power_symbol", "resistor", "capacitor",
-                                            "inductor", "jumper", "net_tie")]
+                                            "inductor", "jumper", "net_tie", "crystal", "oscillator",
+                                            "led", "switch", "test_point")
+                  and not _is_esp32_p4_chip(c)]
         radios.sort(key=lambda c: (not _radio_word(c.get("value", "")), c["reference"] not in found))
         if radios and (_radio_word(radios[0].get("value", "")) or radios[0]["reference"] in found):
             named = radios[0]["reference"]
         else:
             named = next(iter(found), None) or (radios[0]["reference"] if radios else None)
         if named:
-            suggestions.append({
-                "standard": "FCC Part 15",
-                "region": "US",
-                "reason": f"Wireless module detected: {named}",
-            })
+            add_radio(f"Wireless module detected: {named}")
 
     # Battery/charger → safety standards
     battery_chargers = signal_analysis.get("battery_chargers", [])
@@ -6001,6 +6028,7 @@ _WIFI_BLE_KEYWORDS = (
     'esp32', 'esp8266', 'esp32s', 'esp32c', 'esp32h',
     'esp-wroom', 'esp-01', 'esp-12', 'esp-32', 'wt32', 'ttgo', 'wroom', 'wrover',
     'nrf52', 'nrf53', 'nrf91', 'nrf7002',
+    'bt840',  # Fanstel nRF52840 modules
     'cc2640', 'cc2652', 'cc1352', 'cc3220',
     'cyw43', 'cyw20',
     'da1469', 'da1458',
@@ -6047,7 +6075,7 @@ def detect_wireless_modules(ctx: AnalysisContext) -> list[dict]:
         val = ic.get('value', '')
         wl_type = match_family(ic, {'wifi_ble': _WIFI_BLE_KEYWORDS, 'lora': _LORA_KEYWORDS,
                                     'cellular': _CELLULAR_KEYWORDS, 'gps': _GPS_KEYWORDS})
-        if not wl_type:
+        if not wl_type or _is_esp32_p4_chip(ic):
             continue
 
         ant_net = get_pin_net(ctx, ref, _ANTENNA_PIN_NAMES)

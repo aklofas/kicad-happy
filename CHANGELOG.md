@@ -145,6 +145,11 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - `cross_domain_signals`: where a pull-up and a pull-down hold an open-drain output below the pull-up rail, `needs_level_shifter` is read from that level and not from the rail. No shifter is needed when the level reaches the other IC's VIH and is at most 0.3 V above its supply, but not above the input maximum VM-001 uses.
 - MD-DET types a ULN2003 or ULN2803, or a part drawn on one of their symbols whose MPN and value name no other listed driver, as `sink_driver_array`, a new `driver_type`, and its text says "Sink driver array"; it was typed as an H-bridge motor driver.
 - MD-DET types the A4983, A4988, TMC2100, TMC2130, TMC2208, TMC2209, TMC5160 and TB67S10x / 14x / 2xx drivers as `stepper` also when their pin names do not show it, and the DRV8301, DRV8302, DRV8303, DRV8305 and MP6530 as `gate_driver`. The type is read from the MPN, then the value, then the symbol name. The library's name counts only when none of these names a listed driver, and then only for a gate driver.
+- The Fanstel BT840 module and its variants (BT840F) are recognised as a radio by WL-001 and CERT-001.
+- CERT-001 suggests CE RED beside FCC Part 15 for a wireless module it recognises; it did so only for an RF chain. The CE RED text says that EMC limits still apply, through Article 3(1)(b) of the directive (2014/53/EU). With a target market other than the default, such a board no longer gets the separate "CISPR 32 / CE EMC Directive" suggestion, as a board with an RF chain already did not.
+- CERT-001 says "RF signal chain detected" when no part of the RF chain is a transceiver; it said "RF transceiver detected".
+- CERT-001 no longer reports a wireless module because of a crystal, oscillator, LED, switch or test point named after one (`ESP32_XTAL`, `SCLK_esp32`), a GPS receiver or an AP62150 regulator. The ESP32-P4 chip, which has no radio, is no longer one for CERT-001, WL-001 or RF-DET; a part whose name says more than the chip's (`ESP32-P4-Module`, `ESP32-P4-NANO`) still is, since P4 modules and boards can carry an ESP32-C6.
+- Honeywell's HMC1001, HMC1002 and other HMC10xx magnetic sensors are no longer read as RF power detectors. RF-DET keeps that role for Hittite's HMC1010, HMC1020, HMC1021LP and HMC1030.
 
 ## v3.0.3 — 2026-12-19
 
