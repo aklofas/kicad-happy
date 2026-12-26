@@ -323,6 +323,90 @@ class NegativeLabelOnVss(unittest.TestCase):
         self.assertTrue(ctx.is_ground("VSSA"))
 
 
+def _labelled(net="VSSA", labels=(), symbols=(), config=None, extra=(), others=()):
+    """An ADC between +5V and *net*, which carries *labels* and power *symbols*. *extra* adds
+    ``(part, {net: pin})`` pairs, *others* names nets that are power rails too."""
+    comps = [_part("U1", "ic", "ADC", "A:A", [("1", "AVDD"), ("2", "VSSA")])]
+    nets = {"+5V": [_pin("U1", "1", "AVDD", "power_in")], net: [_pin("U1", "2", "VSSA", "power_in")]}
+    for i, symbol in enumerate(symbols):
+        ref = f"#PWR{i:02d}"
+        comps.append(_part(ref, "power_symbol", symbol, "power:" + symbol, [("1", symbol)]))
+        nets[net].append(_pin(ref, "1", symbol, "power_in"))
+    for part, pins in extra:
+        comps.append(part)
+        for n, pin in pins.items():
+            nets.setdefault(n, []).append(pin)
+    full = {n: {"name": n, "pins": ps, "point_count": 0, "no_connect": False,
+                "has_pwr_flag": False, "labels": []} for n, ps in nets.items()}
+    full[net]["labels"] = [{"name": lb, "type": "label"} for lb in labels]
+    return build_analysis_context(comps, full, {}, known_power_rails={"+5V", net, *others},
+                                  source="test", power_rails_config=config)
+
+
+class VoltageOfANegativeVssSupply(unittest.TestCase):
+    """The negative voltage a label or a power symbol gives a VSS net is that rail's voltage."""
+
+    def _volts(self, *args, regs=(), **kw):
+        ctx = _labelled(*args, **kw)
+        net = next(n for n in ctx.nets if "VSS" in n)
+        return build_rail_map(ctx, list(regs)).get(net)
+
+    def test_label_or_symbol_gives_the_voltage(self):
+        for net, labels, symbols, want in (
+                ("VSSA", ("-5VA",), (), -5.0), ("VSS", ("-5V",), (), -5.0), ("AVSS", ("-2V5",), (), -2.5),
+                ("VSSA", ("VSSA", "-5VA", "-5V"), (), -5.0), ("VSSA", (), ("-12V",), -12.0),
+                ("VSSA", ("-5VA",), ("VSSA", "-5V"), -5.0), ("VSS_-5V", ("VSS_-5V",), (), -5.0),
+                ("/0b1e6a52-3c1d-4e0f-9a8b-1c2d3e4f5a61/VSSA", ("-5VA",), (), -5.0)):
+            with self.subTest(net=net, labels=labels, symbols=symbols):
+                self.assertEqual(self._volts(net, labels, symbols), want)
+
+    def test_labels_that_name_different_voltages_give_none(self):
+        for labels in (("-5V", "-12V"), ("-5V", "+3V3"), ("-5V", "+5V")):
+            with self.subTest(labels=labels):
+                self.assertIsNone(self._volts(labels=labels))
+
+    def test_without_a_negative_name_nothing_changes(self):
+        for net, labels, symbols, want in (
+                ("VSS", (), (), 0), ("VSS", ("VSS",), ("VSS",), 0), ("VSS", ("VEE",), (), 0),
+                ("VSS", ("5V",), (), 0), ("VSS", ("BATT-",), (), 0), ("VSS", ("P-",), (), 0),
+                ("VSS", ("USB-5V",), (), 0), ("VSS", ("-5V",), ("GND",), 0),
+                ("VSSA", (), (), None), ("VSSA", ("VSSA",), ("VSSA",), None), ("AVSS", (), (), None),
+                ("VSS_IO", (), (), None), ("VSSA", ("-5VA",), ("GND",), None)):
+            with self.subTest(net=net, labels=labels, symbols=symbols):
+                ctx = _labelled(net, labels, symbols)
+                self.assertTrue(ctx.is_ground(net))
+                self.assertEqual(build_rail_map(ctx, []).get(net), want)
+
+    def test_a_vss_ground_tied_to_gnd_by_a_link_stays_at_zero(self):
+        for kind, lib_id in (("resistor", "Device:R"), ("net_tie", "Device:NetTie_2")):
+            with self.subTest(kind=kind):
+                link = _part("R1", kind, "0", lib_id, [("1", "~"), ("2", "~")])
+                ctx = _labelled("VSS", extra=[(link, {"VSS": _pin("R1", "1", "~", "passive"),
+                                                      "GND": _pin("R1", "2", "~", "passive")})], others=("GND",))
+                self.assertTrue(ctx.is_ground("VSS"))
+                self.assertEqual(build_rail_map(ctx, [])["VSS"], 0)
+
+    def test_a_regulator_voltage_wins(self):
+        reg = {"ref": "U9", "output_rail": "VSSA", "estimated_vout": -4.9}
+        self.assertEqual(self._volts(labels=("-5VA",), regs=[reg]), -4.9)
+
+    def test_a_positive_estimate_gives_way_to_the_label(self):
+        reg = {"ref": "U9", "output_rail": "VSSA", "estimated_vout": 5.0}
+        self.assertEqual(self._volts(labels=("-5VA",), regs=[reg]), -5.0)
+
+    def test_a_positive_label_on_a_regulated_vss_supply_gives_no_voltage(self):
+        ctx = _negative_ldo(value="LT3094")
+        ctx.nets["VSS"]["labels"] = [{"name": "5VA", "type": "label"}]
+        self.assertNotIn("VSS", build_rail_map(ctx, detect_power_regulators(ctx, [])))
+
+    def test_the_project_config_has_the_last_word(self):
+        for config, want in (({"voltage_overrides": {"VSSA": -4.5}}, -4.5), ({"voltage_overrides": {"VSSA": 0}}, 0),
+                             ({"ignore": ["VSSA"]}, None)):
+            with self.subTest(config=config):
+                ctx = _labelled(labels=("-5VA",), config=config)
+                self.assertEqual(build_rail_map(ctx, []).get("VSSA"), want)
+
+
 class EsdGapOnAZeroVoltNet(unittest.TestCase):
     """The ESD gap check reads nets by name; the schematic's 0 V rail entry tells it a net
     named otherwise (the SPICE ground 0, a board ground a label renames) is ground."""

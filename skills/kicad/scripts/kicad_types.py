@@ -352,6 +352,17 @@ def vss_fed_from_negative_rail(ctx: AnalysisContext, name: str | None, feed_v: f
             and not _carries_board_ground_symbol(ctx, ctx.nets.get(name) or {}, _shared_refs(ctx)))
 
 
+def negative_named_voltage(info: dict) -> float | None:
+    """The negative voltage the labels and power symbols on a net name (-5VA), or None when
+    they name none or more than one voltage."""
+    names = ([lb.get("name") or "" for lb in info.get("labels") or []]
+             + [p.get("pin_name") or "" for p in info.get("pins", [])
+                if (p.get("component") or "").startswith("#PWR")])
+    volts = {v for x in names if (v := parse_voltage_from_net_name(x)) is not None}
+    v = volts.pop() if len(volts) == 1 else None
+    return v if v is not None and v < 0 else None
+
+
 def vss_supply_rail_nets(ctx: AnalysisContext) -> frozenset[str]:
     """Ground-named VSS nets that are a supply, not ground: a regulator output drives them or
     the project config gives them a negative voltage, or a label or power symbol on the net

@@ -55,6 +55,7 @@ from schematic.legacy_reader import (
 from kicad_types import (
     AnalysisContext,
     build_analysis_context,
+    negative_named_voltage,
 )
 from schematic.connectivity import build_net_map
 from schematic.hierarchy import (
@@ -349,8 +350,8 @@ def build_rail_map(ctx: AnalysisContext, power_regulators: list[dict]) -> dict[s
     net ``ctx.is_ground`` accepts (of the VSS family only ``VSS`` itself), then
     the voltage in the name of a power or ground net (signed on a split supply named in
     pairs, ``split_rail_voltages``) or of a regulator output (another
-    net that is a supply only by its pins gets none from its name, and a VSS net a regulator drives, ``vss_supply_rails``,
-    gets none from its name and no positive estimate). The project config has the
+    net that is a supply only by its pins gets none from its name, and a VSS net that is a supply, ``vss_supply_rails``,
+    gets no positive estimate, and by name only the negative voltage of a label or power symbol on it). The project config has the
     last word: an ignored rail is dropped and an override is set on every net it names.
     """
     by_net: dict[str, float] = {}
@@ -393,10 +394,12 @@ def build_rail_map(ctx: AnalysisContext, power_regulators: list[dict]) -> dict[s
             inverting_out[reg["output_rail"]] = (inverting_out.get(reg["output_rail"], False)
                                                  or bool(reg.get("inverting")))
     for net_name in sorted(ctx.nets):
-        if net_name in by_net or net_name in ctx.vss_supply_rails:
+        if net_name in by_net:
             continue
-        if ctx.is_ground(net_name) and not (is_vss_name(net_name)
-                                             and net_leaf(net_name).upper() != "VSS"):
+        if net_name in ctx.vss_supply_rails:
+            v = negative_named_voltage(ctx.nets[net_name] or {})
+        elif ctx.is_ground(net_name) and not (is_vss_name(net_name)
+                                               and net_leaf(net_name).upper() != "VSS"):
             # Every net the context reads as ground (a COM return, the SPICE ground 0), not
             # only a ground name; AVSS and VSSA can name a negative supply, so only VSS is 0 V.
             v = 0
