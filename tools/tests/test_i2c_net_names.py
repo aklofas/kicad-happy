@@ -348,5 +348,87 @@ class BusAnalysisLeavesOutTheSameNets(unittest.TestCase):
                                    "I2C1_SDA": entry("I2C1_SDA", "SDA", ("U1",), [])})
 
 
+class NetsThatAreNotI2cLines(unittest.TestCase):
+    def _lines(self, net, *pin_names):
+        nets = {net: [(ref, "1", pin) for ref, pin in zip(("U1", "U2"), pin_names)]}
+        return {n: e["line"] for n, e in _i2c_bus_entries(_ctx(nets)).items()}
+
+    def test_an_i2c_pin_strapped_to_a_rail_is_no_line(self):
+        for net in ("GND", "+3V3"):
+            for pin in ("SDA", "SCL"):
+                with self.subTest(net=net, pin=pin):
+                    self.assertEqual(self._lines(net, "PB7", pin), {})
+
+    def test_ground_named_after_a_line_is_no_line(self):
+        ctx = _ctx({"SDA_GND": [("U1", "1", "PB7")]})
+        self.assertTrue(ctx.is_ground("SDA_GND"))
+        self.assertEqual(_i2c_bus_entries(ctx), {})
+
+    def test_uart_net_on_a_multi_function_pin_is_no_line(self):
+        for net, pin in (("UART1_TX", "PB6/SCL1/TX1"), ("RXD0", "PB7/SDA1/RX1"),
+                         ("/mcu/TX", "TXD/DDC1_SDA/P3D1"), ("USART3_RX", "I2C2_SDA/USART3_RX")):
+            with self.subTest(net=net):
+                self.assertEqual(self._lines(net, pin), {})
+
+    def test_uart_net_on_a_plain_i2c_pin_stays_a_line(self):
+        for pin, line in (("SDA", "SDA"), ("SCL1", "SCL"), ("I2C1_SDA", "SDA")):
+            with self.subTest(pin=pin):
+                self.assertEqual(self._lines("UART1_TX", pin), {"UART1_TX": line})
+
+    def test_multi_function_pin_on_a_net_with_no_uart_word_stays_a_line(self):
+        for net in ("SENSOR_D", "Net-(U1-PB7)", "TXEN", "MATRIX"):
+            with self.subTest(net=net):
+                self.assertEqual(self._lines(net, "PB7/SDA1/RX1"), {net: "SDA"})
+
+    def test_sdata_is_not_sda(self):
+        for net, pin in (("DIFF_SDATA+", "D1"), ("AUD_SDATA", "SDATA"), ("Net-(U1-SDATA)", "SDATA")):
+            with self.subTest(net=net):
+                self.assertEqual(self._lines(net, pin), {})
+
+    def test_sdata_on_an_i2c_named_net_is_the_sda_line(self):
+        for net in ("I2C1_SDATA", "I2C_SDATA0"):
+            with self.subTest(net=net):
+                self.assertEqual(self._lines(net, "PB7"), {net: "SDA"})
+
+
+class I2cNamedNetsWithoutSdaOrScl(unittest.TestCase):
+    def _lines(self, net, pin):
+        return {n: e["line"] for n, e in _i2c_bus_entries(_ctx({net: [("U1", "1", pin)]})).items()}
+
+    def test_multiplexer_channel_pins_name_the_line(self):
+        mux = _comp("U7", "ic", "TCA9548APWR", "Interface_Expansion:TCA9548APWR",
+                    [("10", "SD3", "bidirectional"), ("11", "SC3", "output")])
+        entries = _i2c_bus_entries(_ctx({"I2C_A": [("U7", "10", "SD3")], "I2C_B": [("U7", "11", "SC3")]},
+                                        components=(mux,)))
+        self.assertEqual({n: e["line"] for n, e in entries.items()}, {"I2C_A": "SDA", "I2C_B": "SCL"})
+
+    def test_sd0_pin_of_another_part_does_not_name_the_line(self):
+        for pin in ("SD0", "GPIO7/SD0"):
+            part = _comp("U7", "ic", "ESP32-S3", "RF_Module:ESP32-S3",
+                         [("1", pin, "bidirectional"), ("2", "SCK", "input")])
+            for net, want in (("I2C_ADDR0", {}), ("I2C_INT", {}), ("I2C_CLK", {"I2C_CLK": "SCL"})):
+                with self.subTest(net=net, pin=pin):
+                    entries = _i2c_bus_entries(_ctx({net: [("U7", "1", pin)]}, components=(part,)))
+                    self.assertEqual({n: e["line"] for n, e in entries.items()}, want)
+
+    def test_multi_function_pin_beside_channel_pins_does_not_name_the_line(self):
+        part = _comp("U7", "ic", "ESP32-S3", "RF_Module:ESP32-S3",
+                     [("1", "GPIO7/SD0", "bidirectional"), ("2", "SD0", "bidirectional"), ("3", "SC0", "output")])
+        entries = _i2c_bus_entries(_ctx({"I2C_CLK": [("U7", "1", "GPIO7/SD0")]}, components=(part,)))
+        self.assertEqual(entries["I2C_CLK"]["line"], "SCL")
+
+    def test_data_and_clock_words_and_endings(self):
+        for net, line in (("I2C_D", "SDA"), ("I2C_C", "SCL"), ("I2C_0D", "SDA"), ("I2C_0C", "SCL"),
+                          ("I2C1_SDIO", "SDA"), ("I2C3v3_SDIN", "SDA")):
+            with self.subTest(net=net):
+                self.assertEqual(self._lines(net, "GPIO8"), {net: line})
+
+    def test_other_i2c_signals_are_not_lines(self):
+        for net, pin in (("I2C_INT", "INT"), ("I2C_ADDR0", "A0"), ("I2C_RST_D", "GPIO8"),
+                         ("I2C0_1", "GPIO8"), ("I2C_EN", "GPIO8")):
+            with self.subTest(net=net):
+                self.assertEqual(self._lines(net, pin), {})
+
+
 if __name__ == "__main__":
     unittest.main()

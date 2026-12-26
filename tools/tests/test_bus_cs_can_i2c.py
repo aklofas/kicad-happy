@@ -9,8 +9,8 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 from kicad_types import build_analysis_context  # noqa: E402
 from detector_helpers import can_line  # noqa: E402
 from schematic.net_analysis import (  # noqa: E402
-    _analyze_bus_protocols, _detect_can_buses, _detect_differential_pairs, _detect_i2c_buses, _map_power_domains,
-    can_bus_pairs)
+    _analyze_bus_protocols, _detect_can_buses, _detect_differential_pairs, _detect_i2c_buses, _detect_spi_buses,
+    _map_power_domains, can_bus_pairs)
 from schematic.system_analyses import analyze_protocol_compliance  # noqa: E402
 from validation_detectors import validate_can_bus  # noqa: E402
 
@@ -951,6 +951,42 @@ class I2cVoltageCompatibility(unittest.TestCase):
         self.assertEqual(vc["device_voltages"], [3.3, 5.0])
         self.assertEqual(vc["status"], "pass")
         self.assertEqual(issues, [])
+
+
+class SpiPinStrappedToARail(unittest.TestCase):
+    PART = _comp("U2", "ic", "BMI270", "Sensor:BMI270",
+                 [("1", "MOSI", "input"), ("2", "SCK", "input"), ("3", "MISO", "output")])
+
+    def _signals(self, mosi_net):
+        nets = {mosi_net: [("U2", "1", "MOSI", "input")], "N1": [("U2", "2", "SCK", "input")],
+                "N2": [("U2", "3", "MISO", "output")]}
+        return {b["bus_id"]: {k: v["net"] for k, v in b["signals"].items()}
+                for b in _detect_spi_buses(_ctx([self.PART], nets))}
+
+    def test_strapped_pin_leaves_the_entry(self):
+        for rail in ("GND", "+3V3"):
+            with self.subTest(rail=rail):
+                self.assertEqual(self._signals(rail), {"pin_U2": {"SCK": "N1", "MISO": "N2"}})
+
+    def test_wired_pin_stays(self):
+        self.assertEqual(self._signals("N3"), {"pin_U2": {"MOSI": "N3", "SCK": "N1", "MISO": "N2"}})
+
+    def test_a_signal_whose_name_or_symbol_reads_as_power_stays(self):
+        nets = {"PWR_SPI_MOSI": [("U2", "1", "MOSI", "input")], "PWR_SPI_CLK": [("U2", "2", "SCK", "input")],
+                "SPI0_MISO": [("U2", "3", "MISO", "output"), ("#PWR01", "1", "SPI0_MISO", "power_in")]}
+        ctx = _ctx([self.PART], nets)
+        ctx.known_power_rails.add("SPI0_MISO")
+        self.assertTrue(all(ctx.is_power_net(n) for n in nets))
+        entry = next(b for b in _detect_spi_buses(ctx) if b["bus_id"] == "pin_U2")
+        self.assertEqual({k: v["net"] for k, v in entry["signals"].items()},
+                         {"MOSI": "PWR_SPI_MOSI", "SCK": "PWR_SPI_CLK", "MISO": "SPI0_MISO"})
+
+    def test_pin_strapped_to_an_interface_supply_leaves_the_entry(self):
+        self.assertEqual(self._signals("VDD_SDIO"), {"pin_U2": {"SCK": "N1", "MISO": "N2"}})
+
+    def test_one_signal_beside_a_strapped_pin_is_no_bus(self):
+        nets = {"GND": [("U2", "1", "MOSI", "input")], "N1": [("U2", "2", "SCK", "input")]}
+        self.assertEqual(_detect_spi_buses(_ctx([self.PART], nets)), [])
 
 
 if __name__ == "__main__":

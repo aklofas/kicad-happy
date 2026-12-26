@@ -757,16 +757,30 @@ def _enrich_device_ref(ref: str, comp_lookup: dict) -> dict:
     }
 
 
+_UART_NET_WORD = re.compile(r"(?<![A-Z])(?:US?ART\d*|[TR]XD?\d*)(?![A-Z0-9])")
+# SDA as a line name; SDATA is the serial data of another interface (I2S, LVDS, a 3-wire bus)
+_SDA = re.compile(r"SDA(?!TA)")
+
+
 def _i2c_line_of_i2c_named_net(ctx: AnalysisContext, net_name: str) -> str | None:
     """The line of a net whose name says I2C but not SDA or SCL: the line most of its IC
-    pins name (``SDA``, ``I2C0_SCL``), else a clock or data word of the name (``I2C_CLK``,
-    ``I2C_DAT``, ``TWD0``, the ``SLC`` / ``SLCK`` / ``SDL`` misspellings of SCL). None for
+    pins name (``SDA``, ``I2C0_SCL``, a multiplexer channel's ``SD0`` / ``SC0``), else a clock
+    or data word of the name (``I2C_CLK``, ``I2C_DAT``, ``I2C_SDIO``, ``TWD0``, the ``SLC`` /
+    ``SLCK`` / ``SDL`` misspellings of SCL) or its ending (``I2C_D``, ``I2C_0C``). None for
     any other I2C signal (``I2C_ADDR0``, ``I2C_INT``, ``I2C_PULLUP``)."""
     counts = {"SDA": 0, "SCL": 0}
     for p in ctx.nets.get(net_name, {}).get("pins", []):
-        if ctx.comp_lookup.get(p["component"], {}).get("type") != "ic":
+        comp = ctx.comp_lookup.get(p["component"], {})
+        if comp.get("type") != "ic":
             continue
-        words = re.split(r"[^A-Z0-9]+", (p.get("pin_name") or "").upper())
+        pin_name = (p.get("pin_name") or "").upper()
+        channel = re.fullmatch(r"S[DC](\d)", pin_name)
+        if channel:  # a multiplexer has both pins of the channel; SD0 alone is an address or SD-card pin
+            names = {(q.get("name") or "").upper() for q in comp.get("pins", [])}
+            if {f"SD{channel[1]}", f"SC{channel[1]}"} <= names:
+                counts["SDA" if pin_name[1] == "D" else "SCL"] += 1
+            continue
+        words = re.split(r"[^A-Z0-9]+", pin_name)
         for line in counts:
             if any(re.fullmatch(line + r"\d*", w) for w in words):
                 counts[line] += 1
@@ -775,8 +789,11 @@ def _i2c_line_of_i2c_named_net(ctx: AnalysisContext, net_name: str) -> str | Non
     words = re.split(r"[^A-Z0-9]+", shown_leaf(net_name).upper())
     if any(re.fullmatch(r"CLK|CLOCK|SCK|TWCK\d*|SLCK|SLC|SDL", w) for w in words):
         return "SCL"
-    if any(re.fullmatch(r"DAT|DATA|TWD\d*", w) for w in words):
+    if any(re.fullmatch(r"DAT|DATA|SDATA\d*|SDIN|SDIO|TWD\d*", w) for w in words):
         return "SDA"
+    ending = re.search(r"(?<![A-Z0-9])I2C\d*_\d*([DC])$", shown_leaf(net_name).upper())
+    if ending:
+        return "SDA" if ending.group(1) == "D" else "SCL"
     return None
 
 
@@ -795,8 +812,10 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
     i2c_nets = {}
     i2c_seen_nets = set()
     for net_name in nets:
+        if is_ground(net_name):
+            continue
         nu = net_name.upper()
-        if "SDA" in nu or "SCL" in nu or "I2C" in nu:
+        if _SDA.search(nu) or "SCL" in nu or "I2C" in nu:
             # Skip SPI signals (MISO contains no I2C keywords, but SCLK/SCK match SCL)
             # Skip I2S signals (I2S0_RX_SDA etc. contain SDA as substring)
             # Also exclude MOSI/MISO nets (SPI data lines on dual-function ICs)
@@ -804,8 +823,8 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
                 continue
             if "I2S" in nu:
                 continue
-            if "SDA" in nu or "SCL" in nu:
-                line = "SDA" if "SDA" in nu else "SCL"
+            if _SDA.search(nu) or "SCL" in nu:
+                line = "SDA" if _SDA.search(nu) else "SCL"
             else:
                 line = _i2c_line_of_i2c_named_net(ctx, net_name)
                 if line is None:
@@ -894,6 +913,8 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
     for net_name, net_info in nets.items():
         if net_name in i2c_seen_nets:
             continue  # Already found by net name
+        if is_ground(net_name) or is_power_net(net_name):
+            continue  # an SDA / SCL pin strapped to a rail is no bus line
         if differential_i2c_net(ctx, net_name):
             continue  # the line side of a differential buffer is not an open-drain line
         # Exclude SPI nets -- sensors with dual-function SDA/SCL pin names
@@ -901,7 +922,7 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
         if "SPI" in nn_upper or "MOSI" in nn_upper or "MISO" in nn_upper:
             continue
         sda_pins = [p for p in net_info["pins"]
-                    if "SDA" in p.get("pin_name", "").upper()
+                    if _SDA.search(p.get("pin_name", "").upper())
                     and "I2S" not in p.get("pin_name", "").upper()]
         # Exclude SPI clock pins (SCLK, SCK) which contain "SCL" as substring
         # Exclude I2S pins which may contain SCL as substring
@@ -910,6 +931,11 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
                     and "SCLK" not in p.get("pin_name", "").upper()
                     and "I2S" not in p.get("pin_name", "").upper()
                     and p.get("pin_name", "").upper() not in ("SCK",)]
+        # A UART net takes a multi-function pin (PB6/SCL1/TX1) for its UART, not for I2C
+        if _UART_NET_WORD.search(shown_leaf(net_name).upper()):
+            sda_pins, scl_pins = (
+                [p for p in pins if re.fullmatch(r"(?:I2C\d*_)?S(?:DA|CL)\d*", p.get("pin_name", "").upper())]
+                for pins in (sda_pins, scl_pins))
         if sda_pins or scl_pins:
             # Find pull-up resistors on this net
             pullups = []
@@ -1032,6 +1058,9 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
     return results
 
 
+_SPI_NET_WORD = re.compile(r"(?<![A-Z])(?:MOSI|MISO|COPI|CIPO|SCL?K|SPI\d*_CLK|SDI|SDO)(?![A-Z])")
+
+
 def _detect_spi_buses(ctx: AnalysisContext) -> list[dict]:
     """Detect SPI buses by MOSI/MISO/SCK/CS patterns (and newer COPI/CIPO/SDI/SDO)."""
     nets = ctx.nets
@@ -1045,6 +1074,10 @@ def _detect_spi_buses(ctx: AnalysisContext) -> list[dict]:
     spi_signals = {}
     for net_name, net_info in nets.items():
         nu = net_name.upper()
+        # An SPI pin strapped to a rail is no bus signal. PWR_SPI_MISO, or a signal drawn with
+        # a power symbol, counts as a power net but is one.
+        if ctx.is_ground(net_name) or (ctx.is_power_net(net_name) and not _SPI_NET_WORD.search(nu)):
+            continue
         for kw in _spi_net_kw:
             if kw in nu:
                 canon = _spi_canon.get(kw, kw)
