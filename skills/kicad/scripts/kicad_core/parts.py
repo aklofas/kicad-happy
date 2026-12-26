@@ -1146,6 +1146,17 @@ def names_sense_amp(*names: str) -> bool:
     return any(_SENSE_AMP_PN.search((n or "").lower()) for n in names)
 
 
+# Operational transconductance amplifiers: the output is a current set by a bias pin, so the
+# parts around one set no op-amp gain. LM13600 / LM13700, AS13704, NE5517 / AU5517, CA3080,
+# CA3094, CA3280, OPA860 / OPA861.
+_OTA_PN = re.compile(r"(?<![a-z0-9])(?:(?:lm|njm|xr)13[67]00|as13704|(?:ne|au)5517|ca30(?:80|94)|ca3280|opa86[01])(?!\d)")
+
+
+def names_transconductance_amp(*names: str) -> bool:
+    """True when a value, MPN or library symbol name is a transconductance amplifier."""
+    return any(_OTA_PN.search((n or "").lower()) for n in names)
+
+
 # Instrumentation amplifiers a schematic names by part number, matched where a part number
 # starts (each family is cited in tools/tests/test_instrumentation_amps.py): AD620-AD625 and
 # AD627 (the AD626 is a difference amp), AD8220-AD8229, AD8230-AD8233 and AD8235-AD8237

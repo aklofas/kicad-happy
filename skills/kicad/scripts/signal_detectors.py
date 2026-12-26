@@ -18,6 +18,7 @@ from kicad_core.parts import (
     names_pchannel_fet,
     names_sense_amp,
     is_instrumentation_amp,
+    names_transconductance_amp,
     lookup_regulator_vref as _lookup_regulator_vref,
     fixed_vout_is_explicit,
     fixed_vout_is_table_code,
@@ -732,6 +733,8 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
         inp_r = oa.get("input_resistor")
         if isinstance(inp_r, dict):
             opamp_exclude_refs.add(inp_r.get("ref", ""))
+    # A fully differential amplifier has no op-amp record
+    opamp_exclude_refs |= _differential_amp_loop_resistors(ctx)
     opamp_exclude_refs.discard("")
 
     # Exclude crystal circuit components (load caps + feedback resistors)
@@ -3436,6 +3439,110 @@ def detect_protection_devices(ctx: AnalysisContext) -> list[dict]:
     return protection_devices
 
 
+# Output pin -> (+IN, -IN) pins of the single, dual and quad op-amp pinouts that TL071 / TL072 /
+# TL074, LM358 / LM324 and MCP6002 / MCP6004 share, then of the two 5-pin ones: output on pin 1
+# (MCP6001, OPA192) and on pin 4 (MCP6001U, LMV321).
+_STANDARD_INPUT_PINS = {"6": (("3", "2"),), "1": (("3", "2"), ("3", "4")), "4": (("1", "3"),),
+                        "7": (("5", "6"),), "8": (("10", "9"),), "14": (("12", "13"),)}
+
+
+# Words of an input-typed pin that takes no signal: offset null, balance, compensation, strobe,
+# enable and shutdown.
+_CONTROL_PIN_WORDS = frozenset({"OFFSET", "OFS", "VOS", "NULL", "BAL", "BALANCE", "TRIM", "COMP", "COMPENSATION",
+                                "STROBE", "STB", "SHDN", "SHUTDOWN", "SD", "NSD", "DIS", "DISABLE", "PD",
+                                "EN", "ENB", "ENBL", "ENABLE"})
+
+
+def _is_control_pin(name: str) -> bool:
+    words = re.findall(r"[A-Z]+", name.upper())
+    return any(w in _CONTROL_PIN_WORDS or w.startswith("OFFSET") for w in words)
+
+
+def _tell_inputs_apart(inputs: list[tuple], pos_in: tuple | None, neg_in: tuple | None,
+                       out_pin: tuple | None) -> tuple[tuple | None, tuple | None, bool]:
+    """(+IN, -IN, unknown) from input-typed pins whose names are not the usual ones, each a
+    (name, net, pin number). A sign in the name (VIN+, 1IN-) decides, then being the only pin
+    left beside a known input, then the standard pinout; a pin wired to the output is the -IN of
+    a follower. An input none of these tells is None, and *unknown* is True
+    where the symbol has two input-typed pins to choose from."""
+    signals = [p for p in inputs if not _is_control_pin(p[0])]
+    for sign in "+-":
+        signed = [p for p in signals if sign in (p[0][:1], p[0].rstrip(")")[-1:])]
+        if len(signed) == 1 and sign == "+":
+            pos_in = pos_in or signed[0]
+        elif len(signed) == 1:
+            neg_in = neg_in or signed[0]
+    rest = [p for p in signals if p not in (pos_in, neg_in)]
+    if pos_in and neg_in:
+        return pos_in, neg_in, False
+    if len(rest) == 1 and (pos_in or neg_in):
+        return pos_in or rest[0], neg_in or rest[0], False
+    if neg_in and not rest:
+        return None, neg_in, False
+    by_num = {p[2]: p for p in (*rest, pos_in, neg_in) if p}
+    for plus_num, minus_num in _STANDARD_INPUT_PINS.get(out_pin[2] if out_pin else None, ()):
+        plus, minus = by_num.get(plus_num), by_num.get(minus_num)
+        if plus and minus and pos_in in (None, plus) and neg_in in (None, minus):
+            return plus, minus, False
+    on_output = [p for p in rest if out_pin and p[1] == out_pin[1]]
+    if not neg_in and len(on_output) == 1:
+        others = [p for p in rest if p not in on_output]
+        return pos_in or (others[0] if len(others) == 1 else None), on_output[0], False
+    return pos_in, neg_in, neg_in is not None or len({p[2] for p in (*inputs, pos_in) if p}) > 1
+
+
+_OUTPUT_PAIRS = ({"VOUT+", "VOUT-"}, {"OUT+", "OUT-"}, {"+OUT", "-OUT"})
+
+
+def _bare_pin_name(name: str | None) -> str:
+    return re.sub(r"[^A-Z0-9+\-]", "", (name or "").upper())
+
+
+def _fully_differential_amps(ctx: AnalysisContext) -> dict[tuple[str, str], set[str]]:
+    """(ref, lib_id) -> pin names of the amplifiers with an output common-mode pin (VOCM) or an
+    output pin of each polarity, on any unit."""
+    pins: dict[tuple[str, str], set[str]] = {}
+    for c in ctx.components:
+        if c["type"] == "ic":
+            pins.setdefault((c["reference"], c.get("lib_id", "")), set()).update(
+                _bare_pin_name(p.get("name")) for p in c.get("pins", []))
+    return {part: names for part, names in pins.items()
+            if any(re.fullmatch(r"VOCM\d?", n) for n in names) or any(pair <= names for pair in _OUTPUT_PAIRS)}
+
+
+def _differential_amp_loop_resistors(ctx: AnalysisContext) -> set[str]:
+    """The input and feedback resistors of the fully differential amplifiers: they meet at its
+    two inputs. A part with gain-resistor pins (RG) closes its loop inside. One without a
+    common-mode pin (a class-D amplifier too) has an outer loop only where a resistor runs from
+    the input to an output."""
+    refs: set[str] = set()
+    for (ref, _), names in _fully_differential_amps(ctx).items():
+        if any(n.lstrip("+-").startswith("RG") for n in names):
+            continue
+        common_mode = any(re.fullmatch(r"VO?CM\d?", n) for n in names)
+        outputs = {net for net in _part_nets(ctx, ref)
+                   if any(p["component"] == ref and any(_bare_pin_name(p.get("pin_name")) in pair for pair in _OUTPUT_PAIRS)
+                          for p in ctx.nets.get(net, {}).get("pins", []))}
+        for net in _signed_input_nets(ctx, ref):
+            resistors = [c["reference"] for c in ctx.nq.components_on_net(net) if c["type"] == "resistor"]
+            if common_mode or any(outputs & set(_part_nets(ctx, r)) for r in resistors):
+                refs.update(resistors)
+    return refs
+
+
+def _signed_input_nets(ctx: AnalysisContext, ref: str) -> set[str]:
+    """The signal nets on *ref*'s input-typed pins named for a polarity (+, IN-, INP, VINN, -IN1)."""
+    nets = set()
+    for net in _part_nets(ctx, ref):
+        if ctx.is_power_net(net) or ctx.is_ground(net):
+            continue
+        if any(p["component"] == ref and p.get("pin_type") == "input"
+               and re.fullmatch(r"[+-]|V?IN[+PN-]|[+-]IN\d?", (p.get("pin_name") or "").upper().replace(" ", ""))
+               for p in ctx.nets.get(net, {}).get("pins", [])):
+            nets.add(net)
+    return nets
+
+
 def _opamp_gain_adjustable(ctx: AnalysisContext, opamp_ref: str, out_net: str, neg_net: str,
                            gain_parts: set[str], leg_ref: str | None) -> bool:
     """True when a potentiometer sets the gain, or another resistor bridges the inverting
@@ -3469,6 +3576,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                             "ncs3", "lmc7", "lmv3", "max40", "max44",
                             "tsc10", "mcp60", "mcp61", "mcp65")
 
+    differential_amps = _fully_differential_amps(ctx)
     seen_opamp_units = set()  # (ref, unit) to avoid multi-unit duplicates
     placed_units: dict[str, set] = {}
     for c in ctx.components:
@@ -3491,6 +3599,10 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
             continue
         # An instrumentation amp sets its gain with RG, not with op-amp feedback.
         if _is_instrumentation_amp(ic):
+            continue
+        if names_transconductance_amp(ic.get("value", ""), ic.get("mpn", ""), symbol_name(ic.get("lib_id", ""))):
+            continue
+        if (ic["reference"], ic.get("lib_id", "")) in differential_amps:
             continue
 
         ref = ic["reference"]
@@ -3521,6 +3633,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         pos_in = None
         neg_in = None
         out_pin = None
+        unnamed_inputs = []  # input-typed pins with none of the names below
         for pnum, (net, _) in ctx.ref_pins.get(ref, {}).items():
             if not net:
                 continue
@@ -3536,11 +3649,11 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                 continue
             pn = pin_name.replace(" ", "")
             if pn in ("+", "+IN", "IN+", "INP", "V+IN", "NONINVERTING",
-                      "NON-INV", "NON-INVERTING", "NI") or \
+                      "NON-INV", "NON-INVERTING", "NI", "VINP", "INPP") or \
                (pn.startswith("+") and "IN" in pn):
                 pos_in = (pin_name, net, pnum)
             elif pn in ("-", "-IN", "IN-", "INM", "V-IN", "INVERTING",
-                         "INV", "INV-IN") or \
+                         "INV", "INV-IN", "INN", "VINN", "INPN") or \
                  (pn.startswith("-") and "IN" in pn):
                 neg_in = (pin_name, net, pnum)
             elif pn in _VOUT_PIN_NAMES:
@@ -3557,13 +3670,15 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                 if pin_type == "output" and not out_pin:
                     out_pin = (pin_name, net, pnum)
                 elif pin_type == "input":
-                    if not pos_in:
-                        pos_in = (pin_name, net, pnum)
-                    elif not neg_in:
-                        neg_in = (pin_name, net, pnum)
+                    unnamed_inputs.append((pin_name, net, pnum))
+
+        inputs_unknown = False
+        if unnamed_inputs and not (pos_in and neg_in):
+            pos_in, neg_in, inputs_unknown = _tell_inputs_apart(
+                unnamed_inputs, pos_in, neg_in, out_pin)
 
         # Legacy format fallback — no pin data but keyword match confirmed
-        if pos_in is None and neg_in is None and out_pin is None:
+        if pos_in is None and neg_in is None and out_pin is None and not unnamed_inputs:
             opamp_circuits.append({
                 "reference": ref,
                 "value": ic.get("value", ""),
@@ -3587,11 +3702,11 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
             })
             continue
 
-        if not out_pin or not neg_in:
+        if not out_pin or not (neg_in or inputs_unknown):
             continue
 
         out_net = out_pin[1]
-        neg_net = neg_in[1]
+        neg_net = neg_in[1] if neg_in else None
         pos_net = pos_in[1] if pos_in else None
 
         # Find feedback resistor; *_members = the parallel group a part stands for
@@ -3600,7 +3715,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         rf_members: list[str] = []
         cf_members: list[str] = []
         rf_chain: list[str] = []  # a 2-hop feedback path: both of its parts
-        if out_net in ctx.nets and neg_net != out_net:
+        if out_net in ctx.nets and neg_net in ctx.nets and neg_net != out_net:
             out_comps = {p["component"] for p in ctx.nets[out_net]["pins"] if p["component"] != ref}
             neg_comps = {p["component"] for p in ctx.nets[neg_net]["pins"] if p["component"] != ref}
             fb_resistors = out_comps & neg_comps
@@ -3702,6 +3817,8 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         if out_net == neg_net:
             config = "buffer"
             gain = 1.0
+        elif inputs_unknown:
+            config = "unknown"
         elif (rf_ref and rf_val and rg_val and not ri_ref and pos_net and pos_net != neg_net
               and not ctx.is_power_net(pos_net) and not ctx.is_ground(pos_net)):
             config = "non_inverting"
