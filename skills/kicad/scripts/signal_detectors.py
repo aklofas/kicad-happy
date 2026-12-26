@@ -3453,9 +3453,17 @@ _CONTROL_PIN_WORDS = frozenset({"OFFSET", "OFS", "VOS", "NULL", "BAL", "BALANCE"
                                 "EN", "ENB", "ENBL", "ENABLE"})
 
 
+def _pin_sign(name: str) -> str:
+    """The polarity a pin name starts or ends with (VIN+, 1IN-, IN1(-)), else ''."""
+    ends = name[:1] + name.rstrip(")")[-1:]
+    return next((sign for sign in "+-" if sign in ends), "")
+
+
 def _is_control_pin(name: str) -> bool:
-    words = re.findall(r"[A-Z]+", name.upper())
-    return any(w in _CONTROL_PIN_WORDS or w.startswith("OFFSET") for w in words)
+    """Named with a control word. COMP with a sign is a comparator's input (COMP+); on the others
+    a sign marks an active-low pin (SHDN-) or one of an offset pair (NULL-)."""
+    words = {"OFFSET" if w.startswith("OFFSET") else w for w in re.findall(r"[A-Z]+", name.upper())}
+    return not words.isdisjoint(_CONTROL_PIN_WORDS - {"COMP"} if _pin_sign(name) else _CONTROL_PIN_WORDS)
 
 
 def _tell_inputs_apart(inputs: list[tuple], pos_in: tuple | None, neg_in: tuple | None,
@@ -3463,11 +3471,11 @@ def _tell_inputs_apart(inputs: list[tuple], pos_in: tuple | None, neg_in: tuple 
     """(+IN, -IN, unknown) from input-typed pins whose names are not the usual ones, each a
     (name, net, pin number). A sign in the name (VIN+, 1IN-) decides, then being the only pin
     left beside a known input, then the standard pinout; a pin wired to the output is the -IN of
-    a follower. An input none of these tells is None, and *unknown* is True
-    where the symbol has two input-typed pins to choose from."""
+    a follower. An input none of these tells is None; *unknown* is True where that is the -IN
+    and the symbol has two input-typed pins to choose from."""
     signals = [p for p in inputs if not _is_control_pin(p[0])]
     for sign in "+-":
-        signed = [p for p in signals if sign in (p[0][:1], p[0].rstrip(")")[-1:])]
+        signed = [p for p in signals if _pin_sign(p[0]) == sign]
         if len(signed) == 1 and sign == "+":
             pos_in = pos_in or signed[0]
         elif len(signed) == 1:
@@ -3488,7 +3496,15 @@ def _tell_inputs_apart(inputs: list[tuple], pos_in: tuple | None, neg_in: tuple 
     if not neg_in and len(on_output) == 1:
         others = [p for p in rest if p not in on_output]
         return pos_in or (others[0] if len(others) == 1 else None), on_output[0], False
-    return pos_in, neg_in, neg_in is not None or len({p[2] for p in (*inputs, pos_in) if p}) > 1
+    return pos_in, neg_in, neg_in is None and len({p[2] for p in (*inputs, pos_in) if p}) > 1
+
+
+def _may_take_a_signal(ctx: AnalysisContext, net: str) -> bool:
+    """A resistor joins *net* to a net that is neither ground nor a supply."""
+    for c in ctx.nq.components_on_net(net, comp_type="resistor"):
+        if any(n != net and not ctx.is_ground(n) and not ctx.is_power_net(n) for n in _part_nets(ctx, c["reference"])):
+            return True
+    return False
 
 
 _OUTPUT_PAIRS = ({"VOUT+", "VOUT-"}, {"OUT+", "OUT-"}, {"+OUT", "-OUT"})
@@ -3673,9 +3689,12 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     unnamed_inputs.append((pin_name, net, pnum))
 
         inputs_unknown = False
+        plus_choices: list[str] = []  # nets of the pins one of which is the +IN
         if unnamed_inputs and not (pos_in and neg_in):
             pos_in, neg_in, inputs_unknown = _tell_inputs_apart(
                 unnamed_inputs, pos_in, neg_in, out_pin)
+            if neg_in and not pos_in:
+                plus_choices = [p[1] for p in unnamed_inputs if p != neg_in and not _is_control_pin(p[0])]
 
         # Legacy format fallback — no pin data but keyword match confirmed
         if pos_in is None and neg_in is None and out_pin is None and not unnamed_inputs:
@@ -3846,6 +3865,12 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
             config = "transimpedance_or_buffer"
         elif not rf_ref:
             config = "comparator_or_open_loop"
+        # With the +IN untold, a stage is named only where that input cannot change its name: a
+        # ground leg may belong to a non-inverting stage, a resistor from a signal to a
+        # difference amplifier, and a loop that is not seen may close through another pin.
+        if plus_choices and (config == "comparator_or_open_loop" or (rg_ref and not ri_ref)
+                             or any(_may_take_a_signal(ctx, n) for n in plus_choices)) and config != "buffer":
+            config, gain = "unknown", None
 
         if gain is not None and config != "buffer" and _opamp_gain_adjustable(
                 ctx, ref, out_net, neg_net, set(rf_chain or rf_members) | set(ri_members), ri_ref):

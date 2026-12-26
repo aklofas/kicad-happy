@@ -175,8 +175,51 @@ class InputPins(unittest.TestCase):
         self.assertEqual(self._read(minus=("2", "INV_INPUT"), plus=("3", "+"), pin1="AUX"), self.READ)
         _, (stage,) = _stage(minus=("8", "A"), plus=("9", "+"), pin1="AUX")
         self.assertEqual((stage["configuration"], stage["inverting_input_net"]), ("unknown", None))
-        _, (stage,) = _stage(minus=("8", "-"), plus=("9", "A"), pin1="AUX")
-        self.assertEqual((stage["configuration"], stage["non_inverting_input_net"]), ("unknown", None))
+
+    def test_signed_comp_is_an_input(self):
+        for minus, plus in (("COMP-", "COMP+"), ("-COMP", "+COMP")):
+            for numbers in (("2", "3"), ("3", "2"), ("8", "9")):
+                with self.subTest(minus=minus, numbers=numbers):
+                    self.assertEqual(self._read(minus=(numbers[0], minus), plus=(numbers[1], plus)), self.READ)
+
+    def test_other_signed_control_pins_are_no_inputs(self):
+        for name in ("NULL-", "OFFSET-", "BAL-", "VOS-", "TRIM-", "SHDN-", "EN-", "STB-", "-PD"):
+            with self.subTest(name=name):
+                self.assertEqual(self._read(minus=("2", ""), plus=("3", ""), pin1=name), self.READ)
+
+    UNTOLD_PLUS = dict(minus=("8", "-"), plus=("9", "A"), pin1="AUX")
+
+    def _untold(self, **kw):
+        _, (stage,) = _stage(**self.UNTOLD_PLUS, **kw)
+        self.assertEqual((stage["inverting_input_net"], stage["non_inverting_input_net"]), ("N", None))
+        return stage["configuration"], stage.get("gain")
+
+    def test_untold_plus_input_leaves_an_inverting_stage(self):
+        self.assertEqual(self._untold(), ("inverting", -1.0))
+        self.assertEqual(self._untold(P=[("R3", "1")], GND=[("R3", "2")]), ("inverting", -1.0))
+
+    def test_untold_plus_input_of_a_possible_difference_amplifier(self):
+        self.assertEqual(self._untold(P=[("R3", "1"), ("R4", "1")], S2=[("R3", "2")], GND=[("R4", "2")]), ("unknown", None))
+
+    def _untold_loop(self, **nets):
+        ctx = _ctx({"U1": _amp("X")}, {"Z": [("U1", "1", "AUX", "input")], "P": [("U1", "9", "A", "input")],
+                                       "N": [("U1", "8", "-", "input"), *nets.pop("N", [])],
+                                       "OUT": [("U1", "6", "OUT", "output"), *nets.pop("OUT", [])], **nets})
+        (stage,) = sd.detect_opamp_circuits(ctx)
+        self.assertIsNone(stage["non_inverting_input_net"])
+        return stage["configuration"], stage.get("gain")
+
+    def test_untold_plus_input_of_other_stages(self):
+        # a ground leg makes a non-inverting stage or not by what feeds the +IN
+        self.assertEqual(self._untold_loop(OUT=[("R1", "1")], N=[("R1", "2"), ("R2", "1")], GND=[("R2", "2")]), ("unknown", None))
+        self.assertEqual(self._untold_loop(N=[("R2", "1")], S=[("R2", "2")]), ("unknown", None))
+        self.assertEqual(self._untold_loop(OUT=[("R1", "1")], N=[("R1", "2")]), ("transimpedance_or_buffer", None))
+
+    def test_untold_plus_input_leaves_a_follower(self):
+        ctx = _ctx({"U1": _amp("X")}, {"Z": [("U1", "1", "AUX", "input")], "P": [("U1", "9", "A", "input"), ("R1", "1")],
+                                      "S": [("R1", "2")], "OUT": [("U1", "8", "-", "input"), ("U1", "6", "OUT", "output")]})
+        (stage,) = sd.detect_opamp_circuits(ctx)
+        self.assertEqual((stage["configuration"], stage["gain"], stage["non_inverting_input_net"]), ("buffer", 1.0, None))
 
     def test_one_input_pin_is_no_stage(self):
         for name in ("", "+", "FB"):
