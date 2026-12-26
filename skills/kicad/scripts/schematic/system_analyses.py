@@ -6,7 +6,7 @@ import re
 import sys
 from kicad_core.diagnostics import record
 from detector_helpers import (
-    can_line, can_pin_pair, is_addressable_led, is_esd_array_ic, is_fitted, is_tvs_diode, is_type_c_rd,
+    can_line, can_pin_pair, is_addressable_led, is_fitted, is_protection_ic, is_tvs_diode, is_type_c_rd,
     led_forward_voltage, part_label,
     type_c_cc_controller, type_c_rp,
 )
@@ -1619,6 +1619,8 @@ _LED_TERMINAL_PIN = re.compile(
 # datasheets checked: ST USBLC6-2 (DS4260 Rev 7, p. 2, table 2: IRM 150 nA at 5.25 V),
 # TI TPD4S012 (SLVS928B, p. 5, 6.5: supply and IO current 0.5 uA), Nexperia PRTR5V0U2X
 # (1 April 2023, p. 4, table 6: IR 100 nA at 3 V).
+# Port protectors with a power switch and e-fuses are counted the same: they draw about 0.1 mA
+# at most (TPD6S300A 90 uA, STEF4S 50 uA), far below the 10 mA default.
 _ESD_ARRAY_LEAKAGE_MA = 0.005
 # below this a resistor is a current-sense shunt or a jumper, not an LED series resistor
 _MIN_LED_SERIES_OHMS = 1.0
@@ -1728,7 +1730,7 @@ def analyze_power_budget(ctx: AnalysisContext,
                             if kw in search_str:
                                 est_ma = ma
                                 break
-                        if is_esd_array_ic(comp):
+                        if is_protection_ic(comp):
                             est_ma = _ESD_ARRAY_LEAKAGE_MA
                         ic_entry["estimated_mA"] = est_ma
                         rail_ics.setdefault(fed_through.get(net_name, net_name), []).append(ic_entry)

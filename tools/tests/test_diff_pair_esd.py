@@ -68,6 +68,22 @@ class DiffPairEsdCredit(unittest.TestCase):
         self.assertTrue(p["has_esd"])
         self.assertEqual(p["esd_protection"], ["D1", "D2"])
 
+    def _diode_per_leg(self, value, lib_id, **fields):
+        ds = [dict(_comp(r, "diode", value, lib_id, [("1", "K", "passive"), ("2", "A", "passive")]), **fields)
+              for r in ("D1", "D2")]
+        nets = _usb([("D1", "1", "K", "passive")], [("D2", "1", "K", "passive")],
+                    [("D1", "2", "A", "passive"), ("D2", "2", "A", "passive")])
+        return _pairs([MCU, *ds], nets)[("USB_D+", "USB_D-")]["has_esd"]
+
+    def test_tvs_series_or_description_per_leg_is_credited(self):
+        self.assertTrue(self._diode_per_leg("SMF5.0A", "Device:D"))
+        self.assertTrue(self._diode_per_leg("SM6T6V8A", "Device:D"))
+        self.assertTrue(self._diode_per_leg("D", "Device:D", description="TVS diode"))
+
+    def test_rectifier_per_leg_is_not_credited(self):
+        self.assertFalse(self._diode_per_leg("BAT54", "Diode:BAT54"))
+        self.assertFalse(self._diode_per_leg("SD103AWS", "Diode:1.5KExxA", description="Schottky Barrier Diode"))
+
     def test_tvs_on_one_leg_only_is_not_credited(self):
         d1 = _comp("D1", "diode", "ESD5Z5.0T1G", "Diode:ESD5Zxx", [("1", "K", "passive"), ("2", "A", "passive")])
         nets = _usb([("D1", "1", "K", "passive")], (), [("D1", "2", "A", "passive")])

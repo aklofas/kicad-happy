@@ -374,11 +374,13 @@ def match_family(comp: dict, families: dict[str, Iterable[str]]) -> str | None:
 # TVS/ESD part-name fragments: the protection-device and USB VBUS keyword sets, plus
 # families without either word in their names (SRV05, SM712, CDSOT, USBUF/USBULC,
 # NUF2/STF202 USB filters, AOZ89xx, H5VU, CM121x/CM123x, BSD5C, SP300x/SP301x,
-# Wurth 82400xxx, CDDFN, ECMF).  Not "sp30": SP30xx also names RS-485 transceivers.
+# Wurth 82400xxx, CDDFN, ECMF, SN65220, SP72x, SMDA, ESDA).  Not "sp30": SP30xx also names
+# RS-485 transceivers.
 _PROTECTION_KEYWORDS = ("tvs", "esd", "pesd", "prtr", "usblc", "sp0", "tpd", "ip4", "rclamp",
                         "smaj", "smbj", "p6ke", "1.5ke", "lesd", "nup", "srv05", "sm712", "cdsot",
                         "usbuf", "usbulc", "nuf2", "stf202", "aoz89", "h5vu", "cm121", "cm123",
-                        "bsd5c", "sp300", "sp301", "82400", "cddfn", "ecmf")
+                        "bsd5c", "sp300", "sp301", "82400", "cddfn", "ecmf",
+                        "sn65220", "sp72", "smda", "esda")
 _DRIVER_PIN_TYPES = ("output", "tri_state", "power_out")
 
 
@@ -393,19 +395,42 @@ def _only_this_part_drives(ctx: AnalysisContext, ref: str, net: str) -> bool:
             and not any(p.get("pin_type") == "input" for p in pins if p["component"] == ref))
 
 
-# Part names the protection detector and the power budget read as an ESD / TVS array IC
-ESD_ARRAY_IC_KEYWORDS = ("usblc", "tpd", "prtr", "ip42", "sp05", "esda",
-                         "pesd", "nup4", "sn65220", "dtc11", "sp72",
-                         "tvs18", "tvs1", "ecmf", "cdsot", "smda", "rclamp")
+# In the name of a part that is no diode a keyword counts at the start of a word (JESD21, HIP4082,
+# DIP40 and ESP03 hold one inside), and these only in a narrower form: SP0256 is a speech chip,
+# IP485x are SD-card level translators, Toshiba TPD4207F drives motors, TVSOP is a package.
+_IC_NAME_FORMS = {"tvs": r"tvs(?!op)", "sp0": r"sp0[35]", "ip4": r"ip4(?!85)", "nup": r"nup\d",
+                  "tpd": r"tpd(?!\d{4})", "usbuf": r"usbuf\d", "smda": r"smda\d"}
+# Distinctive names also count behind a maker's prefix (SESRV05, PSM712, TPUSBLC6, TPESD0504).
+_PROTECTION_IC_NAME = re.compile(
+    r"(?<![a-z0-9])(?:" + "|".join(_IC_NAME_FORMS.get(k, re.escape(k)) for k in _PROTECTION_KEYWORDS)
+    + r")|usblc|srv05|sm712|smaj|(?:pesd|esda)\d")
+# Parts a protection library also holds that switch a supply and clamp no line: the STEF e-fuses
+# (STEF4S, ST DocID025259 Rev 2 p1) and the NCP349 / NCP361 overvoltage protection controllers.
+_SUPPLY_PROTECTOR = re.compile(r"(?<![a-z0-9])(?:stef\d|ncp3(?:49|61)(?!\d))")
+
+
+def names_protection(text: str) -> bool:
+    """*text*, the name of an IC or a module, holds an ESD / TVS part name."""
+    return bool(_PROTECTION_IC_NAME.search(text.lower()))
+
+
+def is_protection_ic(comp: dict) -> bool:
+    """An IC named as an ESD / TVS array or port protector, or one from a Power_Protection library:
+    its supply pins draw microamperes (TPD6S300A 90 uA, STEF4S 50 uA), not a load current."""
+    if comp.get("type") != "ic":
+        return False
+    lib = comp.get("lib_id") or ""
+    return "power_protection:" in lib.lower() or names_protection((comp.get("value") or "") + " " + lib)
 
 
 def is_esd_array_ic(comp: dict) -> bool:
-    """An IC named as an ESD / TVS array, or one from a Power_Protection library."""
-    if comp.get("type") != "ic":
+    """A protection IC that clamps the lines it sits on; an e-fuse or overvoltage controller does
+    not. A value that names an array outranks the symbol it is drawn on."""
+    value = (comp.get("value") or "").lower()
+    if not is_protection_ic(comp) or _SUPPLY_PROTECTOR.search(value):
         return False
-    val = (comp.get("value") or "").lower()
-    lib = (comp.get("lib_id") or "").lower()
-    return "power_protection:" in lib or any(k in val or k in lib for k in ESD_ARRAY_IC_KEYWORDS)
+    return names_protection(value) or not _SUPPLY_PROTECTOR.search(
+        symbol_name(comp.get("lib_id") or "").lower())
 
 
 # Value words that mark a part not fitted. A do-not word counts anywhere as a whole word
@@ -514,10 +539,11 @@ def is_protection_part(comp: dict, ctx: AnalysisContext, pair_suffixes) -> bool:
     ctype = comp.get("type")
     if ctype in ("varistor", "surge_arrester"):
         return True
-    if ctype not in ("diode", "ic", "other"):
+    if ctype == "diode":
+        return is_tvs_diode(comp)
+    if ctype not in ("ic", "other"):
         return False
-    text = " ".join((comp.get("value") or "", comp.get("lib_id") or "", comp.get("mpn") or "")).lower()
-    if any(k in text for k in _PROTECTION_KEYWORDS):
+    if names_protection(" ".join((comp.get("value") or "", comp.get("lib_id") or "", comp.get("mpn") or ""))):
         return True
     if ctype != "ic":
         return False
@@ -751,14 +777,32 @@ _TVS_WORDS = re.compile(r"\btvs\b|transient[- ]?voltage[- ]?suppress|\btransil\b
                         r"|\besd (?:protection|suppress|diode)")
 
 
+# What a value, part number or description calls a diode that is no clamp, and common Schottky,
+# rectifier and switching series (SD103, SS34, RB521, 1N5819, 1N4007, 1N4148, BAT54). Not SS8050.
+_RECTIFIER_WORDS = re.compile(r"schottky|\brectifier\b|\bswitching diode\b")
+_RECTIFIER_SERIES = re.compile(r"(?<![a-z0-9])(?:sd10[13]|ss[1-3]\d(?!\d)|rb\d{3}|bat\d\d"
+                               r"|1n(?:581[7-9]|582[0-2]|400[1-7]|4148))")
+
+
+def _names_tvs(text: str) -> bool:
+    return any(k in text for k in _PROTECTION_KEYWORDS) or bool(_TVS_FAMILIES.search(text))
+
+
 def is_tvs_diode(comp: dict) -> bool:
-    """A TVS or ESD clamp diode: a protection name in its value, lib_id or MPN, a TVS series,
-    or a description or symbol keywords that call it one."""
-    name = " ".join((comp.get("value") or "", comp.get("lib_id") or "", comp.get("mpn") or "")).lower()
-    if any(k in name for k in _PROTECTION_KEYWORDS) or _TVS_FAMILIES.search(name):
+    """A TVS or ESD clamp diode. In order: a protection name or TVS series in the value or MPN
+    makes it one; a Schottky, rectifier or switching diode named there is none; a description that
+    calls it one does; last the symbol's name or keywords, unless the description names a rectifier."""
+    part = ((comp.get("value") or "") + " " + (comp.get("mpn") or "")).lower()
+    if _names_tvs(part):
         return True
-    words = " ".join((comp.get("description") or "", comp.get("keywords") or "")).lower()
-    return bool(_TVS_WORDS.search(words))
+    if _RECTIFIER_WORDS.search(part) or _RECTIFIER_SERIES.search(part):
+        return False
+    description = (comp.get("description") or "").lower()
+    if _TVS_WORDS.search(description):
+        return True
+    return not _RECTIFIER_WORDS.search(description) and (
+        _names_tvs((comp.get("lib_id") or "").lower())
+        or bool(_TVS_WORDS.search((comp.get("keywords") or "").lower())))
 
 
 # USB Type-C source Rp by pull-up rail: (nominal ohms, tolerance, status, text) for default USB,

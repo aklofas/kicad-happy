@@ -3840,8 +3840,7 @@ def _is_bridge_leg(ctx: AnalysisContext, ref: str, drain_net: str | None, source
 
 # "bzy": BZY-series zeners (BZY55C2V4-BZY55C36 500 mW zener diode, Taiwan Semiconductor
 # Version E2301 p1).
-_CLAMP_DIODE_WORDS = ("zener", "tvs", "smaj", "smbj", "smcj", "p6ke", "p4ke", "1.5ke",
-                      "bzx", "bzt", "bzy", "mmsz", "1n47", "1n52")
+_CLAMP_DIODE_WORDS = ("zener", "smcj", "p4ke", "bzx", "bzt", "bzy", "mmsz", "1n47", "1n52")
 # 1N5333-1N5388 are zeners; 1N5391-1N5399 next to them are rectifiers.
 _ZENER_1N53 = re.compile(r"1n53[3-8]\d")
 

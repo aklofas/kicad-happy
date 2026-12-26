@@ -60,6 +60,32 @@ class IsTvsDiode(unittest.TestCase):
         for comp in cases:
             self.assertFalse(is_tvs_diode(comp), comp["value"])
 
+    def test_rectifier_drawn_on_a_tvs_symbol_is_not_a_tvs(self):
+        from detector_helpers import is_tvs_diode
+        cases = [_diode("D1", "SD103AWS", "Diode:1.5KExxA", description="Schottky Barrier Diode"),
+                 _diode("D2", "D", "Diode:1.5KExxA", description="Fast switching diode"),
+                 _diode("D3", "Schottky", "Device:D_TVS"),
+                 _diode("D4", "SS34", "PCB_Library:SMBJ24A"),
+                 _diode("D5", "RB521S30T1G", "Diode:ESD5Zxx", keywords="esd tvs unidirectional diode"),
+                 # KiCad fills the description from the symbol, not from the part
+                 _diode("D6", "1N5819", "Device:D_TVS",
+                        description="Bidirectional transient-voltage-suppression diode"),
+                 _diode("D7", "D", "Device:D_TVS", mpn="BAT54")]
+        for comp in cases:
+            self.assertFalse(is_tvs_diode(comp), comp["value"])
+
+    def test_tvs_symbol_still_counts_under_any_other_value(self):
+        from detector_helpers import is_tvs_diode
+        cases = [_diode("D1", "D", "Diode:1.5KExxA"), _diode("D2", "24V", "Device:D_TVS"),
+                 _diode("D3", "SS8050", "Power_Protection:ESDA5V3L"),
+                 _diode("D4", "SD05", "Device:D_TVS"),
+                 _diode("D5", "H3V3U10B", "Device:D_TVS"),
+                 _diode("D6", "SMF5.0A", "Diode:1N5819", description="40V 1A Schottky Barrier Rectifier Diode"),
+                 _diode("D7", "PTVS58VS1UR", "Device:D_Schottky", description="Schottky diode"),
+                 _diode("D8", "D", "Device:D_Schottky", mpn="SMBJ24A", description="Schottky diode")]
+        for comp in cases:
+            self.assertTrue(is_tvs_diode(comp), comp["value"])
+
 
 class ProtectionDevices(unittest.TestCase):
     def test_smf_tvs_on_vbus_is_a_protection_device(self):
@@ -91,6 +117,10 @@ class VbusProtection(unittest.TestCase):
         self.assertEqual([f["components"] for f in result["findings"] if f["rule_id"] == "UC-002"],
                          [["J15"]])
 
+    def test_schottky_on_a_tvs_symbol_fails(self):
+        result = _usb_result(_diode("D5", "SD103AWS", "Diode:1.5KExxA", description="Schottky Barrier Diode"))
+        self.assertEqual(result["connectors"][0]["checks"]["vbus_esd_protection"], "fail")
+
 
 class FlybackClamp(unittest.TestCase):
     def test_tvs_series_is_a_clamp_not_a_flyback_diode(self):
@@ -99,6 +129,12 @@ class FlybackClamp(unittest.TestCase):
         self.assertTrue(_is_clamp_diode(_diode("D2", "D", "Device:D",
                                                description="Transil Transient Voltage Suppressor")))
         self.assertFalse(_is_clamp_diode(_diode("D3", "1N4007", "Diode:1N4007")))
+
+    def test_rectifier_on_a_tvs_symbol_is_a_flyback_diode(self):
+        from signal_detectors import _is_clamp_diode
+        self.assertFalse(_is_clamp_diode(_diode("D1", "SS34", "PCB_Library:SMBJ24A")))
+        self.assertTrue(_is_clamp_diode(_diode("D2", "D", "Diode:1.5KExxA")))
+        self.assertTrue(_is_clamp_diode(_diode("D3", "D", "Diode:SMCJxxA")))
 
 
 if __name__ == "__main__":
