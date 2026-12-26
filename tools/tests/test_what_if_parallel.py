@@ -33,12 +33,12 @@ OPAMP = {"detector": "detect_opamp_circuits", "rule_id": "OA-DET", "reference": 
          "components": ["U6"]}
 
 
-def _run(*args, patched=False):
+def _run(*args, patched=False, findings=(DIVIDER, REGULATOR, OPAMP)):
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, "sch.json")
         out = os.path.join(tmp, "patched.json")
         with open(p, "w", encoding="utf-8") as f:
-            json.dump({"analyzer_type": "schematic", "findings": [DIVIDER, REGULATOR, OPAMP],
+            json.dump({"analyzer_type": "schematic", "findings": list(findings),
                        "components": COMPONENTS}, f)
         extra = ["--output", out] if patched else []
         r = subprocess.run([sys.executable, str(WHAT_IF), p, *args, *extra], capture_output=True,
@@ -64,6 +64,55 @@ class FeedbackPath(unittest.TestCase):
         (stage,) = json.loads(r.stdout)["affected_subcircuits"]
         self.assertEqual(stage["after"]["gain"], -98.0)
         self.assertNotIn("not recomputed", r.stderr)
+
+
+class WithheldGain(unittest.TestCase):
+    """A stage the analyzer gave no gain (a trimmer, a switched resistor) gets none here."""
+
+    def _stage(self, configuration):
+        return {**{k: v for k, v in OPAMP.items() if not k.startswith("gain")}, "configuration": configuration,
+                "feedback_resistor": {"ref": "R14", "ohms": 147000.0}}
+
+    def test_a_resistor_change_writes_no_gain(self):
+        for configuration in ("inverting", "non_inverting", "compensator"):
+            for change in ("R15=1.5k", "R14=100k", "R15=1.5k+-5%"):
+                with self.subTest(configuration=configuration, change=change):
+                    r, out = _run(change, patched=True, findings=[self._stage(configuration)])
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    (stage,) = out["findings"]
+                    self.assertNotIn("gain", stage)
+                    self.assertNotIn("gain_dB", stage)
+                    self.assertEqual(stage[{"R15": "input_resistor", "R14": "feedback_resistor"}[change[:3]]]["ohms"],
+                                     100000.0 if change.startswith("R14") else 1500.0)
+                    self.assertIn("the analysis gives no gain for U6", r.stderr)
+
+    def test_the_warning_comes_once(self):
+        for changes in (("R15=1k,2k,3k",), ("R15=1.5k+-5%",), ("R15=1.5k", "R14=100k")):
+            with self.subTest(changes=changes):
+                r = _run(*changes, findings=[self._stage("inverting")])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.count("gives no gain for U6"), 1, r.stderr)
+        # beside a feedback path of several parts, whose own warning covers only a change to its parts
+        on_path = {k: v for k, v in OPAMP.items() if not k.startswith("gain")}
+        for changes, refs in ((("R15=1.5k",), "R15"), (("R15=1k,2k",), "R15"), (("R15=1.5k", "R14=100k"), "R15"),
+                              (("R14=100k",), None)):
+            with self.subTest(changes=changes, path=True):
+                r = _run(*changes, findings=[on_path])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.count("gives no gain for U6"), 1 if refs else 0, r.stderr)
+                if refs:
+                    self.assertIn(f"none is computed from {refs}'s change", r.stderr)
+
+    def test_fix_proposes_no_resistor(self):
+        r = _run("--fix", "opamp_circuits[0]", "--target", "-10", findings=[self._stage("inverting")])
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertEqual(r.stderr.count("gives no gain for U6"), 1, r.stderr)
+        r = _run("--fix", "opamp_circuits[0]", "--target", "-10")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_tolerance_spreads_no_gain(self):
+        r = _run("R15=1.5k+-5%", findings=[self._stage("inverting")])
+        self.assertEqual(json.loads(r.stdout)["affected_subcircuits"][0]["tolerance"], [])
 
 
 class ParallelArm(unittest.TestCase):

@@ -164,7 +164,10 @@ def _recalc_regulator_dissipation(det: dict) -> None:
 
 
 def _recalc_opamp_gain(det: dict) -> None:
-    """Opamp: gain and gain_dB from feedback/input resistors."""
+    """Opamp: gain and gain_dB from feedback/input resistors, when the record has a gain. The
+    detector leaves it out where the two resistors do not set it."""
+    if det.get("gain") is None:
+        return
     rf = det.get("feedback_resistor", {}).get("ohms")
     ri = det.get("input_resistor", {}).get("ohms")
     if rf and ri and ri > 0:
@@ -267,7 +270,10 @@ def _inverse_lc_resonant(det: dict, target_field: str, target_value: float) -> l
 
 
 def _inverse_opamp_gain(det: dict, target_field: str, target_value: float) -> list:
-    """Solve for Rf given target gain (or gain_dB)."""
+    """Solve for Rf given target gain (or gain_dB); nothing for a stage whose gain the detector
+    leaves out, as the two resistors do not set it."""
+    if det.get("gain") is None:
+        return []
     target_gain = target_value
     if target_field == "gain_dB":
         target_gain = 10 ** (target_value / 20.0)

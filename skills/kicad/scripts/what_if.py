@@ -284,6 +284,20 @@ def _find_affected(signal_analysis: dict, changes: dict) -> list:
 # Apply changes and recalculate
 # ---------------------------------------------------------------------------
 
+def _warn_withheld_gains(affected: list) -> None:
+    """Say once per op-amp stage that its record has no gain, so a resistor change gives none.
+    A change to a part of a feedback path of several parts has a warning of its own."""
+    for det_type, _, det, matched in affected:
+        if det_type != "opamp_circuits" or det.get("gain") is not None:
+            continue
+        path = (det.get("feedback_resistor") or {}).get("path_components") or ()
+        refs = sorted(r for r, paths in matched.items()
+                      if r not in path and any(vkey == "ohms" for _, vkey in paths))
+        if refs:
+            print(f"Warning: the analysis gives no gain for {det.get('reference')}; none is computed "
+                  f"from {', '.join(refs)}'s change", file=sys.stderr)
+
+
 def _apply_changes(det: dict, changes: dict, matched_refs: dict,
                    det_type: str, part_values: dict = None) -> dict:
     """Deep-copy detection, apply value changes, recalculate derived fields.
@@ -489,6 +503,8 @@ def _run_sweep(analysis: dict, sweep: SweepSpec, fixed_changes: dict) -> dict:
         step_changes[sweep.ref] = (val, val_str)
 
         affected = _find_affected(signal, step_changes)
+        if not results_per_step:
+            _warn_withheld_gains(affected)
         step_subcircuits = []
         for det_type, idx, det, matched in affected:
             patched = _apply_changes(det, step_changes, matched, det_type=det_type,
@@ -1588,6 +1604,9 @@ def main(argv: list[str] | None = None) -> int:
             if target_field == "ratio" and not 0 < target_value < 1:
                 why = (f"target ratio {target_value:g} is outside (0, 1); a divider target is "
                        f"Vout/Vin (feedback: Vref/Vout), not a voltage")
+            elif fix_det_type == "opamp_circuits" and det.get("gain") is None:
+                why = (f"the analysis gives no gain for {det.get('reference')}, so no resistor "
+                       f"value is computed for one")
             else:
                 why = (f"no component values reach {target_field}={target_value:g} "
                        f"for this detection")
@@ -1673,6 +1692,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # Apply changes to each affected detection
+    _warn_withheld_gains(affected)
     patched_dets = []
     part_values = _part_values(analysis)
     for det_type, idx, det, matched in affected:
