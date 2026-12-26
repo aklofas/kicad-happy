@@ -1612,47 +1612,43 @@ def analyze_schematic(path: str, project_root: str | None = None,
 
 # Rules that report something missing: a supply source, a DC path, a pull-up.  Only PP-001 and
 # RS-002 report errors today; the other two are listed so that the rule holds if they ever do.
+# PR-001's missing pull-up is handled apart: only a sheet read without its project lowers it.
 _ABSENCE_RULES = frozenset({"PP-001", "RS-001", "RS-002", "PU-001"})
 _UNREAD_PARTS = ("this KiCad 5 schematic holds parts whose pins could not be read, and a part with no "
                  "pins may be the missing source or path")
-_READ_ALONE = ("this KiCad 5 sheet was read without the rest of its project, which may hold the missing "
-               "source or path")
+_READ_ALONE = "this KiCad 5 sheet was read without the rest of its project, which may hold the missing "
 
 
-def _lower_absence_errors(result: dict, schematic_path: str) -> None:
-    """Report the absence rules' errors as warnings on a legacy schematic that was not read
-    completely: it holds parts with no pins, or it is a sheet of a project (`_project_schematics`
-    names another file) read without that project's root.  Mutates *result*."""
+def _incomplete_legacy_read(result: dict, schematic_path: str) -> tuple[bool, bool]:
+    """(holds parts with no pins, read without its project) for a legacy schematic; the second is
+    true for a sheet of a project (`_project_schematics` names another file) read without that
+    project's root.  Both are false for a KiCad 6+ file."""
     coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage")
     if coverage is None:
-        return
-    errors = [f for f in result.get("findings") or []
-              if f.get("rule_id") in _ABSENCE_RULES and f.get("severity") == "error"]
-    if not errors:
-        return
-    reasons = []
-    if coverage.get("unresolved"):
-        reasons.append(_UNREAD_PARTS)
+        return False, False
     sheet = Path(schematic_path).resolve()
-    if any(root != sheet for root in _project_schematics(str(sheet))):
-        reasons.append(_READ_ALONE)
-    if not reasons:
-        return
-    for finding in errors:
-        finding["severity"] = "warning"
-        finding["description"] += f" Reported as a warning, not an error: {'; '.join(reasons)}."
-        if finding["rule_id"] == "RS-002":
-            finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
+    return bool(coverage.get("unresolved")), any(root != sheet for root in _project_schematics(str(sheet)))
 
 
-def _mark_unread_source_heuristic(result: dict) -> None:
-    """RS-001 (rail has no declared source) is heuristic on a legacy schematic that holds parts with
-    no pins: the source may be one of them.  Mutates *result*."""
-    coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage") or {}
-    if not coverage.get("unresolved"):
+def _qualify_absence_findings(result: dict, schematic_path: str) -> None:
+    """On a legacy schematic that was not read completely, what a rule reports as missing may be in
+    the part that was not read.  Mutates *result*: the absence rules' errors become warnings, and so
+    does PR-001's missing I2C pull-up (its only error) on a sheet read without its project; RS-001
+    and a lowered RS-002 are heuristic."""
+    unread_parts, read_alone = _incomplete_legacy_read(result, schematic_path)
+    if not (unread_parts or read_alone):
         return
     for finding in result.get("findings") or []:
-        if finding.get("rule_id") == "RS-001":
+        rule_id, reasons = finding.get("rule_id"), []
+        if rule_id in _ABSENCE_RULES:
+            reasons = [_UNREAD_PARTS] * unread_parts + [_READ_ALONE + "source or path"] * read_alone
+        elif rule_id == "PR-001" and read_alone:
+            reasons = [_READ_ALONE + "pull-up"]
+        lowered = bool(reasons) and finding.get("severity") == "error"
+        if lowered:
+            finding["severity"] = "warning"
+            finding["description"] += f" Reported as a warning, not an error: {'; '.join(reasons)}."
+        if rule_id == "RS-001" or (rule_id == "RS-002" and lowered):
             finding["confidence"] = finding["provenance"]["confidence"] = "heuristic"
 
 
@@ -1844,8 +1840,7 @@ def finalize_for_cli(result: dict, config: dict, *, schematic_path: str, lifecyc
         }
 
     # Before the filters and the rollups below, which count severities and confidences.
-    _lower_absence_errors(result, schematic_path)
-    _mark_unread_source_heuristic(result)
+    _qualify_absence_findings(result, schematic_path)
 
     from output_filters import apply_output_filters
     apply_output_filters(result, stage)

@@ -1,11 +1,13 @@
 """PP-001 and RS-002 on a KiCad 5 schematic that was not read completely: a warning, not an error.
 Either it holds parts with no pins, and such a part may be the missing source or path, or it is a
 sub-sheet read without its project, which may hold them.  RS-001 (rail has no declared source) is a
-warning on any schematic; with parts that have no pins it is also heuristic.
+warning on any schematic; in both cases it is also heuristic.  A missing I2C pull-up (PR-001) is a
+warning only on the sub-sheet read without its project.
 
 Oracle: format-derived.  U1.1 (VDD) has only C1 on it, whose other end is the +5V rail (PP-001);
 +3V3 feeds U3 and reaches the source on VBUS only through the open jumper JP1 (RS-002).  +1V8 feeds U4
-and nothing sources it (RS-001).  X1 is a part that no library defines."""
+and nothing sources it (RS-001).  U5 is an I2C part with no resistor on SDA or SCL (PR-001).  X1 is a
+part that no library defines."""
 import copy, json, os, sys, tempfile, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -16,7 +18,7 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 import analyze_schematic as cli  # noqa: E402
 from finding_schema import compute_trust_summary  # noqa: E402
-from schematic.pipeline import _lower_absence_errors, analyze_schematic, finalize_for_cli  # noqa: E402
+from schematic.pipeline import _qualify_absence_findings, analyze_schematic, finalize_for_cli  # noqa: E402
 
 NOTE = "a part with no pins may be the missing source or path."
 
@@ -31,6 +33,8 @@ def _def(name, ref, *pins):
 CACHE = ("EESchema-LIBRARY Version 2.4\n#encoding utf-8\n"
          + _def("CHIP", "U", ("1", "VDD", "W"), ("2", "GND", "W"))
          + _def("SOURCE", "U", ("1", "OUT", "w"), ("2", "GND", "W"))
+         + _def("PCA9555", "U", ("1", "SDA", "B"), ("2", "SCL", "I"))
+         + _def("RES", "R", ("1", "~", "P"), ("2", "~", "P"))
          + _def("CAP", "C", ("1", "~", "P"), ("2", "~", "P"))
          + _def("SolderJumper_2_Open", "JP", ("1", "A", "P"), ("2", "B", "P"))
          + "#End Library\n")
@@ -50,6 +54,8 @@ PP001 = _part("CHIP", "U1", 1000, "CORE", "GND") + _part("CAP", "C1", 2000, "COR
 RS002 = (_part("CHIP", "U3", 3000, "+3V3", "GND") + _part("SOURCE", "U2", 4000, "VBUS", "GND")
          + _part("SolderJumper_2_Open", "JP1", 5000, "+3V3", "VBUS"))
 RS001 = _part("CHIP", "U4", 7000, "+1V8", "GND")
+PR001 = _part("PCA9555", "U5", 8000, "SDA", "SCL")
+PULLUPS = _part("RES", "R1", 9000, "+3V3", "SDA") + _part("RES", "R2", 9500, "+3V3", "SCL")
 UNREAD = _part("NOT_IN_ANY_LIBRARY", "X1", 6000)
 
 
@@ -127,7 +133,7 @@ class LegacyAbsenceSeverity(unittest.TestCase):
 
     def test_a_second_pass_adds_nothing(self):
         again = copy.deepcopy(self.unread)
-        _lower_absence_errors(again, "t.sch")
+        _qualify_absence_findings(again, "t.sch")
         self.assertEqual(again, self.unread)
 
     def test_finding_id_unchanged(self):
@@ -141,6 +147,8 @@ class LegacyAbsenceSeverity(unittest.TestCase):
 
     def test_pr001_error_stays(self):
         self._stays("PR-001")
+        found = [f for f in _run(PR001 + UNREAD)["findings"] if f["rule_id"] == "PR-001"]
+        self.assertEqual([f["severity"] for f in found], ["error"] * 2)
 
     def _stays(self, rule_id):
         found = _only(_run(UNREAD, extra=[_error(rule_id)]), rule_id)
@@ -209,6 +217,8 @@ class SubSheetReadAlone(unittest.TestCase):
     """root.sch, with root-cache.lib, uses child.sch: the child read by itself reads that cache,
     and what it misses may be on the root or on another of its sheets."""
     ALONE = "this KiCad 5 sheet was read without the rest of its project, which may hold the missing source or path"
+    PULLUP = ("Reported as a warning, not an error: this KiCad 5 sheet was read without the rest of its project, "
+              "which may hold the missing pull-up.")
 
     def _files(self, folder, **bodies):
         """<name>.sch per body, with <name>-cache.lib when the name starts with root."""
@@ -248,10 +258,38 @@ class SubSheetReadAlone(unittest.TestCase):
             found = _only(self._project(target), "RS-002")
             self.assertEqual((found["confidence"], found["provenance"]["confidence"]), (confidence,) * 2)
 
-    def test_rs001_keeps_its_confidence(self):
-        """Read without its project is not the same as unread parts."""
-        for body, confidence in ((RS001, "deterministic"), (RS001 + UNREAD, "heuristic")):
-            self.assertEqual(_confidences(_only(self._project("child", body), "RS-001")), (confidence,) * 2)
+    def test_rs001_is_heuristic(self):
+        before, after = (_only(self._project(target, RS001), "RS-001") for target in ("root", "child"))
+        self.assertEqual((before["severity"], _confidences(before)), ("warning", ("deterministic",) * 2))
+        before["confidence"] = before["provenance"]["confidence"] = "heuristic"
+        self.assertEqual(after, before)
+
+    def _pullup_findings(self, target, **bodies):
+        return {f["summary"].split(": ")[1]: f for f in self._read(target, **bodies)["findings"]
+                if f["rule_id"] == "PR-001"}
+
+    def test_missing_i2c_pullup_is_a_warning(self):
+        bodies = {"root": _sheet("child.sch"), "child": PR001}
+        before, after = self._pullup_findings("root", **bodies), self._pullup_findings("child", **bodies)
+        self.assertEqual(set(before), {"SDA missing pull-up", "SCL missing pull-up"})
+        self.assertEqual(set(after), set(before))
+        for line, error in before.items():
+            self.assertEqual(error["severity"], "error")
+            self.assertEqual(after[line], {**error, "severity": "warning",
+                                           "description": f"{error['description']} {self.PULLUP}"})
+
+    def test_pullups_on_the_root_are_not_missing_there(self):
+        bodies = {"root": _sheet("child.sch") + PULLUPS, "child": PR001}
+        self.assertEqual(self._pullup_findings("root", **bodies), {})
+        self.assertEqual([f["severity"] for f in self._pullup_findings("child", **bodies).values()], ["warning"] * 2)
+
+    def test_missing_i2c_pullup_names_only_the_unread_project(self):
+        """A part with no pins does not lower it, so it is not given as a reason."""
+        found = self._pullup_findings("child", root=_sheet("child.sch"), child=PR001 + UNREAD)
+        self.assertEqual(len(found), 2)
+        for finding in found.values():
+            self.assertTrue(finding["description"].endswith(self.PULLUP), finding["description"])
+            self.assertNotIn("no pins", finding["description"])
 
     def test_both_reasons_in_one_sentence(self):
         for rule_id in ("PP-001", "RS-002"):
@@ -261,20 +299,23 @@ class SubSheetReadAlone(unittest.TestCase):
 
     def test_a_second_pass_adds_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
-            self._files(tmp, root=_sheet("child.sch"), child=PP001 + RS002)
+            self._files(tmp, root=_sheet("child.sch"), child=PP001 + RS002 + PR001)
             path = os.path.join(tmp, "child.sch")
             result = analyze_schematic(path)
-            _lower_absence_errors(result, path)
+            _qualify_absence_findings(result, path)
             once = copy.deepcopy(result)
-            _lower_absence_errors(result, path)
+            _qualify_absence_findings(result, path)
         self.assertIn(self.ALONE, _only(once, "PP-001")["description"])
         self.assertEqual(result, once)
 
     def test_no_project_found_keeps_errors(self):
         # no other schematic; one that uses no sheet; one that uses another sheet
         for files in ({}, {"root": ""}, {"root": _sheet("other.sch"), "other": ""}):
-            found = _only(self._read("child", [_error("PP-001")], child="", **files), "PP-001")
-            self.assertEqual((found["severity"], found["description"]), ("error", "As found."))
+            result = self._read("child", [_error(r) for r in ("PP-001", "PR-001", "RS-001")], child="", **files)
+            for rule_id in ("PP-001", "PR-001", "RS-001"):
+                found = _only(result, rule_id)
+                expected = ("error", "deterministic", "As found.")
+                self.assertEqual((found["severity"], found["confidence"], found["description"]), expected, rule_id)
 
     def test_a_sheet_with_its_own_cache_is_its_own_project(self):
         # root_b is a project of its own and a sheet of root_a: read alone it is read as root_b.
@@ -290,9 +331,11 @@ class SubSheetReadAlone(unittest.TestCase):
 
     def test_only_the_absence_rules_are_lowered(self):
         """RS-001 and PU-001 report no errors today; the records here are made up."""
-        for rule_id, severity in (("VM-001", "error"), ("PR-001", "error"), ("RS-001", "warning"), ("PU-001", "warning")):
+        for rule_id, severity in (("VM-001", "error"), ("PR-003", "error"), ("RS-001", "warning"),
+                                  ("PU-001", "warning"), ("PR-001", "warning")):
             found = _only(self._project("child", "", [_error(rule_id)]), rule_id)
-            self.assertEqual((found["severity"], found["confidence"]), (severity, "deterministic"), rule_id)
+            confidence = "heuristic" if rule_id == "RS-001" else "deterministic"
+            self.assertEqual((found["severity"], found["confidence"]), (severity, confidence), rule_id)
             self.assertEqual("Reported as a warning" in found["description"], severity == "warning")
 
     def test_rollups_follow(self):
