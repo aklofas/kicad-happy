@@ -412,12 +412,37 @@ def is_esd_array_ic(comp: dict) -> bool:
 # ("DNP", "0R DNP", "120,DNF", "220pF (DNI)"); a two-letter mark counts as the first word, alone
 # or before the alternate value ("NC", "NA(10k/R0402)", "N~{C}10pF", "NI/0.3pF").
 NOFIT_VALUE_WORDS = ("DNP", "DNF", "DNI", "DNS", "DNL", "DNM", "NOPOP", "NOFIT", "UNFITTED",
-                     "NOSTUFF", "NOLOAD")
+                     "NOSTUFF", "NOLOAD", "DNE")
 NOFIT_VALUE_MARKS = ("NC", "NF", "NI", "NM", "NP", "NA")
+# Types on which a mark written with points or a stroke may stand beside a value ("10k (N.C.)").
+_VALUED_TYPES = ("resistor", "capacitor", "inductor", "ferrite_bead", "diode", "led")
+_NOFIT_TOKEN_SPLIT = re.compile(r"[\s,;()]+")
 _NOFIT_VALUE_PHRASE = re.compile(r"^(?:DO NOT (?:POPULATE|PLACE|FIT|MOUNT|INSTALL|STUFF)"
                                  r"|NOT (?:FITTED|MOUNTED|POPULATED|INSTALLED|PLACED|USED)"
                                  r"|NO (?:POP|FIT|STUFF|LOAD))(?![A-Z0-9])")
 _NOFIT_VALUE_SPLIT = re.compile(r"[\s/,;()\-]+")
+
+
+def _has_punctuated_nofit_mark(value: str, ctype: str | None) -> bool:
+    """*value* (upper case) holds N/F, N.F., D.N.P., N.C., N/P or N.P. as a whole token. The first
+    three count anywhere, but "100 N.F." on a capacitor is nanofarads. N.C. can be a contact and
+    N/P a transistor pair, so beside other text they count only on a passive, diode or LED, and only
+    when every other token starts with a digit: a relay can be typed by its reference letter alone
+    ("COM N.C.", "Reed N.C." on RY1). "10uF N/P" on a capacitor is non-polar."""
+    tokens = [t.rstrip(".") for t in _NOFIT_TOKEN_SPLIT.split(value) if t]
+    if "D.N.P" in tokens:
+        return True
+    for i, token in enumerate(tokens):
+        if token in ("N/F", "N.F") and not (
+                ctype == "capacitor" and i and re.fullmatch(r"[\d.]+", tokens[i - 1])):
+            return True
+    marks = [t for t in tokens if t in ("N.C", "N/P", "N.P")]
+    if not marks or len(tokens) > 1 and not (
+            ctype in _VALUED_TYPES and all(t[:1].isdigit() for t in tokens if t not in marks)):
+        return False
+    if "N.C" in marks:  # a test point's value names its signal
+        return tokens[-1] == "N.C" and ctype not in ("jumper", "switch", "relay", "test_point")
+    return ctype != "transistor" and (ctype != "capacitor" or tokens[0] in marks)
 
 
 def has_nofit_value(comp: dict) -> bool:
@@ -430,9 +455,11 @@ def has_nofit_value(comp: dict) -> bool:
         return False
     if any(w in NOFIT_VALUE_WORDS for w in words) or _NOFIT_VALUE_PHRASE.match(" ".join(words)):
         return True
+    ctype = comp.get("type")
+    if _has_punctuated_nofit_mark(value, ctype):
+        return True
     if words[0] not in NOFIT_VALUE_MARKS:
         return False
-    ctype = comp.get("type")
     if words[0] == "NC":
         return ctype not in ("jumper", "switch", "relay") and "COM" not in words and "NO" not in words
     return not (words[0] == "NP" and ctype == "transistor")
