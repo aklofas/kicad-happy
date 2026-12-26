@@ -20,8 +20,8 @@ import domain_detectors as dd  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
 
 
-def records(value, lib_id="", pin_names=("1B", "1C"), kind="ic"):
-    comp = {"reference": "U1", "type": kind, "value": value, "lib_id": lib_id,
+def records(value, lib_id="", pin_names=("1B", "1C"), kind="ic", mpn=""):
+    comp = {"reference": "U1", "type": kind, "value": value, "lib_id": lib_id, "mpn": mpn,
             "footprint": "", "pins": []}
     nets = {f"N{i}": {"name": f"N{i}", "point_count": 0, "no_connect": False,
                       "has_pwr_flag": False, "labels": [],
@@ -89,6 +89,20 @@ class DriverTypes(unittest.TestCase):
                 ("A4988", "ULN2003_board:A4988", "stepper")):
             with self.subTest(value=value, lib_id=lib_id):
                 self.assertEqual(driver_type(value, lib_id), want)
+
+    def test_the_mpn_wins_over_the_value_and_the_symbol(self):
+        for value, lib_id, mpn, want in (
+                ("X_Axis", "custom:ULN2003A", "TMC2209-LA", "stepper"),
+                ("L293D", "custom:L293D", "ULN2003ADR", "sink_driver_array"),
+                ("A4988", "Driver_Motor:A4988", "296-1979-5-ND", "stepper")):
+            with self.subTest(value=value, mpn=mpn):
+                self.assertEqual(driver_type(value, lib_id, mpn=mpn), want)
+
+    def test_a_gate_driver_stays_one_when_no_single_family_is_named(self):
+        for value, lib_id in (("X", "IR2104:SYM"), ("L6384 / L6201", ""), ("DRV8301 or DRV8871", "")):
+            with self.subTest(value=value, lib_id=lib_id):
+                self.assertEqual(driver_type(value, lib_id), "gate_driver")
+        self.assertEqual(driver_type("X", "ULN2003_board:SYM"), "dc_brushed_h_bridge")
 
     def test_parts_beside_the_lists_get_no_wrong_type(self):
         for value in ("DRV8825", "DRV8834"):

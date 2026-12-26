@@ -2205,6 +2205,9 @@ def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
         if not any(k in val_lib for family in _MOTOR_DRIVER_FAMILIES.values() for k in family):
             continue
         family = match_family(c, _MOTOR_DRIVER_FAMILIES)
+        # Only the library nickname matches, or two families tie
+        if family is None and any(k in val_lib for k in _GATE_DRIVER_KEYWORDS):
+            family = "gate_driver"
         is_gate_driver = family == "gate_driver"
 
         seen_refs.add(c["reference"])

@@ -143,8 +143,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A CAN transceiver on a sub-sheet read alone is listed as a bus when its CANH and CANL nets leave the sheet by a global or hierarchical label.
 - `cross_domain_signals`: a part whose value or symbol names a logic gate (SN74LVC1G08, SN74LVC2G32, a symbol called `inverter` or `schmitt`) is no longer listed under `level_translators`; the level-shifter detector already left it out. This includes a translator drawn on such a symbol, for example an SN74LVC1T45 on `74LVC1G04`. `needs_level_shifter` does not change on its nets.
 - `cross_domain_signals`: where a pull-up and a pull-down hold an open-drain output below the pull-up rail, `needs_level_shifter` is read from that level and not from the rail. No shifter is needed when the level reaches the other IC's VIH and is at most 0.3 V above its supply, but not above the input maximum VM-001 uses.
-- MD-DET types a ULN2003 or ULN2803, or a part drawn on one of their symbols, as `sink_driver_array`, a new `driver_type`, and its text says "Sink driver array"; it was typed as an H-bridge motor driver.
-- MD-DET types the A4983, A4988, TMC2100, TMC2130, TMC2208, TMC2209, TMC5160 and TB67S10x / 14x / 2xx drivers as `stepper` also when their pin names do not show it, and the DRV8301, DRV8302, DRV8303, DRV8305 and MP6530 as `gate_driver`. The type is read from the MPN, then the value, then the symbol name, not from the library's name.
+- MD-DET types a ULN2003 or ULN2803, or a part drawn on one of their symbols whose MPN and value name no other listed driver, as `sink_driver_array`, a new `driver_type`, and its text says "Sink driver array"; it was typed as an H-bridge motor driver.
+- MD-DET types the A4983, A4988, TMC2100, TMC2130, TMC2208, TMC2209, TMC5160 and TB67S10x / 14x / 2xx drivers as `stepper` also when their pin names do not show it, and the DRV8301, DRV8302, DRV8303, DRV8305 and MP6530 as `gate_driver`. The type is read from the MPN, then the value, then the symbol name. The library's name counts only when none of these names a listed driver, and then only for a gate driver.
 
 ## v3.0.3 — 2026-12-19
 
