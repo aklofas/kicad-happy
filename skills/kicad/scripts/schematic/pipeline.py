@@ -1143,8 +1143,9 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
             # Bare name lookup via cache suffix map (handles cache libs
             # that store "Library_Symbol" while schematic uses bare "Symbol")
             cache_key = _cache_suffix_map.get(bare_name)
-            if cache_key:
-                sym_def = lib_symbols.get(cache_key)
+            # a power symbol takes no part's pins: "GND" is not "XTAL_GND"
+            if cache_key and (comp["type"] != "power_symbol" or lib_symbols[cache_key].get("is_power")):
+                sym_def = lib_symbols[cache_key]
                 _pin_src = "suffix_match"
         if not sym_def:
             # no library of the project supplies it: the KiCad 5.1 stock symbol of that exact id

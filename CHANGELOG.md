@@ -158,6 +158,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Debug connectors (DI-DET): pins with no name are matched by their net name, as pins with a generic name (`Pin_1`) are, on a connector with at most 40 connected pins. An SWD or JTAG header without pin names is now listed when its nets carry the usual names (`SWDIO`, `TCK`), and one that its value or symbol calls a debug connector no longer has every line missing then.
 - LTspice: generated inductors carry `Rser=0`, so LTspice no longer adds its default 1 mOhm that the other simulators do not; a measurement LTspice cannot evaluate (the frequency at the sweep's own minimum) is no longer requested.
 - The schematic analyzer's BOM marks a multi-unit part DNP when any of its units in the BOM is DNP, as KiCad's BOM does; it took the flag of the unit written first. `bom`, `statistics.dnp_parts`, `unique_parts` and the missing-field lists follow.
+- KiCad 5 schematics without the library of their power symbols: a power symbol such as `GND` no longer takes the pins of a part in the project's cache or libraries whose name ends the same way (`XTAL_GND`); the ground net was lost and its pins were split over many nets.
 
 ## v3.0.3 — 2026-12-19
 
