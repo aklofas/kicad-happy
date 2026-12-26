@@ -500,7 +500,7 @@ Quick reference for what each analyzer produces, to ensure no analysis dimension
 | `findings[] (type: key_matrices)` | Key Matrices | row/col count |
 | `findings[] (type: isolation_barriers)` | Isolation | isolation type |
 | `findings[] (type: battery_chargers)` | Battery Chargers | charger_type, charge_current |
-| `findings[] (type: motor_drivers)` | Motor Drivers | driver_type (stepper/dc_brushed) |
+| `findings[] (type: motor_drivers)` | Motor Drivers | driver_type (stepper/dc_brushed_h_bridge/brushless_3phase/gate_driver/sink_driver_array) |
 | `findings[] (type: esd_coverage_audit)` | ESD Coverage | per-connector coverage, risk_level |
 | `findings[] (type: debug_interfaces)` | Debug Interfaces | SWD/JTAG, target_ic |
 | `findings[] (type: power_path)` | Power Path | load switches, ideal diodes, USB PD |

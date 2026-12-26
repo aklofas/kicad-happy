@@ -2125,15 +2125,21 @@ _MOTOR_DRIVER_KEYWORDS = (
     "drv8833", "drv8835", "drv8837", "drv8838", "drv8840",
     "drv8841", "drv8842", "drv8843", "drv8844",
     "drv8870", "drv8871", "drv8872", "drv8874",
-    "drv8301", "drv8302", "drv8303", "drv8305",
     "l298", "l293", "l9110", "l6201", "l6202",
     "tb6612", "tb67h", "tb67s",
-    "a4950", "a4988", "a4983",
-    "tmc2100", "tmc2130", "tmc2208", "tmc2209", "tmc5160",
-    "uln2003", "uln2803",
+    "a4950",
     "bd6211", "bd6220", "bd6231",
-    "mp6513", "mp6515", "mp6522", "mp6530",
+    "mp6513", "mp6515", "mp6522",
 )
+
+_STEPPER_DRIVER_KEYWORDS = (
+    "a4983", "a4988",
+    "tmc2100", "tmc2130", "tmc2208", "tmc2209", "tmc5160",
+    "tb67s10", "tb67s14", "tb67s2",
+)
+
+# Open-collector or open-drain outputs for relays, lamps, LEDs or a unipolar stepper
+_SINK_ARRAY_KEYWORDS = ("uln2003", "uln2803")
 
 _GATE_DRIVER_KEYWORDS = (
     "ir2110", "ir2113", "ir2184", "ir2186", "ir2101", "ir2104",
@@ -2143,7 +2149,16 @@ _GATE_DRIVER_KEYWORDS = (
     "l6384", "l6387", "l6388",
     "ncp5106", "ncp5108",
     "fd6288",
+    # Three-phase: external FETs, no motor output of their own
+    "drv8301", "drv8302", "drv8303", "drv8305", "mp6530",
 )
+
+_MOTOR_DRIVER_FAMILIES = {
+    "motor_driver": _MOTOR_DRIVER_KEYWORDS,
+    "stepper": _STEPPER_DRIVER_KEYWORDS,
+    "sink_driver_array": _SINK_ARRAY_KEYWORDS,
+    "gate_driver": _GATE_DRIVER_KEYWORDS,
+}
 
 _STEPPER_PIN_NAMES = {"STEP", "DIR", "MS1", "MS2", "MS3", "ENABLE",
                       "nENABLE", "nSLEEP", "nRESET", "SPREAD", "INDEX"}
@@ -2173,7 +2188,7 @@ _INDUCTIVE_LOAD_KEYWORDS = ("MOTOR", "FAN", "PUMP", "SOLENOID", "VALVE",
 
 
 def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
-    """Detect motor driver ICs (H-bridge, stepper, BLDC) and gate drivers.
+    """Detect motor driver ICs (H-bridge, stepper, BLDC), gate drivers and sink driver arrays.
 
     Identifies integrated motor drivers and discrete gate driver + FET
     topologies. Checks for bootstrap capacitors, freewheeling diodes,
@@ -2187,10 +2202,10 @@ def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
             continue
         val_lib = (c.get("value", "") + " " + c.get("lib_id", "")).lower()
 
-        is_motor_driver = any(k in val_lib for k in _MOTOR_DRIVER_KEYWORDS)
-        is_gate_driver = any(k in val_lib for k in _GATE_DRIVER_KEYWORDS)
-        if not is_motor_driver and not is_gate_driver:
+        if not any(k in val_lib for family in _MOTOR_DRIVER_FAMILIES.values() for k in family):
             continue
+        family = match_family(c, _MOTOR_DRIVER_FAMILIES)
+        is_gate_driver = family == "gate_driver"
 
         seen_refs.add(c["reference"])
         ref = c["reference"]
@@ -2227,9 +2242,9 @@ def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
                     power_supply = net
 
         # Classify driver type
-        if is_gate_driver:
-            driver_type = "gate_driver"
-        elif has_stepper_pins:
+        if family in ("gate_driver", "sink_driver_array"):
+            driver_type = family
+        elif has_stepper_pins or family == "stepper":
             driver_type = "stepper"
         elif len(motor_outputs) >= 6 or any("PHASE" in o["pin"] or o["pin"].endswith("C") for o in motor_outputs):
             driver_type = "brushless_3phase"
@@ -2337,6 +2352,10 @@ def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
                 if any(kw in net_upper for kw in _INDUCTIVE_LOAD_KEYWORDS):
                     missing_freewheeling.append(out_net)
 
+        if driver_type == "sink_driver_array":
+            summary_kind, description_kind = "Sink driver array", "sink driver array"
+        else:
+            summary_kind, description_kind = "Motor driver", f"{driver_type} motor driver"
         md_comps = [ref] + [f["reference"] for f in external_fets] + [d["reference"] for d in freewheeling_diodes]
         entry: dict = {
             "driver_reference": ref,
@@ -2356,8 +2375,8 @@ def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
             "severity": "info",
             "confidence": "deterministic",
             "evidence_source": "topology",
-            "summary": f"Motor driver {ref} ({part_label(c)}) [{driver_type}]",
-            "description": f"Detected {driver_type} motor driver IC {ref}.",
+            "summary": f"{summary_kind} {ref} ({part_label(c)}) [{driver_type}]",
+            "description": f"Detected {description_kind} IC {ref}.",
             "components": md_comps,
             "nets": [power_supply] if power_supply else [],
             "pins": [],
