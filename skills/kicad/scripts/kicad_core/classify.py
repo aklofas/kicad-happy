@@ -856,6 +856,35 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
 # Words naming an IC's own function ahead of a "protection" it mentions.
 _OWN_FUNCTION_WORDS = ("transceiver", "rs-485", "rs485", "rs-422", "translator", "mux",
                        "isolator", "regulator", "ldo", "buck", "boost", "load switch")
+# Where a description turns from what the part is to what it comes with.
+_FEATURE_LIST = re.compile(r"\bwith\b|\bw/|\bfeatures?\b|\bincludes?\b|\bincluding\b")
+# What the text ahead of that calls a protector without the word "protection".
+_PROTECTOR_WORDS = re.compile(
+    r"\be-?fuse|\belectronic fuse|\b(?:ideal|smart) diode\b|\bhot[- ]?swap\b[^,;.]*\bcontroller"
+    r"|\bsurge (?:stopper|protector|suppressor)|\btransient voltage suppress|\btvs\b"
+    r"|\besd (?:diode|array|clamp|suppress)|\breverse[- ]polarity\b|\bprotector\b"
+    r"|\b(?:common[- ]mode|emi)[- ](?:emi |suppression )?filter")
+# TCPP0x USB-C port protection and LM7450x reverse polarity controllers, which KiCad's own
+# symbols describe as controllers "with" protection.
+_PROTECTOR_NAME = re.compile(r"(?<![a-z0-9])(?:tcpp0\d|lm7450\d)")
+
+
+def _names_protector(text: str) -> bool:
+    return "protection" in text or bool(_PROTECTOR_WORDS.search(text))
+
+
+def _says_protection(names: str, description: str) -> bool:
+    """The text calls the part a protector: a "USB 2.0 switch with ESD protection" is a switch.
+    *names* is the symbol and the value; both arguments are lower case."""
+    if "protection" not in names + " " + description or any(
+            k in names + " " + description for k in _OWN_FUNCTION_WORDS):
+        return False
+    if "protection" not in description or _PROTECTOR_NAME.search(names):
+        return True
+    before, multiplexer, _ = description.partition("multiplexer")
+    if multiplexer and not _names_protector(before):
+        return False
+    return _names_protector(_FEATURE_LIST.split(description)[0])
 
 
 def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
@@ -931,12 +960,13 @@ def classify_ic_function(lib_id: str, value: str, description: str = "") -> str:
         return "sensor"
 
     # Protection (ESD, TVS array, overvoltage, overcurrent). A bare "protection" does not
-    # count when the text names the part's own function: transceivers, translators, muxes,
-    # load switches, isolators and regulators mention their own ESD or overcurrent protection.
+    # count when the text names the part's own function (transceivers, translators, muxes,
+    # load switches, isolators and regulators mention their own ESD or overcurrent protection)
+    # or lists the protection as a feature.
     if any(k in combined for k in ("esd_protection", "tvs_array", "usblc",
                                     "tpd4e", "prtr5v", "sp0505", "pesd",
                                     "ip4220", "sn65220", "power_protection:")) or (
-            "protection" in combined and not any(k in combined for k in _OWN_FUNCTION_WORDS)):
+            _says_protection((lib_id + " " + value).lower(), description.lower())):
         return "protection"
 
     # Communication (after MCU to avoid false positives on MCU descriptions)
