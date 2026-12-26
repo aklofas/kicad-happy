@@ -219,6 +219,60 @@ def _symbol_designator(lib_low: str) -> str | None:
     return None
 
 
+# A dotted reference's own designator (U1 in RS.U1, SW2 in KBD.SW2).
+_DOTTED_DESIGNATOR = re.compile(r"\.([A-Za-z]+)\d+[A-Za-z]?$")
+
+
+def _symbol_names(head: str, variants: str) -> re.Pattern:
+    """Matches a symbol name that is *head* alone or followed only by *variants*."""
+    return re.compile(rf"(?:{head})(?!-)(?:[_+ -]*(?<![a-z])(?:{variants})(?![a-z0-9]))*[_+ -]*")
+
+
+# Symbol names that are the part itself: the word or letter, then only the variants KiCad's
+# libraries and drawings use (C_Polarized_Small_US, R_Pack04_SIP_Split, Q_NMOS_GSD, LED0805). A name
+# with any other word is not one: LED_Driver, D_Sub_9, R_Pi, the cable C_3G1.5mm2, the breaker Q_1A.
+_DRAWN = r"small|us|alt|filled|45deg|general|nooutline"
+_SIZE = r"0201|0402|0603|0805|1206|1210|\d+(?:\.\d+)?mm"
+_PART_SYMBOL = (
+    ("C", _symbol_names("cp?", rf"{_DRAWN}|{_SIZE}|polarized|feedthrough|variable|trim|differential|pack\d+")),
+    ("R", _symbol_names("r", rf"{_DRAWN}|{_SIZE}|pot|potentiometer|trim|variable|photo|shunt|mountingpin|dual"
+                             r"|separate|network\d*|pack\d+|dividers|x\d+|sip|split")),
+    ("L", _symbol_names("l", rf"{_DRAWN}|{_SIZE}|ferrite|iron|core|coupled|trim|\d{{4}}")),
+    ("D", _symbol_names("d|diode", rf"{_DRAWN}|{_SIZE}|schottky|zener|tvs|photo|bridge|tunnel|varactor|shockley"
+                                   r"|dual|x2|series|serial|parallel|split|common(?:anode|cathode)|[ka]com"
+                                   r"|(?:[ak][12]?)+|[ack]{3,4}")),
+    ("D", _symbol_names(rf"led(?:{_SIZE})?",
+                        rf"{_DRAWN}|{_SIZE}|dual|bidirectional|series|2pin|red|green|blue|yellow|orange|amber|white"
+                        r"|(?=[a-z]*r)(?=[a-z]*g)(?=[a-z]*b)[rgbwack]{3,5}|(?:[ak][12]?)+|[ack]{3,4}"
+                        r"|sk68\d\d(?:mini)?|mini|e")),
+    ("Q", _symbol_names("q|bjt|mosfet|[np]mos|npn|pnp|n?jfet|pjfet",
+                        rf"{_DRAWN}|{_SIZE}|dual|[np]mos|npn|pnp|[np]jfet|nigbt|photo|darlington|depletion|brt"
+                        r"|or\d|(?:[gsd][12]?){3,8}|(?:[bce][12]?){2,6}|[gce]{3}")),
+)
+# The same for the spelled-out words, read on a dotted reference only.
+_SPELLED_SYMBOL = (
+    ("R", _symbol_names("resistor", rf"{_DRAWN}|{_SIZE}|variable|2u|real|virtual")),
+    ("C", _symbol_names("capacitor", rf"{_DRAWN}|{_SIZE}|non|polarized")),
+    ("L", _symbol_names("inductor", rf"{_DRAWN}|{_SIZE}")),
+    ("JP", _symbol_names("(?:solder)?jumper", rf"{_DRAWN}|sb|\d|nc|no|dual|open|bridged\d*")),
+)
+
+
+def _symbol_name_letter(lib_low: str, names: tuple = _PART_SYMBOL) -> str | None:
+    """The reference letter for a symbol whose own name is a part's name. The library's nickname
+    does not count (a ULN2003 in Transistor_Array is not a transistor), nor does a maker's
+    variant in brackets (R_Potentiometer (Alpha_9mm))."""
+    sym = re.sub(r"\s*\([^)]*\)$", "", _symbol_name(lib_low)[1])
+    return next((letter for letter, rx in names if rx.fullmatch(sym)), None)
+
+
+def _logic_or_ic_library(lib_low: str, val_low: str) -> bool:
+    """A logic, protection or other IC library, or a 74/40/45-family value."""
+    nick = _symbol_name(lib_low)[0]
+    return (nick in ("74xx", "4xxx", "reference_voltage", "power_protection")
+            or nick.startswith(_IC_LIB_PREFIXES) or bool(_LOGIC_IC_VALUE.match(val_low)))
+
+
 def _v_letter_part(prefix: str, lib_low: str, val_low: str, fp_low: str, desc_low: str,
                    pins: list | None) -> str | None:
     """What a part whose type comes from a bare V reference letter is. The letter alone does
@@ -239,8 +293,7 @@ def _v_letter_part(prefix: str, lib_low: str, val_low: str, fp_low: str, desc_lo
     letter = _symbol_designator(lib_low)
     if letter:
         return letter
-    if (nick in ("74xx", "4xxx", "reference_voltage", "power_protection")
-            or nick.startswith(_IC_LIB_PREFIXES) or _LOGIC_IC_VALUE.match(val_low)):
+    if _logic_or_ic_library(lib_low, val_low):
         return "ic"
     if prefix == "VD" and (pins is None or len(pins) <= 4):
         return "D"
@@ -342,6 +395,24 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
         "#PWR": "power_flag", "#FLG": "flag",
     }
 
+    lib_letter = _symbol_name_letter(lib_id.lower() if lib_id else "")
+
+    # A dotted reference (RS.U1) is read by its last segment when that is a designator: by the
+    # symbol where its name says what the part is (SF.J1 on a resistor symbol is a resistor),
+    # else by the segment's letters. A one-letter passive or semiconductor segment is not enough
+    # on its own: R1 in SENS.R1 can be the right-hand sensor.
+    dotted = None if prefix.startswith("#") else _DOTTED_DESIGNATOR.search(ref)
+    if dotted:
+        own = dotted.group(1)
+        named = lib_letter or _symbol_name_letter(lib_id.lower() if lib_id else "", _SPELLED_SYMBOL)
+        if named or (own in type_map and own not in ("A", "R", "C", "L", "D", "Q")):
+            return classify_component((named or own) + "1", lib_id, value, False, footprint, in_bom,
+                                      description, pins)
+    # A passive, diode or transistor symbol outranks an A prefix (A_C43 on Device:C)
+    if prefix == "A" and lib_letter:
+        return classify_component(lib_letter + "1", lib_id, value, False, footprint, in_bom,
+                                  description, pins)
+
     # --- Full prefix match: high confidence ---
     result = type_map.get(prefix)
     if result:
@@ -404,6 +475,13 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                             for p in pins)
                         if pins is None or _has_clock_pin or len(pins) <= 4:
                             return "oscillator"
+        # VC names a variable capacitor, or column C of a grid of logic ICs
+        if prefix == "VC" and lib_letter != "C" and not _CAPACITANCE_VALUE.match(val_low.strip()):
+            if lib_letter:
+                return classify_component(lib_letter + "1", lib_id, value, False, footprint, in_bom,
+                                          description, pins)
+            if _logic_or_ic_library(lib_low, val_low):
+                return "ic"
         if result == "varistor":
             _desc_low = (description or "").lower()
             if ("r_pot" in lib_low or "pot" in lib_low or "potentiometer" in lib_low
@@ -614,6 +692,14 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
         return "capacitor"
     if "resistor" in lib_lower:
         return "resistor"
+
+    # An unmapped letter leaves the type to the symbol's name. An empty reference stays "other":
+    # parts are looked up by reference, and they would share one.
+    if ref and lib_letter and prefix[:1] not in type_map and not prefix.startswith("#"):
+        if _VARISTOR_WORD.search(val_lower):
+            return "varistor"
+        return classify_component(lib_letter + "1", lib_id, value, False, footprint, in_bom,
+                                  description, pins)
 
     # --- Last resort: single-char prefix fallback ---
     # Only reached when lib_id/value didn't resolve the type.
