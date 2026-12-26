@@ -266,6 +266,58 @@ def _symbol_name_letter(lib_low: str, names: tuple = _PART_SYMBOL) -> str | None
     return next((letter for letter, rx in names if rx.fullmatch(sym)), None)
 
 
+# A display module named in a value or symbol: a character LCD, an OLED, a display controller.
+_DISPLAY_WORD = re.compile(r"lcd|(?<![a-z])(oled|(tft|e-?paper|e-?ink)(?![a-z])|nhd-?[a-z]?\d)|ssd1[36]\d\d|sh110[67]"
+                           r"|hd44780|st77\d\d|ili9\d{3}")
+# A coil or diode that serves a display says so ("10uH OLED", "4u7 LCD", "LCD backlight LED").
+_COIL_WORD = re.compile(r"ferrite|\d\s*[pnuµμm]?h\b|^\d+([.,]\d+)?\s*[nuµμ]\d*(?![a-z\d])")
+_DIODE_WORD = re.compile(r"(?<![a-z])(zener|schottky|diode|tvs|led|bat\d\d[a-z]*|1n\d{3,4}[a-z]*)(?![a-z])")
+# A switch named in a value, symbol, footprint or description: a word, or its poles and throws
+# (SPDT, SP4T, 4PDT). "dip" with a pin count is a package.
+_SWITCH_WORD = re.compile(r"switch|button|dipsw|rotaryencoder|(?<![a-z])(sw|btn|key|tact|tactile|push|toggle|slide"
+                          r"|rotary|joystick|encoder|b3f)(?![a-z])|(?<![a-z\d])[sd\d]p([sdt]|\d\d?)t(?![a-z])"
+                          r"|(?<![a-z])dip(?![a-z]|[ _-]?\d)")
+# Names that hold a switch word but no switch one presses: a switching regulator, a jack's switched
+# contact, a push-pull output, an IC (load, analog or Ethernet switch, Hall sensor), a DIP footprint library.
+_NO_SWITCH_NAME = re.compile(r"switch(?:ing|ed)|push[ _-]*pull|contact|(?<![a-z])(?:(?:package|housing)s?_)?dip(?=:)"
+                             r"|(?<![a-z])(?:load|analog(?:ue)?|bilateral|rf|antenna|usb|mipi|bus|ethernet|network"
+                             r"|gigabit|(?:high|low)[ _-]*side|distribution|hall(?:[ _-]*effect)?)[ _-]*switch(?:es)?")
+# A key's stabilizer is no switch, though its footprint library often names one.
+_STABILIZER_WORD = re.compile(r"stabili[sz]er")
+# A solder bridge, solder jumper or shorting link: named in the value, symbol or footprint, or what the
+# description starts with. The bare words (SJ, SB_Open, SHORT) must be the whole value or symbol name.
+_SOLDER_LINK_WORD = re.compile(r"solder[ _-]*(?:bridge|jumper|link)|shorting[ _-]*(?:link|bar|jumper)")
+_SOLDER_LINK_NAME = re.compile(r"sj(?:_?[1-3])?|sb[ _-]?(?:open|closed?)"
+                               r"|j?short(?:[ _-]?(?:no_?hole|normal|link|jumper|ha\d+))?")
+# A connector named by its outline: an FPC / FFC socket, a header, a terminal, a shield's header set.
+_CONNECTOR_OUTLINE = re.compile(r"(?<![a-z])(fpc|ffc|pin_?header|pin_?socket|idc-header|jst|conn|pinhd)(?![a-z])"
+                                r"|arduino_([a-z]+_)?shield|screw_terminal")
+# A connector symbol drawn for a mounting hole.
+_HOLE_WORD = re.compile(r"(mounting|screw|clearance)_?hole|^hole")
+
+
+def _names_solder_link(val_low: str, lib_low: str, fp_low: str, desc_low: str) -> bool:
+    """A solder bridge, solder jumper or shorting link."""
+    sym = _symbol_name(lib_low)[1]
+    return bool(_SOLDER_LINK_NAME.fullmatch(val_low.strip()) or _SOLDER_LINK_NAME.fullmatch(sym)
+                or _SOLDER_LINK_WORD.search(" ".join((val_low, sym, fp_low.rpartition(":")[2])))
+                or _SOLDER_LINK_WORD.match(desc_low))
+
+
+def _names_switch(val_low: str, lib_low: str, fp_low: str, desc_low: str) -> bool:
+    """A switch, button or rotary encoder named in any of the part's texts."""
+    if _STABILIZER_WORD.search(val_low + " " + _symbol_name(lib_low)[1]):
+        return False
+    return bool(_SWITCH_WORD.search(_NO_SWITCH_NAME.sub(" ", " ".join((val_low, lib_low, fp_low, desc_low)))))
+
+
+def _names_display(result: str, val_low: str, lib_low: str) -> bool:
+    """A display on a reference whose first letter says *result*, not a coil or diode that serves one."""
+    named = val_low + " " + _symbol_name(lib_low)[1]
+    serves = _DIODE_WORD.search(named) if result == "diode" else _COIL_WORD.search(val_low)
+    return bool(_DISPLAY_WORD.search(named)) and not serves
+
+
 def _logic_or_ic_library(lib_low: str, val_low: str) -> bool:
     """A logic, protection or other IC library, or a 74/40/45-family value."""
     nick = _symbol_name(lib_low)[0]
@@ -661,12 +713,17 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
         _named = val_lower + " " + _symbol_name(lib_lower)[1]
         if _ESPRESSIF_MODULE.search(_named) and not _DEV_BOARD.search(_named + " " + (footprint or "").lower()):
             return "ic"
+    # An S first letter alone names no switch (SHIELD1, SENS1, SMPS1); SW does
+    s_letter = len(prefix) > 1 and prefix[0] == "S" and not prefix.upper().startswith("SW")
+    lib_named, val_named = lib_lower, val_lower
+    if s_letter:
+        lib_named, val_named = (_NO_SWITCH_NAME.sub(" ", x) for x in (lib_lower, val_lower))
     # Catch MX/Cherry/Kailh keyboard switches before relay detection
-    if "switch" in lib_lower or "button" in lib_lower:
+    if "switch" in lib_named or "button" in lib_named:
         return "switch"
     if any(x in lib_lower for x in ("cherry_mx", "mx_switch", "kailh", "gateron")):
         return "switch"
-    if any(x in val_lower for x in ("button", "tact", "push", "t1102", "t1107", "yts-a",
+    if any(x in val_named for x in ("button", "tact", "push", "t1102", "t1107", "yts-a",
                                      "cherry_mx", "mx_switch", "kailh", "gateron")):
         return "switch"
     if "relay" in lib_lower:
@@ -693,6 +750,12 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
     if "resistor" in lib_lower:
         return "resistor"
 
+    fp_lower = footprint.lower() if footprint else ""
+    # A connector symbol outside a connector library (Conn_Coaxial on YG_IN1)
+    if (ref and not prefix.startswith("#") and type_map.get(prefix[:1]) not in ("mounting_hole", "resistor")
+            and _symbol_name(lib_lower)[1].startswith("conn_")
+            and not _HOLE_WORD.search(val_lower) and not _HOLE_WORD.search(fp_lower)):
+        return "connector"
     # An unmapped letter leaves the type to the symbol's name. An empty reference stays "other":
     # parts are looked up by reference, and they would share one.
     if ref and lib_letter and prefix[:1] not in type_map and not prefix.startswith("#"):
@@ -709,7 +772,6 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
     if len(prefix) > 1:
         result = type_map.get(prefix[0])
         if result:
-            fp_lower = footprint.lower() if footprint else ""
             # The symbol's own name outranks the first letter (RF-C10 on Device:C is a
             # capacitor, LD4 on Device:LED an LED, PD1 on R_Small a resistor). A C first
             # letter stays: C-prefixed parts on a resistor symbol carry capacitor values.
@@ -721,6 +783,9 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             # A value with a farad unit outranks an R first letter (RF-C10 valued 5pF)
             if not letter and result == "resistor" and _CAPACITANCE_VALUE.match(val_lower.strip()):
                 return "capacitor"
+            if (result in ("inductor", "diode", "transformer")
+                    and _names_display(result, val_lower, lib_lower)):
+                return "other"
             if result == "transformer":
                 if "tvs" in lib_lower or "tvs" in val_lower:
                     return "diode"
@@ -748,6 +813,13 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
             if result == "switch":
                 if "standoff" in lib_lower or "smtso" in val_lower:
                     return "mounting_hole"
+                desc_lower = (description or "").lower()
+                if s_letter and _names_solder_link(val_lower, lib_lower, fp_lower, desc_lower):
+                    return "jumper"
+                if s_letter and not _names_switch(val_lower, lib_lower, fp_lower, desc_lower):
+                    return ("connector" if "solar" not in lib_lower
+                            and _CONNECTOR_OUTLINE.search(" ".join((val_lower, lib_lower, fp_lower)))
+                            else "other")
             if result == "varistor":
                 if "pot" in lib_lower or "potentiometer" in lib_lower:
                     return "resistor"
