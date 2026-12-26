@@ -185,6 +185,16 @@ class SchematicFindingIdentity(unittest.TestCase):
         swapped = _doc([], design_analysis={"erc_warnings": [erc(5, ["U2.1", "U1.1"], ["output", "input"])]})
         self.assertIn("erc", diff_engine.diff_schematic(base, swapped, 1.0))
 
+    def test_gain_change_is_attributed_to_each_part_of_the_feedback_path(self):
+        def doc(value, ohms):
+            stage = _f("detect_opamp_circuits", "OA-DET", ["U6"], [], "Op-amp U6 inverting", "info", reference="U6",
+                       detection_id="opamp_circuits:x", configuration="inverting", gain=-ohms / 1e3,
+                       feedback_resistor={"ref": "R29", "ohms": ohms, "path_components": ["R32", "R29"]})
+            return _doc([stage], components=[{"reference": "R32", "value": value}])
+        mod = diff_engine.diff_schematic(doc("47k", 147e3), doc("22k", 122e3), 1.0)[
+            "signal_analysis"]["opamp_circuits"]["modified"]
+        self.assertEqual([a["ref"] for a in mod[0]["attributed_to"]], ["R32"])
+
     def test_value_change_is_attributed_to_the_derated_cap(self):
         comps = lambda v: [{"reference": "C14", "value": v}]  # noqa: E731
         base = _doc([_vd("C14", "100nF", "+12V", 12.0, "ceramic", "warning")], components=comps("100nF"))

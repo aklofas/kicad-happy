@@ -539,6 +539,7 @@ def diff_schematic(base, head, threshold):
                             for key, val in item.items():
                                 if isinstance(val, dict) and isinstance(val.get("ref"), str):
                                     named.add(val["ref"].lower())
+                                    named.update(r.lower() for r in val.get("path_components", ()))
                             comps = item.get("components")
                             if isinstance(comps, list):
                                 named.update(c.lower() for c in comps if isinstance(c, str))

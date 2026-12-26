@@ -170,8 +170,9 @@ def _find_refs_in_det(det: dict) -> dict:
 
     Returns {ref: [(key_path_to_value, value_key), ...]}
     where key_path_to_value is like ["resistor"] and value_key is "ohms".
-    Every member of a parallel group (``parallel_refs``) and every link of a
-    series chain (``chain_resistors``) maps to the part dict that holds the
+    Every member of a parallel group (``parallel_refs``), every link of a series
+    chain (``chain_resistors``) and every part of an op-amp's feedback path
+    (``path_components``) maps to the part dict that holds the
     combined value.
     """
     refs = {}
@@ -199,7 +200,10 @@ def _find_refs_in_det(det: dict) -> dict:
 
 
 def _part_member_refs(part: dict) -> list:
-    """Refs whose values make up *part*'s value: its chain links and parallel members."""
+    """Refs whose values make up *part*'s value: its feedback path, or its chain links and
+    parallel members."""
+    if part.get("path_components"):
+        return list(part["path_components"])
     links = part.get("chain_resistors") or [part]
     out = []
     for link in links:
@@ -286,11 +290,14 @@ def _apply_changes(det: dict, changes: dict, matched_refs: dict,
 
     A change to one member of a parallel group or a series chain recomputes the
     combined value from the changed member and the others' values in
-    *part_values* (``_part_values(analysis)``).
+    *part_values* (``_part_values(analysis)``). A change to a part of an op-amp's
+    feedback path of several parts recomputes nothing: the record does not say how
+    they combine.
     """
     from detection_schema import recalc_derived
 
     patched = copy.deepcopy(det)
+    path_changed = False
 
     for ref, paths in matched_refs.items():
         new_val, new_str = changes[ref]
@@ -302,6 +309,12 @@ def _apply_changes(det: dict, changes: dict, matched_refs: dict,
             orig = det
             for key in path:
                 orig = orig[key]
+            if orig.get("path_components"):
+                print(f"Warning: {'/'.join(map(str, path))} is the equivalent of "
+                      f"{' + '.join(orig['path_components'])}; {ref}'s change is not applied there and "
+                      f"the gain of {det.get('reference')} is not recomputed", file=sys.stderr)
+                path_changed = True
+                continue
             if orig.get("parallel_refs") or orig.get("chain_resistors"):
                 combined = _patched_value(orig, vkey, changes, part_values)
                 if combined is None:
@@ -318,7 +331,8 @@ def _apply_changes(det: dict, changes: dict, matched_refs: dict,
             if "value" in obj:
                 obj["value"] = new_str
 
-    recalc_derived(patched, det_type)
+    if not path_changed:
+        recalc_derived(patched, det_type)
     return patched
 
 
@@ -969,7 +983,8 @@ def _solve_fix(det: dict, det_type: str, target_field: str,
         part = parts.get(s["ref"], {"ref": s["ref"]})
         members = _part_member_refs(part)
         if len(members) > 1:
-            kind = "series chain" if part.get("chain_resistors") else "parallel group"
+            kind = ("feedback path" if part.get("path_components") else
+                    "series chain" if part.get("chain_resistors") else "parallel group")
             s["combined_refs"] = members
             s["note"] = (f"ideal is the combined value of the {kind} {', '.join(members)}; "
                          f"change the group, not {s['ref']} alone")

@@ -198,6 +198,8 @@ When `gain_dB` is the target field, it is converted to linear gain first: `gain 
 | Non-inverting | `R_f = R_i * (|gain| - 1)` | EQ-WI-007 |
 | Inverting / default | `R_f = R_i * |gain|` | EQ-WI-008 |
 
+A `feedback_resistor` with `path_components` is the equivalent of several resistors (in series or a T network). `R_f` is then the value the whole path needs, and a change to one of its parts leaves the gain as it was, with a warning.
+
 **crystal_circuits** (target: `effective_load_pF`)
 
 | Solve For | Formula | Equation ID |

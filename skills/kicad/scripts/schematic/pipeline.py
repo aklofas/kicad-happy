@@ -467,6 +467,8 @@ def detect_topologies(ctx: AnalysisContext) -> dict:
     # Pass crystal_circuits to exclude crystal R/C from RC filter detection
     # Pass opamp_circuits to exclude feedback R+C from RC filter detection
     rc_filters = detect_rc_filters(ctx, voltage_dividers, crystal_circuits, opamp_circuits)
+    for oa in opamp_circuits:
+        oa.pop("_loop_refs", None)
     voltage_dividers = drop_series_input_pairs(voltage_dividers)
     decoupling_analysis = detect_decoupling(ctx)
     current_sense = detect_current_sense(ctx)

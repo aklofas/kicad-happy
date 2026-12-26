@@ -22,7 +22,15 @@ REGULATOR = {"detector": "detect_power_regulators", "rule_id": "PR-DET", "ref": 
                                   "r_bottom": {"ref": "R2", "ohms": 5000.0, "value": "2 resistors parallel",
                                                "parallel_refs": ["R2", "R3"]},
                                   "ratio": 0.333333}}
-COMPONENTS = [{"reference": r, "type": "resistor", "value": "10k"} for r in ("R1", "R2", "R3")]
+COMPONENTS = [{"reference": r, "type": "resistor", "value": "10k"} for r in ("R1", "R2", "R3", "R13", "R14", "R15")]
+
+
+# R13 + R14 in series from the output, named for R14
+OPAMP = {"detector": "detect_opamp_circuits", "rule_id": "OA-DET", "reference": "U6", "unit": 1,
+         "detection_id": "opamp_circuits:000000000003", "configuration": "inverting",
+         "feedback_resistor": {"ref": "R14", "ohms": 147000.0, "path_components": ["R13", "R14"]},
+         "input_resistor": {"ref": "R15", "ohms": 3000.0}, "gain": -49.0, "gain_dB": 33.8,
+         "components": ["U6"]}
 
 
 def _run(*args, patched=False):
@@ -30,7 +38,7 @@ def _run(*args, patched=False):
         p = os.path.join(tmp, "sch.json")
         out = os.path.join(tmp, "patched.json")
         with open(p, "w", encoding="utf-8") as f:
-            json.dump({"analyzer_type": "schematic", "findings": [DIVIDER, REGULATOR],
+            json.dump({"analyzer_type": "schematic", "findings": [DIVIDER, REGULATOR, OPAMP],
                        "components": COMPONENTS}, f)
         extra = ["--output", out] if patched else []
         r = subprocess.run([sys.executable, str(WHAT_IF), p, *args, *extra], capture_output=True,
@@ -39,6 +47,23 @@ def _run(*args, patched=False):
             with open(out, encoding="utf-8") as f:
                 return r, json.load(f)
     return r
+
+
+class FeedbackPath(unittest.TestCase):
+    def test_a_part_of_the_path_recomputes_no_gain(self):
+        for change in ("R13=100k", "R14=100k", "R14=200k"):
+            with self.subTest(change=change):
+                r = _run(change)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                (stage,) = json.loads(r.stdout)["affected_subcircuits"]
+                self.assertEqual(stage["delta"], [])
+                self.assertIn("the gain of U6 is not recomputed", r.stderr)
+
+    def test_the_input_resistor_still_does(self):
+        r = _run("R15=1.5k")
+        (stage,) = json.loads(r.stdout)["affected_subcircuits"]
+        self.assertEqual(stage["after"]["gain"], -98.0)
+        self.assertNotIn("not recomputed", r.stderr)
 
 
 class ParallelArm(unittest.TestCase):

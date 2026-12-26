@@ -733,6 +733,7 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
         inp_r = oa.get("input_resistor")
         if isinstance(inp_r, dict):
             opamp_exclude_refs.add(inp_r.get("ref", ""))
+        opamp_exclude_refs.update(oa.get("_loop_refs", ()))
     # A fully differential amplifier has no op-amp record
     opamp_exclude_refs |= _differential_amp_loop_resistors(ctx)
     opamp_exclude_refs.discard("")
@@ -3559,23 +3560,133 @@ def _signed_input_nets(ctx: AnalysisContext, ref: str) -> set[str]:
     return nets
 
 
+def _driven_by_ic(ctx: AnalysisContext, net: str) -> bool:
+    """An IC output pin sits on *net*."""
+    return any((ctx.comp_lookup.get(p["component"]) or {}).get("type") == "ic"
+               and (p.get("pin_type") in ("output", "tri_state") or _bare_pin_name(p.get("pin_name")) in _VOUT_PIN_NAMES)
+               for p in ctx.nets.get(net, {}).get("pins", []))
+
+
+def _every_net(ctx: AnalysisContext, ref: str, but: str = "") -> list[str]:
+    """The nets, *but* aside, on the pins of every part with the reference *ref*."""
+    return ctx.nq.trace_through(but, ref)
+
+
+def _joins_two_nets(ctx: AnalysisContext, ref: str) -> bool:
+    """A part between two nets, a net with nothing else on it (the open end of a potentiometer
+    wired as a rheostat) aside. One on more is a potentiometer, a network, or several parts that
+    share a reference (R?), and has no one value."""
+    return sum(any(p["component"] != ref for p in ctx.nets[n]["pins"]) for n in _every_net(ctx, ref)) == 2
+
+
+def _loop_part(ctx: AnalysisContext, amp: dict, ref: str, *types: str) -> bool:
+    """*ref* is a part of one of *types* that is placed, or left out as *amp* itself is. One kept
+    off this board (a panel's input resistors) is part of the circuit."""
+    comp = ctx.comp_lookup.get(ref)
+    return bool(comp) and comp["type"] in types and (is_fitted({**comp, "on_board": True}) or not is_fitted(amp))
+
+
+def _two_part_feedback(ctx: AnalysisContext, amp: dict, out_net: str, neg_net: str, pos_net: str | None
+                       ) -> list[tuple[str, str, str]]:
+    """Every path output -> R or C -> a signal net -> R or C -> inverting input, as (part at the
+    output, part at the input, net between them), a parallel group named by its first part.
+    The non-inverting input's net is no such net: a path to it is positive feedback."""
+    def far_nets(net: str) -> list[tuple[str, str]]:
+        found = set()
+        for ref in {p["component"] for p in ctx.nets[net]["pins"]}:
+            if _loop_part(ctx, amp, ref, "resistor", "capacitor"):
+                found.update((group_members(ctx, ref)[0], far) for far in _every_net(ctx, ref, net)
+                             if far not in (out_net, neg_net, pos_net))
+        return sorted(found)
+
+    at_input: dict[str, list[str]] = {}
+    for ref, mid in far_nets(neg_net):
+        at_input.setdefault(mid, []).append(ref)
+    return [(out_ref, in_ref, mid) for out_ref, mid in far_nets(out_net) for in_ref in at_input.get(mid, ())
+            if in_ref != out_ref and not ctx.is_ground(mid) and not ctx.is_power_net(mid)]
+
+
+def _series_feedback(ctx: AnalysisContext, amp: dict, path: tuple[str, str, str], out_net: str, neg_net: str
+                     ) -> tuple[float | None, list[str]]:
+    """(feedback resistance, the parts that make it up, from the output on) of a two-resistor
+    feedback path.
+
+    With nothing else on that net the two are in series, and a resistor from it to ground makes
+    a T network of them. With a load or a connector there, the first one, the smaller, isolates
+    the output from it, and the loop holds that net at the gain the second alone sets. The resistance
+    is None where another path meets the net, or a part on it also reaches the loop's other nets."""
+    out_ref, in_ref, mid = path
+    r_out, r_in = group_value(ctx, out_ref), group_value(ctx, in_ref)
+    if r_out is None or r_in is None or not _joins_two_nets(ctx, out_ref) or not _joins_two_nets(ctx, in_ref):
+        return None, []
+    chain = {*group_members(ctx, out_ref), *group_members(ctx, in_ref)}
+    shunts: list[str] = []
+    loaded = False
+    for p in ctx.nets[mid]["pins"]:
+        ref = p["component"]
+        comp = ctx.comp_lookup.get(ref)
+        if ref in chain or not comp or not _loop_part(ctx, amp, ref, comp["type"]):
+            continue
+        if comp["type"] == "resistor":
+            value = ctx.parsed_values.get(ref)
+            far = _every_net(ctx, ref, mid)
+            if len(far) != 1 or not ctx.is_ground(far[0]) or not value:
+                return None, []
+            shunts.append(ref)
+        elif comp["type"] in ("resistor_network", "inductor", "transistor", "switch", "relay"):
+            return None, []
+        elif comp["type"] not in ("capacitor", "test_point"):
+            if ref != amp["reference"] and {out_net, neg_net} & set(_every_net(ctx, ref)):
+                return None, []
+            loaded = True
+    if loaded:
+        return (r_in, group_members(ctx, in_ref)) if r_out < r_in else (None, [])
+    to_ground = sum(1.0 / ctx.parsed_values[ref] for ref in shunts)
+    return (r_out + r_in + r_out * r_in * to_ground,
+            [*group_members(ctx, out_ref), *shunts, *group_members(ctx, in_ref)])
+
+
 def _opamp_gain_adjustable(ctx: AnalysisContext, opamp_ref: str, out_net: str, neg_net: str,
                            gain_parts: set[str], leg_ref: str | None) -> bool:
-    """True when a potentiometer sets the gain, or another resistor bridges the inverting
-    input to the output or to the gain leg's far net: the stage has no single gain."""
+    """True when a potentiometer sets the gain, another resistor bridges the inverting input to
+    the output or to the gain leg's far net, or a switch, relay, jumper or transistor bridges it
+    to the output, the first three also through a resistor: the stage has no single gain. A
+    jumper known to be open bridges nothing."""
     if any(_is_potentiometer(ctx, r) for r in gain_parts):
+        return True
+    # A lone resistor on three nets is a trimmer whatever it is called
+    if any(len(_every_net(ctx, r)) == 3 and sum(c["reference"] == r for c in ctx.components) == 1 for r in gain_parts):
         return True
     leg_far = None
     if leg_ref:
         leg_far = next((n for n in _part_nets(ctx, leg_ref) if n != neg_net), None)
+    def closes(comp: dict) -> bool:
+        return comp["type"] in ("switch", "relay") or comp["type"] == "jumper" and classify_jumper_default_state(
+            comp.get("value"), comp.get("lib_id"), comp.get("footprint")) != "open"
+
+    def far_nets(net: str) -> tuple[set[str], set[str]]:
+        """The nets a resistor, and a switch, relay or jumper, joins to *net*."""
+        found: tuple[set[str], set[str]] = set(), set()
+        for r in {p["component"] for p in ctx.nets.get(net, {}).get("pins", [])} - gain_parts:
+            comp = ctx.comp_lookup.get(r)
+            if comp and is_fitted(comp) and (comp["type"] == "resistor" or closes(comp)):
+                found[comp["type"] != "resistor"].update(_every_net(ctx, r, net))
+        return found
+
+    (out_r, out_sw), (neg_r, neg_sw) = far_nets(out_net), far_nets(neg_net)
+    if any(not (ctx.is_ground(n) or ctx.is_power_net(n) or _driven_by_ic(ctx, n))
+           for n in (out_r & neg_sw | out_sw & neg_r) - {out_net, neg_net}):
+        return True
     for p in ctx.nets.get(neg_net, {}).get("pins", []):
         r = p["component"]
         comp = ctx.comp_lookup.get(r)
         if r == opamp_ref or r in gain_parts or not comp or not is_fitted(comp):
             continue
+        nets = _part_nets(ctx, r)
+        if (comp["type"] == "transistor" or closes(comp)) and out_net in nets:
+            return True
         if comp["type"] != "resistor" and not (comp["type"] == "varistor" and _is_potentiometer(ctx, r)):
             continue
-        nets = _part_nets(ctx, r)
         if out_net in nets or (leg_far is not None and leg_far in nets):
             return True
     return False
@@ -3595,8 +3706,12 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
     differential_amps = _fully_differential_amps(ctx)
     seen_opamp_units = set()  # (ref, unit) to avoid multi-unit duplicates
     placed_units: dict[str, set] = {}
+    values: dict[str, str] = {}
+    mixed_refs: set[str] = set()  # references that parts of different values share (R?)
     for c in ctx.components:
         placed_units.setdefault(c["reference"], set()).add(c.get("unit", 1))
+        if values.setdefault(c["reference"], c["value"]) != c["value"]:
+            mixed_refs.add(c["reference"])
     for ic in [c for c in ctx.components if c["type"] == "ic"]:
         lib = ic.get("lib_id", "").lower()
         val = ic.get("value", "").lower()
@@ -3731,89 +3846,86 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         # Find feedback resistor; *_members = the parallel group a part stands for
         rf_ref = None
         rf_val = None
+        cf_ref = None
+        cf_val = None
         rf_members: list[str] = []
         cf_members: list[str] = []
-        rf_chain: list[str] = []  # a 2-hop feedback path: both of its parts
-        if out_net in ctx.nets and neg_net in ctx.nets and neg_net != out_net:
+        rf_chain: list[str] = []  # the parts of a feedback path through a net of its own
+        rf_path: list[str] = []  # the parts whose resistances make up rf_val, when not rf_members alone
+        loop_refs: list[str] = []  # those of rf_chain that form no filter of their own
+        fb_unread = False  # the loop is closed, by a part or path whose resistance cannot be stated
+        cf_unread = False  # a capacitor without a readable value closes it
+        series_rc = False  # it is closed by a resistor and a capacitor in series
+        resistive: list[tuple[str, str, str]] = []  # paths of two resistors
+        neg_grounded = ctx.is_ground(neg_net)  # such an input closes no loop
+        if out_net in ctx.nets and neg_net in ctx.nets and neg_net != out_net and not neg_grounded:
             out_comps = {p["component"] for p in ctx.nets[out_net]["pins"] if p["component"] != ref}
             neg_comps = {p["component"] for p in ctx.nets[neg_net]["pins"] if p["component"] != ref}
-            fb_resistors = out_comps & neg_comps
-            for fb_ref in sorted(fb_resistors):
+            across = out_comps & neg_comps
+            for fb_ref in sorted(across):
                 comp = ctx.comp_lookup.get(fb_ref)
-                if comp and comp["type"] == "resistor" and fb_ref in ctx.parsed_values:
-                    # Verify direct connection — one pin on out_net, other on neg_net
-                    fb_n1, fb_n2 = ctx.get_two_pin_nets(fb_ref)
-                    if {fb_n1, fb_n2} == {out_net, neg_net}:
-                        if group_value(ctx, fb_ref) is None:
-                            continue
-                        rf_members = group_members(ctx, fb_ref)
-                        rf_ref, rf_val = rf_members[0], group_value(ctx, fb_ref)
-                        break
+                if (fb_ref in mixed_refs or fb_ref not in ctx.parsed_values
+                        or not _loop_part(ctx, ic, fb_ref, "resistor", "capacitor")):
+                    continue
+                # Verify direct connection — one pin on out_net, other on neg_net
+                if set(ctx.get_two_pin_nets(fb_ref)) != {out_net, neg_net} or group_value(ctx, fb_ref) is None:
+                    continue
+                if comp["type"] == "resistor" and not rf_ref:
+                    rf_members = group_members(ctx, fb_ref)
+                    rf_ref, rf_val = rf_members[0], group_value(ctx, fb_ref)
+                elif comp["type"] == "capacitor" and not cf_ref:
+                    cf_members = group_members(ctx, fb_ref)
+                    cf_ref, cf_val = cf_members[0], group_value(ctx, fb_ref)
+            bridges = [r for r in across if neg_net in _every_net(ctx, r, out_net)]
+            fb_unread = not rf_ref and any(
+                _loop_part(ctx, ic, r, "resistor", "resistor_network")
+                or _is_potentiometer(ctx, r) and is_fitted(ctx.comp_lookup.get(r, {})) for r in bridges)
+            cf_unread = not cf_ref and any(_loop_part(ctx, ic, r, "capacitor") for r in bridges)
 
-            # Capacitor feedback (integrator/compensator)
-            cf_ref = None
-            cf_val = None
-            fb_caps = out_comps & neg_comps
-            for fb_cref in sorted(fb_caps):
-                comp = ctx.comp_lookup.get(fb_cref)
-                if comp and comp["type"] == "capacitor" and fb_cref in ctx.parsed_values:
-                    # Verify direct connection
-                    fb_n1, fb_n2 = ctx.get_two_pin_nets(fb_cref)
-                    if {fb_n1, fb_n2} == {out_net, neg_net}:
-                        if group_value(ctx, fb_cref) is None:
-                            continue
-                        cf_members = group_members(ctx, fb_cref)
-                        cf_ref, cf_val = cf_members[0], group_value(ctx, fb_cref)
-                        break
-
-            # 2-hop feedback
-            if not rf_ref:
-                for out_comp_ref in sorted(out_comps):
-                    oc = ctx.comp_lookup.get(out_comp_ref)
-                    if not oc or oc["type"] not in ("resistor", "capacitor"):
-                        continue
-                    o_n1, o_n2 = ctx.get_two_pin_nets(out_comp_ref)
-                    if not o_n1 or not o_n2:
-                        continue
-                    mid = o_n2 if o_n1 == out_net else o_n1
-                    # Also skip if mid == neg_net (degenerate 2-hop = direct path)
-                    if mid in (out_net, neg_net) or ctx.is_ground(mid) or ctx.is_power_net(mid):
-                        continue
-                    if mid in ctx.nets:
-                        mid_comps = {p["component"] for p in ctx.nets[mid]["pins"]
-                                    if p["component"] != out_comp_ref}
-                        fb_via_mid = mid_comps & neg_comps
-                        for fb2 in sorted(fb_via_mid):
-                            c2 = ctx.comp_lookup.get(fb2)
-                            if c2 and c2["type"] in ("resistor", "capacitor"):
-                                if oc["type"] == "resistor" and out_comp_ref in ctx.parsed_values:
-                                    rf_ref = out_comp_ref
-                                    rf_val = ctx.parsed_values[out_comp_ref]
-                                    rf_members = [rf_ref]
-                                    rf_chain = [out_comp_ref, fb2]
-                                elif c2["type"] == "resistor" and fb2 in ctx.parsed_values:
-                                    rf_ref = fb2
-                                    rf_val = ctx.parsed_values[fb2]
-                                    rf_members = [rf_ref]
-                                    rf_chain = [out_comp_ref, fb2]
-                                break
-                    if rf_ref:
-                        break
-        else:
-            cf_ref = None
-            cf_val = None
+            all_paths = _two_part_feedback(ctx, ic, out_net, neg_net, pos_net)
+            # A net another output drives feeds the stage; it does not carry its feedback
+            paths = [p for p in all_paths if not _driven_by_ic(ctx, p[2])]
+            resistive = [p for p in paths if ctx.comp_lookup[p[0]]["type"] == ctx.comp_lookup[p[1]]["type"] == "resistor"]
+            if rf_ref or fb_unread:
+                pass
+            elif all_paths and not paths:
+                fb_unread = True
+            elif paths:
+                path = (resistive or paths)[0]
+                rf_chain = sorted({m for p in resistive or [path] for part in p[:2] for m in group_members(ctx, part)})
+                loop_refs = rf_chain
+                resistors = [part for part in path[:2] if ctx.comp_lookup[part]["type"] == "resistor"]
+                if len(resistive) == 1:
+                    rf_val, parts = _series_feedback(ctx, ic, path, out_net, neg_net)
+                    rf_members = group_members(ctx, path[1])
+                    if parts == rf_members:
+                        loop_refs = rf_members  # the feedback resistor alone
+                    else:
+                        rf_path = parts
+                elif not resistive and resistors and all(_joins_two_nets(ctx, part) for part in path[:2]):
+                    series_rc = True
+                    rf_members = group_members(ctx, resistors[0])
+                    rf_val = group_value(ctx, resistors[0])
+                if rf_val is None:
+                    fb_unread = True
+                else:
+                    rf_ref = rf_members[0]
 
         # Input resistor (- to a signal net) and ground leg Rg (- to ground). A resistor
         # from - to a power rail biases the input; it is neither.
         ri_ref = ri_val = rg_ref = rg_val = None
         ri_members: list[str] = []
         rg_members: list[str] = []
-        if neg_net in ctx.nets:
-            for p in ctx.nets[neg_net]["pins"]:
-                if p["component"] == ref or p["component"] in rf_members:
+        neg_biased = False  # a resistor joins it to a supply
+        leg_unread = False  # one of several that share a reference, on ground or on a signal
+        neg_pins = ctx.nets.get(neg_net, {}).get("pins", [])
+        # A rail that other parts share has no input resistor; a net only named like one may
+        neg_is_rail = neg_grounded or ctx.is_power_net(neg_net) and (neg_net in ctx.known_power_rails or len(neg_pins) > 3)
+        if not neg_is_rail:
+            for p in neg_pins:
+                if p["component"] == ref or p["component"] in rf_members or p["component"] in rf_chain:
                     continue
-                comp = ctx.comp_lookup.get(p["component"])
-                if comp and comp["type"] == "resistor" and p["component"] in ctx.parsed_values:
+                if p["component"] in ctx.parsed_values and _loop_part(ctx, ic, p["component"], "resistor"):
                     r_val = group_value(ctx, p["component"])
                     if r_val is None:
                         continue
@@ -3824,10 +3936,18 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     other = r_n2 if r_n1 == neg_net else r_n1
                     if other == out_net:
                         continue
-                    if not ctx.is_power_net(other) and not ctx.is_ground(other):
+                    if not _is_potentiometer(ctx, p["component"]):
+                        far = _every_net(ctx, p["component"], neg_net)
+                        if len(far) > 1 and (p["component"] in mixed_refs
+                                             or any(ctx.is_ground(n) or ctx.is_power_net(n) for n in far)):
+                            leg_unread = True
+                            continue
+                    if ctx.is_power_net(other) and not ctx.is_ground(other):
+                        neg_biased = True
+                    elif not ctx.is_ground(other):
                         if ri_ref is None:
                             ri_ref, ri_val, ri_members = r_members[0], r_val, r_members
-                    elif ctx.is_ground(other) and rg_ref is None and not _is_three_net_pot(ctx, p["component"]):
+                    elif rg_ref is None and not _is_three_net_pot(ctx, p["component"]):
                         rg_ref, rg_val, rg_members = r_members[0], r_val, r_members
 
         # Determine configuration
@@ -3836,8 +3956,10 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         if out_net == neg_net:
             config = "buffer"
             gain = 1.0
-        elif inputs_unknown:
+        elif inputs_unknown or fb_unread or (leg_unread and rf_ref):
             config = "unknown"
+        elif series_rc:
+            config = "compensator" if ri_ref else "unknown"
         elif (rf_ref and rf_val and rg_val and not ri_ref and pos_net and pos_net != neg_net
               and not ctx.is_power_net(pos_net) and not ctx.is_ground(pos_net)):
             config = "non_inverting"
@@ -3863,6 +3985,8 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                 config = "compensator"
         elif rf_ref and not ri_ref:
             config = "transimpedance_or_buffer"
+        elif cf_ref or cf_unread:
+            config = "unknown"  # closed by a capacitor alone, with no resistor to set a rate
         elif not rf_ref:
             config = "comparator_or_open_loop"
         # With the +IN untold, a stage is named only where that input cannot change its name: a
@@ -3872,8 +3996,13 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                              or any(_may_take_a_signal(ctx, n) for n in plus_choices)) and config != "buffer":
             config, gain = "unknown", None
 
-        if gain is not None and config != "buffer" and _opamp_gain_adjustable(
-                ctx, ref, out_net, neg_net, set(rf_chain or rf_members) | set(ri_members), ri_ref):
+        # A second resistive path to the output, or beside a ground leg a resistor to a supply,
+        # sets the gain with the two resistors
+        if gain is not None and config != "buffer" and (
+                (not rf_chain and any(p[1] not in ri_members for p in resistive))
+                or (config == "non_inverting" and neg_biased)
+                or _opamp_gain_adjustable(
+                    ctx, ref, out_net, neg_net, set(rf_chain or rf_members) | set(ri_members), ri_ref)):
             gain = None
 
         entry = {
@@ -3895,8 +4024,14 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                 ("input_resistor", ri_ref, "ohms", ri_val, ri_members)):
             if part_ref:
                 entry[key] = {"ref": part_ref, unit_key: part_val}
-                if len(members) > 1:
+                if key == "feedback_resistor" and rf_path:
+                    # The value is the path's, not that of the part the record is named for
+                    entry[key]["path_components"] = rf_path
+                elif len(members) > 1:
                     entry[key]["parallel_refs"] = list(members)
+
+        if loop_refs:
+            entry["_loop_refs"] = loop_refs  # read by detect_rc_filters, then dropped
 
         # ---- Advanced opamp checks ----
         warnings = []
@@ -3908,6 +4043,11 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
             has_cap_only = False
             for p in pos_net_info.get("pins", []):
                 if p["component"] == ref:
+                    # The output of another unit of the same part drives this input
+                    if p["pin_number"] != out_pin[2] and (
+                            p.get("pin_type") == "output" or _bare_pin_name(p.get("pin_name")) in _VOUT_PIN_NAMES):
+                        has_dc_path = True
+                        break
                     continue
                 neighbor = ctx.comp_lookup.get(p["component"])
                 if not neighbor:
@@ -3944,7 +4084,8 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         # High-impedance feedback warning
         if rf_ref and rf_val and rf_val > 1e6:
             formatted_r = f"{rf_val/1e6:.1f}MΩ" if rf_val >= 1e6 else f"{rf_val/1e3:.0f}kΩ"
-            warnings.append(f"High-impedance feedback ({rf_ref}={formatted_r}) — "
+            through = f"through {' + '.join(rf_path)}, equivalent to " if rf_path else f"{rf_ref}="
+            warnings.append(f"High-impedance feedback ({through}{formatted_r}) — "
                             f"sensitive to PCB leakage and parasitic capacitance")
 
         if warnings:
