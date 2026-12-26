@@ -80,6 +80,19 @@ class VLetter(unittest.TestCase):
             self.assertEqual(classify_component("V1", lib, "5"), "other", lib)
         self.assertEqual(classify_component("VIN1", "Simulation_SPICE:VSIN", "SIN(0 1 1k)"), "other")
 
+    def test_spice_pwm_source_is_no_oscillator(self):
+        for desc in ("", "Fixed PWM oscillator"):
+            self.assertEqual(classify_component("V10", "mixlib-sim-vsource:VPWM", "VPWM",
+                                                description=desc), "other", desc)
+
+    def test_pwm_parts_that_are_no_spice_source_keep_their_type(self):
+        desc = "Fixed frequency PWM oscillator"
+        self.assertEqual(classify_component("U3", "MyLib:PWM_OSC", "PWM", description=desc), "oscillator")
+        self.assertEqual(classify_component("U1", "Regulator_Controller:TL494", "TL494",
+                                            description="PWM controller with oscillator"), "ic")
+        self.assertEqual(classify_component("U2", "Driver_LED:PCA9685PW", "PCA9685PW",
+                                            description="16-channel PWM LED driver"), "ic")
+
     def test_symbol_names_the_part(self):
         self.assertEqual(classify_component("VD100", "Device:D_Bridge_+-AA", "DB107"), "diode")
         self.assertEqual(classify_component("VD1", "Device:D", "1N4148"), "diode")

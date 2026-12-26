@@ -116,7 +116,7 @@ _NOT_A_DESIGNATOR_SYMBOL = re.compile(r'varistor|thermistor|ntc|ptc|fuse|ldr')
 _VARISTOR_WORD = re.compile(r'varistor|voltage.dependent|(?<![a-z])(mov|vdr|tmov|znr)(?![a-z])'
                             r'|(?<![a-z0-9])(\d{1,2}d\d{3}k|s\d{2}k\d{2,3}|b722\d|erz-?[ve]\d|tvr\d'
                             r'|v\d{2,4}la\d|cg\d{4}mlc)')
-_SPICE_SOURCE_SYMBOL = re.compile(r'^[vi](dc|ac|sin|pulse|pwl|am|exp|sffm|trnoise|trrandom|source)(?![a-z])')
+_SPICE_SOURCE_SYMBOL = re.compile(r'^[vi](dc|ac|sin|pulse|pwl|pwm|am|exp|sffm|trnoise|trrandom|source)(?![a-z])')
 _LOGIC_IC_VALUE = re.compile(r'^(sn|mc|cd|hef|hc|hd|m)?(74|40|45)[a-z]{0,3}\d{2,}(?!\s*m?a\b)')
 
 
@@ -509,7 +509,9 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                     and (in_stock_oscillator_library(lib_id) or not names_other_part(description))):
                 return "oscillator"
         # Description-based oscillator detection for custom lib symbols
-        if result not in ("crystal", "oscillator", "resistor", "capacitor", "connector"):
+        # A SPICE source that says "oscillator" describes the waveform it stands in for.
+        if (result not in ("crystal", "oscillator", "resistor", "capacitor", "connector")
+                and not _SPICE_SOURCE_SYMBOL.match(_symbol_name(lib_low)[1])):
             _desc_low = description.lower() if description else ""
             if any(x in _desc_low for x in ("oscillator", "clock oscillator",
                                               "mems oscillator", "tcxo", "vcxo", "ocxo")):
@@ -593,7 +595,8 @@ def classify_component(ref: str, lib_id: str, value: str, is_power: bool = False
                 return "ferrite_bead"
             # Ferrite bead impedance notation (600R/200mA, 120R@100MHz, 330 OHM@100MHZ)
             # A value that states an inductance is an inductor, whatever DCR or rating follows.
-            if (re.search(r'\d\s*(r|\u03c9|ohms?)\s*[/@]\s*\d', val_low)
+            # The impedance may be in kilohms (1k\u03a9@100MHz).
+            if (re.search(r'\d\s*(r|k?\s*(?:\u03c9|ohms?))\s*[/@]\s*\d', val_low)
                     and not re.search(r'\d\s*[pnu\u00b5\u03bcm]?h\b', val_low)):
                 return "ferrite_bead"
         # MX/Cherry/Kailh keyboard switches (K prefix maps to relay)
