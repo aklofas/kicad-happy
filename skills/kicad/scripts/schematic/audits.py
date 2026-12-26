@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from pathlib import (
     Path,
@@ -273,6 +274,52 @@ def _bom_real_components(components: list[dict]) -> list[dict]:
             and c.get("in_bom") and not c.get("dnp")]
 
 
+# (datasheets folder, docs folder). DataSheets, 30_Datasheets, Component Data Sheets; not a
+# project called 15_datasheet_design.
+_DATASHEET_FOLDERS = (re.compile(r"(?<![^\W\d_])data[-_ ]?sheets?$", re.IGNORECASE),
+                      re.compile(r"^doc(?:s|uments?|umentation)?$", re.IGNORECASE))
+# Outside the project's repository and in the home folder, a prefixed name is as likely
+# another project's, and Documents is the user's own.
+_PLAIN_DATASHEET_FOLDERS = (re.compile(r"^datasheets?$", re.IGNORECASE),
+                            re.compile(r"^doc(?:s|umentation)$", re.IGNORECASE))
+
+
+def _datasheet_folders(project_dir: str) -> list[str]:
+    """A project's datasheets folders, nearest first: in the project folder and the two above
+    it (several projects in one repository, a board variant's subfolder), directly or one
+    level under a docs folder. "datasheets" comes before other spellings."""
+    def _entries(folder: str) -> list[str]:
+        try:
+            names = os.listdir(folder)
+        except OSError:     # a folder that may be entered but not listed
+            names = ["datasheets", "Datasheets", "datasheet", "Datasheet", "docs", "documentation"]
+        # swapcase: "datasheets" before "Datasheets"
+        return sorted((n for n in names if not n.startswith(".")),
+                      key=lambda n: (n.lower() != "datasheets", n.lower() != "datasheet",
+                                     n.lower(), n.swapcase()))
+
+    folders: list[str] = []
+    home = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
+    base, plain = project_dir, False
+    for _level in range(3):
+        here = os.path.abspath(base)
+        plain = plain or os.path.normcase(here) == home or os.path.dirname(here) == here
+        ds_name, docs_name = _PLAIN_DATASHEET_FOLDERS if plain else _DATASHEET_FOLDERS
+        docs = [os.path.join(base, n) for n in _entries(base) if docs_name.search(n)]
+        for parent in [base] + docs:
+            for name in _entries(parent):
+                if ds_name.search(name):
+                    path = os.path.join(parent, name)
+                    folders += [p for p in (path, os.path.join(path, "extracted"))
+                                if os.path.isdir(p)]
+        above = os.path.dirname(base) or base
+        if above == base:
+            break
+        plain = plain or os.path.exists(os.path.join(base, ".git"))
+        base = above
+    return folders
+
+
 def audit_datasheet_coverage(components: list[dict],
                              project_dir: str) -> list[dict]:
     """Emit a banner-level finding when datasheet evidence is absent.
@@ -306,62 +353,27 @@ def audit_datasheet_coverage(components: list[dict],
     mpn_count = len(with_mpn)
     mpn_pct = (mpn_count / total * 100) if total else 0.0
 
-    # Look for datasheets in conventional locations relative to the
-    # project directory. Only PDF files count as datasheets.
-    import os as _os
+    # Only PDF files count as datasheets.
     pd = project_dir or "."
-    # Widened search — walk up 1–2 parent dirs and match the case-
-    # insensitive [Dd]atasheets?/ pattern (singular or plural). Eliminates
-    # DS-001 FPs on repos where the datasheets directory lives one level up
-    # (multi-project monorepos, board variant subfolders, etc.).
-    _DS_DIR_NAMES = (
-        "datasheets", "Datasheets",
-        "datasheet", "Datasheet",
-    )
-    candidates: list[tuple[str, ...]] = []
-    _bases = [pd, _os.path.dirname(pd) or pd]
-    _grand = _os.path.dirname(_bases[1]) if _bases[1] else pd
-    if _grand and _grand != _bases[1]:
-        _bases.append(_grand)
-    for _base in _bases:
-        for _name in _DS_DIR_NAMES:
-            candidates.append((_base, _name))
-            candidates.append((_base, _name, "extracted"))
-        candidates.append((_base, "docs", "datasheets"))
-        candidates.append((_base, "documentation", "datasheets"))
-
-    def _on_disk(base: str, *names: str) -> str:
-        # Each folder as its directory entry is spelled: a case-insensitive filesystem
-        # (macOS, Windows) finds "datasheets" for a folder named "Datasheets".
-        path = base
-        for name in names:
-            try:
-                entries = _os.listdir(path)
-            except OSError:
-                entries = []
-            if name not in entries:
-                name = next((e for e in sorted(entries) if e.lower() == name.lower()), name)
-            path = _os.path.join(path, name)
-        return path
+    existing = _datasheet_folders(pd)
 
     def _pdf_count(ds_dir: str) -> int:
         # Each PDF once: a symlinked copy, and the JSON beside the PDFs
         # (extractions, the sync index), are not more datasheets.
         _pdfs: set[str] = set()
         try:
-            for _root, _dirs, _files in _os.walk(ds_dir):
-                _dirs[:] = [d for d in _dirs if d != "extracted"]
+            for _root, _dirs, _files in os.walk(ds_dir):
+                _dirs[:] = [d for d in _dirs if d != "extracted" and not d.startswith(".")]
                 for f in _files:
-                    _p = _os.path.join(_root, f)
-                    if f.lower().endswith(".pdf") and _os.path.isfile(_p):
-                        _pdfs.add(_os.path.realpath(_p))
+                    _p = os.path.join(_root, f)
+                    if f.lower().endswith(".pdf") and os.path.isfile(_p):
+                        _pdfs.add(os.path.realpath(_p))
         except OSError:
             pass
         return len(_pdfs)
 
     # The first folder that holds a PDF: an empty ./datasheets does not hide
     # a populated one further out.
-    existing = [_on_disk(*c) for c in candidates if _os.path.isdir(_os.path.join(*c))]
     ds_dir_found, ds_file_count = None, 0
     for c in existing:
         n = _pdf_count(c)
@@ -372,7 +384,7 @@ def audit_datasheet_coverage(components: list[dict],
     # reported as absent.
     empty_dir = existing[0] if existing and not ds_dir_found else None
     if empty_dir:
-        _rel = _os.path.relpath(empty_dir, pd).replace("\\", "/")
+        _rel = os.path.relpath(empty_dir, pd).replace("\\", "/")
         if not _rel.startswith("."):
             _rel = "./" + _rel
         no_ds = f"Datasheets directory {_rel} holds no PDF"

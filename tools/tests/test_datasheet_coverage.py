@@ -2,6 +2,7 @@
 project's datasheets folder: JSON beside them (extractions, a sync index)
 and a second link to the same PDF are not more datasheets."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -175,6 +176,170 @@ class DatasheetCoverageCountsPdfs(unittest.TestCase):
             f = self._findings([_part("R1", "10k")])[0]
         self.assertIn("directory ./Datasheets holds no PDF", f["summary"])
         self.assertEqual(f["datasheets_dir"], str(self.proj / "Datasheets"))
+
+
+class DatasheetFolderNames(unittest.TestCase):
+    """Which folders count as the project's datasheets folder, and which one wins."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # <top>/repo/hw/board: the search reaches repo, not top.
+        self.top = Path(tmp.name)
+        self.repo = self.top / "repo"
+        self.hw = self.repo / "hw"
+        self.proj = self.hw / "board"
+        self.proj.mkdir(parents=True)
+
+    def _finding(self, project=None):
+        parts = [_part("R%d" % i, "v%d" % i) for i in range(3)]
+        (f,) = audit_datasheet_coverage(parts, str(project or self.proj))
+        return f
+
+    def _found(self, folder, count=1, project=None):
+        f = self._finding(project)
+        self.assertEqual((f["rule_id"], f["datasheets_dir"], f["datasheet_file_count"]),
+                         ("DS-003", str(folder), count))
+
+    def _not_found(self, project=None):
+        f = self._finding(project)
+        self.assertEqual((f["rule_id"], f["datasheets_dir"]), ("DS-001", None))
+
+    def _check(self, folders, check):
+        for folder in folders:
+            with self.subTest(folder=str(folder.relative_to(self.top))):
+                _write(folder / "a.pdf")
+                try:
+                    check(folder)
+                finally:
+                    top = folder
+                    while top.parent not in (self.proj, self.hw, self.repo, self.top):
+                        top = top.parent
+                    shutil.rmtree(top)
+
+    def test_spellings_and_prefixes(self):
+        names = ("datasheets", "Datasheets", "datasheet", "Datasheet", "DataSheets", "DATASHEETS",
+                 "Data Sheets", "data_sheets", "data-sheet", "30_Datasheets", "#Datasheets",
+                 "IP2368-datasheets", "30Datasheets", "Component Data Sheets")
+        self._check([base / n for base in (self.proj, self.hw, self.repo) for n in names],
+                    self._found)
+
+    def test_one_level_under_a_docs_folder(self):
+        self._check([base / docs / n for base in (self.proj, self.hw, self.repo)
+                     for docs in ("docs", "doc", "document", "Documents", "Documentation")
+                     for n in ("datasheets", "Datasheets", "02_datasheets")], self._found)
+
+    def test_other_names_are_not_datasheet_folders(self):
+        self._check([self.proj / n for n in (
+            "15_lr_p3a_datasheet_design", "datasheet_pdfs", "AddKicadDatasheet", "sheets",
+            ".datasheets", "docs/sub/datasheets", "ÉDatasheets", "docs-old/datasheets", "hardware/datasheets")],
+            lambda _folder: self._not_found())
+
+    def test_a_file_with_the_name_is_not_a_folder(self):
+        _write(self.proj / "30_Datasheets")
+        self._not_found()
+
+    def test_the_search_ends_two_folders_up(self):
+        for name in ("datasheets", "30_Datasheets"):
+            _write(self.top / name / "a.pdf")
+        self._not_found()
+
+    def test_the_nearest_folder_wins_and_the_plain_name_in_a_tie(self):
+        _write(self.repo / "datasheets" / "a.pdf")
+        _write(self.hw / "docs" / "Datasheets" / "a.pdf")
+        self._found(self.hw / "docs" / "Datasheets")
+        _write(self.proj / "00_Datasheets" / "a.pdf")
+        self._found(self.proj / "00_Datasheets")
+        _write(self.proj / "Datasheets" / "a.pdf")
+        self._found(self.proj / "Datasheets")
+        try:
+            (self.proj / "datasheets").mkdir()
+        except FileExistsError:
+            self.skipTest("case-insensitive file system")
+        self._found(self.proj / "Datasheets")      # the empty one does not hide it
+        _write(self.proj / "datasheets" / "a.pdf")
+        self._found(self.proj / "datasheets")
+
+    def test_an_empty_folder_is_named(self):
+        (self.proj / "30_Datasheets").mkdir()
+        f = self._finding()
+        self.assertEqual((f["rule_id"], f["datasheets_dir"]),
+                         ("DS-001", str(self.proj / "30_Datasheets")))
+        self.assertIn("directory ./30_Datasheets holds no PDF", f["summary"])
+
+    def test_the_folder_of_another_project_is_not_used(self):
+        other = self.hw / "charger"
+        _write(other / "charger.kicad_pro", "{}")
+        _write(other / "datasheets" / "a.pdf")
+        self._not_found()
+
+    def test_outside_the_repository_only_the_plain_names_count(self):
+        git = self.hw / ".git"
+        for make in (git.mkdir, lambda: git.write_text("gitdir: x", encoding="utf-8")):
+            make()
+            self._check([self.repo / "charger-datasheets", self.repo / "Data Sheets",
+                         self.repo / "Documents" / "Datasheets"], lambda _folder: self._not_found())
+            self._check([self.repo / "datasheets", self.repo / "Datasheet",
+                         self.repo / "docs" / "datasheets", self.hw / "30_Datasheets"], self._found)
+            if git.is_dir():
+                git.rmdir()
+
+    def test_in_the_home_folder_only_the_plain_names_count(self):
+        home = {"HOME": str(self.hw), "USERPROFILE": str(self.hw)}
+        # A project below the home folder, and a schematic saved straight into it.
+        for project in (self.proj, self.hw):
+            with self.subTest(project=project.name), mock.patch.dict(os.environ, home):
+                self._check([self.hw / "Documents" / "Datasheets", self.hw / "Work Datasheets",
+                             self.repo / "30_Datasheets"],
+                            lambda _folder: self._not_found(project))
+                self._check([self.hw / "datasheets", self.hw / "docs" / "datasheets"],
+                            lambda folder: self._found(folder, project=project))
+        with mock.patch.dict(os.environ, home):
+            self._check([self.proj / "30_Datasheets"], self._found)
+
+    def test_at_the_root_only_the_plain_names_count(self):
+        root = os.path.abspath(os.sep)
+        for name, found in (("30_Datasheets", None), ("Datasheets", os.path.join(root, "Datasheets"))):
+            for project in (root, os.path.join(root, "proj")):
+                with self.subTest(name=name, project=project), \
+                        mock.patch("os.listdir", lambda p: ["proj", name] if p == root else []), \
+                        mock.patch("os.path.isdir", lambda p: os.path.basename(p) != "extracted"):
+                    self.assertEqual(self._finding(project)["datasheets_dir"], found)
+
+    def test_hidden_folders_are_not_counted(self):
+        ds = self.proj / "datasheets"
+        _write(ds / ".sync-abc123" / "a.pdf")
+        _write(ds / "vendor" / ".cache" / "b.pdf")
+        f = self._finding()
+        self.assertEqual((f["rule_id"], f["datasheet_file_count"]), ("DS-001", 0))
+        _write(ds / "a.pdf")
+        _write(ds / "vendor" / "b.pdf")
+        self._found(ds, count=2)
+
+    def test_a_folder_that_cannot_be_listed(self):
+        _write(self.hw / "datasheets" / "a.pdf")
+        real = os.listdir
+
+        def listdir(path):
+            if Path(path) == self.hw:
+                raise PermissionError(path)
+            return real(path)
+
+        with mock.patch("os.listdir", listdir):
+            self._found(self.hw / "datasheets")
+        shutil.rmtree(self.hw / "datasheets")
+        with mock.patch("os.listdir", side_effect=PermissionError):
+            self._not_found()
+
+    def test_the_root_folder_is_searched_once(self):
+        root = os.path.abspath(os.sep)
+        with mock.patch("os.listdir", return_value=[]) as listdir:
+            self._not_found(root)
+        self.assertEqual({c.args[0] for c in listdir.call_args_list}, {root})
+
+    def test_a_pdf_in_the_extracted_folder_counts_when_it_is_the_only_one(self):
+        _write(self.proj / "Datasheets" / "extracted" / "a.pdf")
+        self._found(self.proj / "Datasheets" / "extracted")
 
 
 if __name__ == "__main__":

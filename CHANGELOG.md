@@ -151,6 +151,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - CERT-001 no longer reports a wireless module because of a crystal, oscillator, LED, switch or test point named after one (`ESP32_XTAL`, `SCLK_esp32`), a GPS receiver or an AP62150 regulator. The ESP32-P4 chip, which has no radio, is no longer one for CERT-001, WL-001 or RF-DET; a part whose name says more than the chip's (`ESP32-P4-Module`, `ESP32-P4-NANO`) still is, since P4 modules and boards can carry an ESP32-C6. A part with the chip's own name is a module only when its P4 symbol says module, board, DevKit, NANO, MINI, WROOM, Wi-Fi, C5 or C6.
 - Honeywell's HMC1001, HMC1002 and other HMC10xx magnetic sensors are no longer read as RF power detectors. RF-DET keeps that role for Hittite's HMC1010, HMC1020, HMC1021LP and HMC1030.
 - A VSS net that a label or a power symbol names as a negative voltage (`VSSA` with a `-5VA` label) gets that voltage in `rail_voltages`; it had none. A GND symbol on the net still makes it ground, a regulator's output voltage and the project config come first, and names that give more than one voltage give none.
+- DS-001, DS-002 and DS-003 find more datasheets folders: names such as `DataSheets`, `data_sheets`, `30_Datasheets` or `Component Data Sheets`, also inside a `doc`, `docs`, `document`, `documents` or `documentation` folder. Outside the project's Git repository, and in or above the home folder, only `datasheets` and `datasheet` count, there or in `docs` or `documentation`.
+- The number of datasheets in DS-003 no longer includes PDFs in hidden folders, such as one left by an interrupted sync.
 
 ## v3.0.3 — 2026-12-19
 
