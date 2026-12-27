@@ -2447,6 +2447,16 @@ def _top_has_dc_path(ctx: AnalysisContext, vd: dict) -> bool:
     return any((ctx.comp_lookup.get(r) or {}).get("type") != "capacitor" for r in others)
 
 
+def _switch_nodes(ctx: AnalysisContext, ref: str, sw_net: str | None) -> set[str]:
+    """The nets on which *ref*'s converter switches: those of its switch pins, or only *sw_net*, the net
+    that holds the inductor, when the switch pin is drawn on the output side of the rectifier. With no
+    inductor found, the switch pins that are not on a named rail."""
+    pins = set(_switch_pin_nets(ctx, ref))
+    if sw_net:
+        return pins if sw_net in pins else {sw_net}
+    return {n for n in pins if not ctx.is_power_net(n, by_pins=False)}
+
+
 def _feedback_arm(arm: dict) -> dict:
     """A divider arm as a regulator's ``feedback_divider`` records it."""
     out = {"ref": arm["ref"], "ohms": arm["ohms"], "value": arm["value"]}
@@ -2666,8 +2676,17 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
     # if any, sits on another pin), so no other channel's divider applies; else the first with a
     # divider, else the first by name
     out_rail = reg_info.get("output_rail")
-    fb_divided = [c for c in cand.fb_candidates
-                  if any(vd["mid_net"] == c[1] and vd["ratio"] > 0 for vd in voltage_dividers)]
+    # The dividers on the FB pins. One hung on the switch node does not measure the output, and one whose
+    # top net reaches only capacitors is a compensation leg: real dividers first, then these in this order
+    not_output = _switch_nodes(ctx, ref, reg_info.get("sw_net")) - {out_rail}
+    fb_nets = {net for _, net in cand.fb_candidates}
+
+    def rank(vd):
+        return not _top_has_dc_path(ctx, vd), vd["top_net"] in not_output
+
+    fb_dividers = sorted((vd for vd in voltage_dividers if vd["ratio"] > 0 and vd["mid_net"] in fb_nets), key=rank)
+    fb_divided = sorted((c for c in cand.fb_candidates if any(vd["mid_net"] == c[1] for vd in fb_dividers)),
+                        key=lambda c: min(rank(vd) for vd in fb_dividers if vd["mid_net"] == c[1]))
     fb_pin = next((c for c in fb_divided
                    if any(vd["mid_net"] == c[1] and vd["top_net"] == out_rail
                           for vd in voltage_dividers)),
@@ -2695,16 +2714,17 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
         # A three-terminal adjustable (LM317 family) has no ground pin: its ADJ pin floats on the divider
         three_terminal = "ADJ" in {p.strip() for p in fb_pin[0].split("/")} and not any(
             net and ctx.is_ground(net) for pname, (net, _) in ic_pins.items() if pname != fb_pin[0])
-        # Find the feedback divider: the one topped by the output rail first; a top net that
-        # reaches only capacitors is a compensation leg, not a divider
-        fb_vds = sorted((vd for vd in voltage_dividers
+        # Find the feedback divider: the one topped by the output rail first, no compensation leg
+        fb_vds = sorted((vd for vd in fb_dividers
                          if vd["mid_net"] == fb_net and _top_has_dc_path(ctx, vd)),
                         key=lambda vd: vd["top_net"] != reg_info.get("output_rail"))
         for vd in fb_vds:
             ratio = vd["ratio"]
-            if ratio <= 0:
-                break
-            if fixed_part:
+            if fixed_part or vd["top_net"] in not_output:
+                if not fixed_part:
+                    # no estimate from a divider on the switch node, nor from a bare suffix it would outrank
+                    for key in ("estimated_vout", "vref_source", "_estimated_vout_provenance"):
+                        reg_info.pop(key, None)
                 reg_info["feedback_divider"] = {
                     "r_top": _feedback_arm(vd["r_top"]),
                     "r_bottom": _feedback_arm(vd["r_bottom"]),
@@ -2750,8 +2770,11 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
 
     # The boost output is the regulated rail at the top of the feedback divider
     if far_side_is_input and not reg_info.get("output_rail"):
-        for vd in voltage_dividers:
-            if fb_pin and vd["mid_net"] == fb_pin[1] and not ctx.is_ground(vd["top_net"]):
+        for vd in fb_dividers:
+            if (fb_pin and vd["mid_net"] == fb_pin[1] and not ctx.is_ground(vd["top_net"])
+                    and vd["top_net"] not in not_output
+                    # a compensation leg ends on the COMP pin; an output has a capacitor to ground
+                    and (_top_has_dc_path(ctx, vd) or _capacitor_to_ground(ctx, vd["top_net"]))):
                 reg_info["output_rail"] = vd["top_net"]
                 if is_negative_rail_name(vd["top_net"], ctx.nets):
                     reg_info["inverting"] = True

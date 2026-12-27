@@ -125,6 +125,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - Pins that a symbol types as no-connect or names `NC`, `DNC`, `N/C`, `N.C.` or `NIC` (also numbered, `NC_2`) no longer count when the share of regulator pins decides whether an IC only contains a regulator, except on a part whose library, name or description marks it as protection (an e-fuse on KiCad's `Power_Protection` symbol; not one on a symbol of your own that has no description). LM2675 in WSON-16, LT3990 and TPS73533 are now typed switching or LDO instead of `ic_with_internal_regulator`.
 - A part in the switching-frequency table or a 78xx switching module whose symbol has an FB pin, no output pin and no switch pin under a name the analyzer knows (LM2577 and LM2675M-3.3, whose switch pin is called `VSW`) is typed switching, not unknown.
 - ADP150 and ADP151 are recorded as LDOs also when their output net is not named like a power rail.
+- No output voltage is estimated from a feedback divider whose top resistor is on the net of a converter's switch pin, where the analyzer recognises that pin (`SW`, `LX`, `PH` and the like, not `VSW`), and a boost with such a divider no longer reports its switch node as its output. When the converter's inductor is not found and that net is named like a supply (`5V_SW`), the estimate stays. The divider is still listed in `feedback_divider`. The wiring itself is not reported as a finding.
+- When a regulator has several feedback pins or dividers, a resistor-capacitor compensation leg no longer decides which feedback pin is read, nor names a boost's output.
 
 ## v3.0.3 — 2026-12-19
 
