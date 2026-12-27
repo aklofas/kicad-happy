@@ -79,6 +79,23 @@ class Lookup(unittest.TestCase):
         for mpn in ("", "C2071056"):
             self.assertEqual(lookup_regulator_vref("", "Regulator_Switching:AP63205WU", mpn), (5.0, "fixed_suffix"))
 
+    def test_mpn_field_that_only_holds_digits_like_a_voltage_leaves_a_blank_value_to_the_symbol(self):
+        # distributor numbers, a resistor's and a connector's part number
+        for mpn in ("296-33-1-ND", "296-3.3-1-ND", "CRCW0805-33K", "CRCW0805-3V3", "TYPE-C-31-M-12"):
+            with self.subTest(mpn):
+                self.assertEqual(lookup_regulator_vref("", "Regulator_Switching:AP63205WU", mpn), (5.0, "fixed_suffix"))
+                self.assertTrue(fixed_vout_is_table_code("", "Regulator_Switching:AP63205WU", mpn))
+
+    def test_blank_value_reads_a_listed_mpn_and_its_voltage_code(self):
+        symbol = "Regulator_Switching:AP63205WU"
+        for mpn, volts in (("AMS1117-3.3", 3.3), ("AMS1117-33", 3.3), ("LM2596S-12", 12.0),
+                           ("NCP1117ST33T3G", 3.3), ("LM7812CT", 12.0), ("L78L33", 3.3), ("TPS61025", 3.3)):
+            with self.subTest(mpn):
+                self.assertEqual(lookup_regulator_vref("", symbol, mpn), (volts, "fixed_suffix"))
+
+    def test_unlisted_mpn_is_read_when_the_symbol_gives_nothing(self):
+        self.assertEqual(lookup_regulator_vref("", "Custom:REG", "XYZ1234-3.3"), (3.3, "fixed_suffix"))
+
     def test_value_outranks_the_mpn(self):
         self.assertEqual(lookup_regulator_vref("AP63205", "Regulator_Switching:AP63205WU", "AP63200WU-7"),
                          (5.0, "fixed_suffix"))

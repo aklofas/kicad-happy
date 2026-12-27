@@ -293,8 +293,9 @@ def _regulator_candidates(value: str, lib_id: str, mpn: str) -> tuple[list[str],
     """The candidate names the Vref was taken from, and the lookup result.
 
     Value and lib_id part name come first; the MPN is consulted only when they
-    give nothing, when the value is blank (an MPN the lookup can read then outranks
-    the symbol), or when it names a longer table key (RT6150 over RT6).
+    give nothing, when the value is blank (an MPN the data-sheet tables or order codes
+    list then outranks the symbol; the digits of a distributor number, 296-33-1-ND, do
+    not), or when it names a longer table key (RT6150 over RT6).
     """
     value, lib_id, mpn = _strip_marks(value), _strip_marks(lib_id), _strip_marks(mpn)
     candidates = [value.upper()]
@@ -310,7 +311,7 @@ def _regulator_candidates(value: str, lib_id: str, mpn: str) -> tuple[list[str],
     if mpn:
         mpn_candidates = [mpn.upper()]
         mpn_result = _lookup_vref(mpn_candidates)
-        if result[0] is None or (not value and mpn_result[0] is not None):
+        if result[0] is None or (not value and _lookup_vref(mpn_candidates, bare_suffixes=False)[0] is not None):
             return mpn_candidates, mpn_result
         if result[1] == "lookup" and mpn_result[1] == "lookup":
             keys = [_longest_vref_key(c) or "" for c in (candidates + mpn_candidates)]
@@ -326,7 +327,7 @@ def lookup_regulator_vref(value: str, lib_id: str, mpn: str = "") -> tuple[float
     part number, "lookup" for a table hit, or (None, "") if not found.  Tries
     the value field first (usually the part number), then the lib_id part name
     after the colon; the MPN is consulted when neither gives an answer, before the
-    lib_id when the value is blank, or when it names a longer table key.
+    lib_id when the value is blank and a table lists the MPN, or when it names a longer table key.
     """
     return _regulator_candidates(value, lib_id, mpn)[1]
 
