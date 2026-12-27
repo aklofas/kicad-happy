@@ -155,6 +155,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - The number of datasheets in DS-003 no longer includes PDFs in hidden folders, such as one left by an interrupted sync.
 - Level shifters (LS-DET): signal pins with no name, or with the same name, all count in `shifted_nets` and `channel_count`; pins named `NC` or marked or typed as no-connect no longer do, unless a marked pin's net also reaches another part.
 - Load switches, ideal diodes and power multiplexers (PP-DET) with no input or output pin name the check knows (it knows `VIN1` and `OUT`, not `IN1`, `OUT1` or `V_{IN}`): pins with no name, or with the same name, are read too. The rail on an output-type pin is the output when those pins share one rail; otherwise input and output are still guessed from the net order. Two pins on one rail no longer make it both input and output.
+- Debug connectors (DI-DET): pins with no name are matched by their net name, as pins with a generic name (`Pin_1`) are, on a connector with at most 40 connected pins. An SWD or JTAG header without pin names is now listed when its nets carry the usual names (`SWDIO`, `TCK`), and one that its value or symbol calls a debug connector no longer has every line missing then.
 
 ## v3.0.3 — 2026-12-19
 

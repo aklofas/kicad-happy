@@ -2786,6 +2786,9 @@ _DEBUG_CONNECTOR_KEYWORDS = (
     "jtag", "swd", "debug", "tag-connect", "tag_connect", "cortex",
     "st-link", "st_link", "j-link", "j_link", "arm_jtag", "arm_swd",
 )
+# A connector with more pins in use is a bus, module or backplane connector that passes the debug
+# lines on among many others; its pins without a name do not make it a debug port.
+_DEBUG_UNNAMED_PIN_LIMIT = 40
 
 
 def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
@@ -2815,6 +2818,14 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
                         pin_map[pname] = (net_name, pin_num)
                     break
 
+        # Pins matched by their net: the named ones first, then those without a name. A pin alone
+        # on an unnamed net is wired to nothing.
+        net_pins = list(pin_map.values())
+        connected = [(pin_num, pname, net) for pin_num, pname, _, net in _connected_pins(ctx, comp["reference"])
+                     if not net.startswith("__unnamed_") or len(ctx.nets[net]["pins"]) > 1]
+        if len(connected) <= _DEBUG_UNNAMED_PIN_LIMIT:
+            net_pins += [(net, pin_num) for pin_num, pname, net in connected if not pname]
+
         # Stage 2: classify interface by pin names found
         swd_found: dict[str, dict] = {}
         jtag_found: dict[str, dict] = {}
@@ -2826,7 +2837,7 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
                     swd_found[canonical] = {"net": pin_map[alias][0], "pin_num": pin_map[alias][1]}
                     break
                 # Check net name match (for generic connectors)
-                for pname, (net, pnum) in pin_map.items():
+                for net, pnum in net_pins:
                     if alias in net.upper():
                         swd_found[canonical] = {"net": net, "pin_num": pnum}
                         break
@@ -2838,7 +2849,7 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
                 if alias in pin_map:
                     jtag_found[canonical] = {"net": pin_map[alias][0], "pin_num": pin_map[alias][1]}
                     break
-                for pname, (net, pnum) in pin_map.items():
+                for net, pnum in net_pins:
                     if alias in net.upper():
                         jtag_found[canonical] = {"net": net, "pin_num": pnum}
                         break
@@ -2851,7 +2862,7 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
             if alias in pin_map:
                 reset_info = {"net": pin_map[alias][0], "pin_num": pin_map[alias][1]}
                 break
-            for pname, (net, pnum) in pin_map.items():
+            for net, pnum in net_pins:
                 if alias in net.upper():
                     reset_info = {"net": net, "pin_num": pnum}
                     break
@@ -3967,9 +3978,9 @@ def detect_clock_distribution(ctx: AnalysisContext,
 _NO_CONNECT_PIN_NAMES = {"NC", "N/C", "N.C."}
 
 
-def _connected_pins(ctx: AnalysisContext, ref: str) -> list[tuple[str, str, str]]:
-    """(upper-case pin name, pin type, net) of each connected pin. Pins without a name, or with the same
-    name, each keep their entry. No-connect pins are left out."""
+def _connected_pins(ctx: AnalysisContext, ref: str) -> list[tuple[str, str, str, str]]:
+    """(pin number, upper-case pin name, pin type, net) of each connected pin. Pins without a name,
+    or with the same name, each keep their entry. No-connect pins are left out."""
     rows = []
     for pin_num, (net_name, _) in ctx.ref_pins.get(ref, {}).items():
         net = ctx.nets.get(net_name or "", {})
@@ -3985,14 +3996,14 @@ def _connected_pins(ctx: AnalysisContext, ref: str) -> list[tuple[str, str, str]
             continue
         name = (pin.get("pin_name") or "").upper().replace(" ", "")
         if name not in _NO_CONNECT_PIN_NAMES:
-            rows.append((name, kind, net_name))
+            rows.append((pin_num, name, kind, net_name))
     return rows
 
 
 def _rails_without_pin_names(ctx: AnalysisContext, ref: str) -> tuple[list[str], str | None]:
     """The part's power nets, and apart from them its output rail when output-type pins sit on
     exactly one of them. A status output tied to a rail makes two: the types then settle nothing."""
-    rows = [(kind, net) for _, kind, net in _connected_pins(ctx, ref)
+    rows = [(kind, net) for _, _, kind, net in _connected_pins(ctx, ref)
             if ctx.is_power_net(net) and not ctx.is_ground(net)]
     rails = list(dict.fromkeys(net for _, net in rows))
     outputs = {net for kind, net in rows if kind in ("output", "power_out")}
@@ -4490,7 +4501,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
 
         # Find signal nets (non-power, non-ground, non-enable)
         shifted_nets: list[str] = []
-        for pname, _, net in _connected_pins(ctx, ref):
+        for _, pname, _, net in _connected_pins(ctx, ref):
             if pname in _VCCA_PINS | _VCCB_PINS | _LS_ENABLE_PINS:
                 continue
             if ctx.is_ground(net) or ctx.is_power_net(net):
