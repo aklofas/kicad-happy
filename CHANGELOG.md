@@ -122,6 +122,8 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - An inductor marked as not fitted is no longer named in a fitted regulator's record; the output rail drawn behind it is kept.
 - A driver with numbered inputs and outputs and no power net or power-typed pin among them (DRV8837, MIC2981) is no longer reported as a regulator, nor is an FM transmitter with an inductor on its RF output.
 - PP-001 no longer asks for a supply path to the switch pins of a converter that has its inductor.
+- Pins that a symbol types as no-connect or names `NC`, `DNC`, `N/C`, `N.C.` or `NIC` (also numbered, `NC_2`) no longer count when the share of regulator pins decides whether an IC only contains a regulator, except on a part whose library, name or description marks it as protection (an e-fuse on KiCad's `Power_Protection` symbol; not one on a symbol of your own that has no description). LM2675 in WSON-16, LT3990 and TPS73533 are now typed switching or LDO instead of `ic_with_internal_regulator`.
+- A part in the switching-frequency table or a 78xx switching module whose symbol has an FB pin, no output pin and no switch pin under a name the analyzer knows (LM2577 and LM2675M-3.3, whose switch pin is called `VSW`) is typed switching, not unknown.
 
 ## v3.0.3 — 2026-12-19
 

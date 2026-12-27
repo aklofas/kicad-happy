@@ -26,7 +26,7 @@ from kicad_core.parts import (
     default_switching_freq,
     match_known_switching as _match_known_switching,
 )
-from kicad_core.classify import classify_jumper_default_state, gpio_port_pins, in_stock_oscillator_library, names_other_part
+from kicad_core.classify import classify_ic_function, classify_jumper_default_state, gpio_port_pins, in_stock_oscillator_library, names_other_part
 from kicad_core.values import component_value, format_frequency as _format_frequency, parse_value
 from kicad_core.netnames import (
     is_earth_name,
@@ -39,6 +39,7 @@ from kicad_core.netnames import (
     parse_voltage_from_net_name as _parse_voltage_from_net_name,
 )
 from kicad_core.netquery import build_bridge_facts, build_ref_pins, conductor_of, tie_conductors
+from schematic.erc_pins import pin_kind
 from schematic.reader import _expand_stacked
 from kicad_core.passives import crystal_load_legs
 from kicad_types import AnalysisContext
@@ -1937,6 +1938,14 @@ def _drives_smps_inductor(ctx: AnalysisContext, ref: str, net: str | None) -> bo
     return bool(ctx.nq and ctx.nq.inductors_on_net(net, exclude_ref=ref))
 
 
+_NC_PIN_NAME = re.compile(r"(?:D?NC|NIC|N/C|N\.C\.?)(?:[_@]?\d+)?")
+
+
+def _is_nc_pin(pin: dict) -> bool:
+    """A symbol pin that is not connected inside the part, by its type or its name (NC, N.C., DNC, NC_2)."""
+    return pin_kind(pin.get("type")) == "no_connect" or bool(_NC_PIN_NAME.fullmatch((pin.get("name") or "").upper()))
+
+
 def _pin_leaf(pin: dict) -> str:
     return (pin.get("pin_name") or "").upper().rstrip("0123456789").rstrip("_")
 
@@ -2550,11 +2559,17 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
                                               "ltc1144")):
             reg_info["topology"] = "charge_pump"
     elif fb_pin and not sw_pin:
-        reg_info["topology"] = "unknown"
+        reg_info["topology"] = "switching" if (
+            _match_known_switching(ic.get("value", ""), ic.get("lib_id", ""))
+            or is_78_switching_module(ic.get("value", ""), ic.get("lib_id", ""))) else "unknown"
 
     # Check if this is a complex IC with an internal regulator rather than
     # a dedicated regulator.  If < 20% of pins are regulator-related, flag it.
-    total_pins = len(ic.get("pins", []))
+    # Pins not connected inside the part do not count, except on a part that its library, name or
+    # description marks as protection: an e-fuse regulates nothing.
+    is_protector = classify_ic_function(ic.get("lib_id", ""), ic.get("value", ""),
+                                        ic.get("description", "")) == "protection"
+    total_pins = sum(1 for p in ic.get("pins", []) if is_protector or not _is_nc_pin(p))
     reg_pin_count = sum(1 for pn in ic_pins if pn in (
         "VIN", "VOUT", "VO", "OUT", "FB", "VFB", "ADJ", "SW", "PH", "LX",
         "EN", "ENABLE", "BST", "BOOT", "PGOOD", "PG", "SS", "COMP",
