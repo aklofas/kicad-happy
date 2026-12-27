@@ -170,6 +170,10 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - A diode across a MOSFET's drain and source no longer counts as its flyback diode because another MOSFET of the same channel type joins it drain to drain or source to source.
 - Snubber parts, gate pull resistors and flyback diodes that are not fitted are not credited, unless the MOSFET is not fitted either.
 - A P-channel MOSFET with its drain on ground no longer reports `drain_is_power`, unless that ground net is named VSS, which can be a negative supply.
+- LED drivers (LD-DET): a two-pin LED straight on a transistor's drain or collector (on the emitter of an NPN emitter follower) is reported as driven by that transistor when the net holds nothing else but LEDs, capacitors and test points and the LED's far end, or its series string's, is on a supply (on ground for a high-side switch or a follower). `current_resistor` is the resistor in the source or emitter, or null when none is found there. Where the source or emitter path cannot be read, the LED is not credited. The LED audit (LA-AUD) no longer lists a credited LED.
+- LED drivers: an LED with more than two pins (RGB, dual) is matched through its resistor on any of its pins, and `power_rail` is the supply or ground at the other end of that channel. An LED with its own driver (WS2812 and similar) is no longer credited, nor is any LED when different parts share its reference or its resistor's (`D?`, `R?`).
+- LED drivers: a resistor to a net on an IC's supply pin is a pull-up, not an LED's resistor, whatever the net is called. LEDs and series resistors that are not fitted are not credited, unless the transistor is not fitted either.
+- Addressable LEDs named `...RGBC-2812...` and `IN-PI55...` are recognised by name.
 
 ## v3.0.3 — 2026-12-19
 

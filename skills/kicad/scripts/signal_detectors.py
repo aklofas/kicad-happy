@@ -43,12 +43,13 @@ from kicad_core.netnames import (
 from kicad_core.netquery import build_bridge_facts, build_ref_pins, conductor_of, tie_conductors
 from schematic.erc_pins import pin_kind
 from schematic.reader import _expand_stacked
+from schematic.system_analyses import _LED_DATA_PINS
 from kicad_core.passives import crystal_load_legs
 from kicad_types import AnalysisContext
 from finding_schema import make_provenance, make_finding, Det
 from detector_helpers import index_two_pin_components, get_components_by_type, get_unique_ics, is_tvs_diode, symbol_name
 from detector_helpers import group_members, group_part, group_reps, group_value, is_fitted, parallel_groups
-from detector_helpers import is_esd_array_ic, is_safety_rated_cap
+from detector_helpers import is_addressable_led, is_esd_array_ic, is_safety_rated_cap, led_string
 from detector_helpers import I2C_SCL_WORD, I2C_SDA_WORD, not_i2c_despite_name, rail_behind_bridged_jumper
 
 from lookup_helpers import get_facts, has_data, best, facts_trusted
@@ -4844,6 +4845,159 @@ def postfilter_vd_and_dedup(voltage_dividers: list[dict], feedback_networks: lis
     return deduped_vds, deduped_fns
 
 
+def _is_one_part(ctx: AnalysisContext, ref: str) -> bool:
+    """False when different parts share *ref* (D? on an LED and a zener): a net on it says nothing
+    about which. Copies of one part, as in a sheet used several times, count as that part."""
+    return len({(c.get("lib_id"), c.get("value")) for c in ctx.components if c["reference"] == ref}) <= 1
+
+
+def _led_die_pin(name: str) -> tuple[str, str]:
+    """(die, polarity) of a multi-pin LED's pin name: RK, K_RED -> R / RED, cathode; A2 -> 2, anode;
+    a common pin (A, K, COM) has no die, and a die's only named pin (R, GRN) no polarity."""
+    name = re.sub(r"[^A-Z0-9]", "", name.upper()).replace("CATHODE", "K").replace("ANODE", "A")
+    if name.startswith("COM"):
+        return "", ""
+    for letter, die in ((name[:1], name[1:]), (name[-1:], name[:-1])):
+        if letter and letter in "AKC":
+            return die, "A" if letter == "A" else "K"
+    return name, ""
+
+
+def _led_channel_nets(ctx: AnalysisContext, ref: str, net: str) -> tuple[str | None, str | None]:
+    """The two nets of an LED; for one with more pins (RGB, dual), *net* and the net at the other end
+    of the die on it: that die's own second pin, else the common pin, else the only rail or ground
+    on the other pins, else None. An LED with its own driver has no die to switch."""
+    if len(ctx.ref_pins.get(ref, {})) <= 2:
+        return ctx.get_two_pin_nets(ref)
+    pins = [(n, p.get("pin_name") or "") for n in _every_net(ctx, ref)
+            for p in ctx.nets[n]["pins"] if p["component"] == ref]
+    if (is_addressable_led(ctx.comp_lookup.get(ref) or {})
+            or any(name.upper() in _LED_DATA_PINS for _, name in pins)):
+        return None, None
+    own = next((_led_die_pin(name) for n, name in pins if n == net), None)
+    if own is None:
+        return None, None
+    others = [(n, _led_die_pin(name)) for n, name in pins if n != net]
+    ends = ({n for n, (die, polarity) in others if die == own[0] and polarity != own[1]}
+            or {n for n, (die, _) in others if own[0] and not die}
+            or {n for n, _ in others if ctx.is_power_net(n) or ctx.is_ground(n)})
+    return net, ends.pop() if len(ends) == 1 else None
+
+
+def _credit_led_driver(ctx: AnalysisContext, tc: dict, led_ref: str, r_ref: str | None,
+                       led_power: str | None) -> None:
+    """Turn the transistor record *tc* into an LED driver record; *r_ref* is None when no
+    resistor limits the current."""
+    tc["led_driver"] = {
+        "led_ref": led_ref,
+        "led_value": ctx.comp_lookup.get(led_ref, {}).get("value", ""),
+        "current_resistor": r_ref,
+        "current_resistor_value": ctx.comp_lookup.get(r_ref, {}).get("value", ""),
+        "power_rail": led_power,
+    }
+    ohms = ctx.parsed_values.get(r_ref)
+    if ohms and led_power:
+        tc["led_driver"]["resistor_ohms"] = ohms
+    parts = [r for r in (tc["reference"], led_ref, r_ref) if r]
+    # Update envelope fields on the transistor circuit dict
+    tc["detector"] = "detect_led_drivers"
+    tc["rule_id"] = "LD-DET"
+    tc["category"] = "led_control"
+    tc["severity"] = "info"
+    tc["confidence"] = "deterministic"
+    tc["evidence_source"] = "topology"
+    tc["summary"] = f"LED driver {tc['reference']}"
+    tc["description"] = f"Transistor {tc['reference']} driving LED {led_ref}"
+    tc["components"] = parts
+    tc["nets"] = []
+    tc["pins"] = []
+    tc["recommendation"] = ""
+    tc["report_context"] = {"section": "LED Control", "impact": "", "standard_ref": ""}
+    tc["provenance"] = make_provenance("led_driver_transistor", "deterministic", list(parts))
+
+
+def _is_led_supply_end(ctx: AnalysisContext, net: str, to_ground: bool) -> bool:
+    """*net* is a supply (ground when *to_ground*), not an LED's own node that only has such a name
+    (VBUS_LED_A): that one is fed through a resistor, from another supply or as the only part there."""
+    if ctx.is_ground(net) != to_ground or not (to_ground or ctx.is_power_net(net)):
+        return False
+    if _rail_by_symbol_or_pins(ctx, net):
+        return True
+    parts = [c["type"] for c in ctx.nq.components_on_net(net)]
+    alone = parts.count("resistor") == 1 and set(parts) <= {"resistor", "led", "test_point"}
+    for r in ctx.nq.components_on_net(net, comp_type="resistor"):
+        far = _far_net(ctx, r["reference"], net)
+        ohms = ctx.parsed_values.get(r["reference"])
+        if ((alone or far and ctx.is_ground(far) == to_ground and (to_ground or ctx.is_power_net(far)))
+                and (ohms is None or ohms >= 1)):  # below that a shunt or a link
+            return False
+    return True
+
+
+def _led_return_resistor(ctx: AnalysisContext, tc: dict, to_ground: bool) -> tuple[bool, str | None]:
+    """(read, resistor or None): the resistor in the source or emitter of a transistor with an LED
+    straight on its drain or collector. Not read when parts there leave the current's path open."""
+    low, control = ((tc.get("source_net"), tc.get("gate_net")) if tc.get("type") == "mosfet"
+                    else (tc.get("emitter_net"), tc.get("base_net")))
+    if _rail_by_symbol_or_pins(ctx, control):  # a gate on ground: a resistor there is no gate pull
+        control = None
+    named = ctx.is_ground(low) or ctx.is_power_net(low)
+    if named and _rail_by_symbol_or_pins(ctx, low):
+        return True, None
+    owner = ctx.comp_lookup.get(tc["reference"], {})
+    parts = {c["reference"]: c["type"] for c in ctx.nq.components_on_net(low, exclude_refs={tc["reference"]})
+             if c["type"] not in ("capacitor", "test_point")
+             and _placed_with(ctx.comp_lookup[c["reference"]], owner)}
+    resistors = [r for r, kind in parts.items()
+                 if kind == "resistor" and len(_every_net(ctx, r)) == 2 and _is_one_part(ctx, r)
+                 and _far_net(ctx, r, low) != control]
+    for r in resistors:
+        far = _far_net(ctx, r, low)
+        ohms = ctx.parsed_values.get(r)
+        # LED_GND, a rail by its name only, is the transistor's own node when nothing else is on it or
+        # the resistor ends on a ground with a symbol; else it is the rail, with links and filters on it
+        if named and (ohms is not None and ohms < 1 or not set(parts.values()) <= {"resistor", "transistor"}
+                      and not (ctx.is_ground(low) and _rail_by_symbol_or_pins(ctx, far))):
+            continue
+        # A resistor to the other supply is a pull-up (a level shifter's), not the return
+        if far and (ctx.is_power_net(far) and not ctx.is_ground(far) if to_ground
+                    else ctx.is_ground(far) or ctx.is_power_net(far) and is_negative_rail_name(far, ctx.nets)):
+            return True, r if ohms != 0 else None
+    if named:
+        return True, None
+    if len(parts) == 1 and resistors:  # all the current runs through it, wherever it goes
+        far = _far_net(ctx, resistors[0], low)
+        if far and not ctx.is_power_net(far) and not ctx.is_ground(far):
+            return True, resistors[0]
+    return False, None
+
+
+def _led_on_terminal(ctx: AnalysisContext, tc: dict, net: str,
+                     to_ground: bool) -> tuple[str, str | None, str | None] | None:
+    """(LED, current resistor or None, supply net or None) of a two-pin LED straight on the
+    transistor's switched net, its string's far end on a supply: the current is limited by the
+    source or emitter resistor, or by nothing. *to_ground*: the transistor feeds the LED from a
+    supply (P-channel, PNP, emitter follower)."""
+    owner = ctx.comp_lookup.get(tc["reference"], {})
+    on_net = ctx.nq.components_on_net(net, exclude_refs={tc["reference"]})
+    # With a load, another driver or a reader on the net the LED may be only its indicator
+    if any(c["type"] not in ("led", "capacitor", "test_point") for c in on_net):
+        return None
+    read, r_ref = (True, None) if net == tc.get("emitter_net") else _led_return_resistor(ctx, tc, to_ground)
+    if not read:
+        return None
+    for led in on_net:
+        ref = led["reference"]
+        if led["type"] != "led" or len(ctx.ref_pins.get(ref, {})) != 2 or not _is_one_part(ctx, ref):
+            continue
+        string, *ends = led_string(ctx, ref)
+        far = [e for e in ends if e and e != net]
+        if (len(far) == 1 and _is_led_supply_end(ctx, far[0], to_ground)
+                and all(_placed_with(ctx.comp_lookup[r], owner) for r in string)):
+            return ref, r_ref, None if to_ground else far[0]
+    return None
+
+
 def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: list[dict]) -> None:
     """Enrich transistor circuits with LED driver info. Modifies transistor_circuits in-place.
 
@@ -4888,6 +5042,7 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             emitter_led_only = tc.get("emitter_net")
             if not emitter_led_only or ctx.is_ground(emitter_led_only):
                 continue
+        owner = ctx.comp_lookup.get(tc["reference"], {})
         # Look at components on the load net for a resistor
         load_comps = ctx.nq.components_on_net(load_net, exclude_refs={tc["reference"]})
         for dc in load_comps:
@@ -4899,7 +5054,8 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             # parseable value we can't confirm current-limiting role, so skip
             # to avoid false-positive LED driver findings.
             r_ohms = ctx.parsed_values.get(dc["reference"])
-            if r_ohms is None or r_ohms > 100e3:
+            if (r_ohms is None or r_ohms > 100e3 or not _placed_with(ctx.comp_lookup[dc["reference"]], owner)
+                    or not _is_one_part(ctx, dc["reference"])):
                 continue
             # Follow the resistor to its other net
             r_n1, r_n2 = ctx.get_two_pin_nets(dc["reference"])
@@ -4907,6 +5063,10 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             if not other_net or other_net == load_net:
                 continue
             other_comps = ctx.nq.components_on_net(other_net, exclude_refs={dc["reference"]})
+            # A net that supplies an IC is a supply, whatever its name: the resistor is a pull-up
+            if any(_ic_supply_pin(p, (ctx.comp_lookup.get(p["component"]) or {}).get("type"))
+                   for p in ctx.nets[other_net]["pins"]):
+                continue
             # A series LED resistor's far end is the LED's own node. One that ends on a
             # supply or ground rail is a pull-up/pull-down, and an LED elsewhere on that
             # rail is unrelated. A node with no power symbol that holds only LEDs,
@@ -4919,14 +5079,14 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
                 continue
             # Check if an LED is on that net
             for oc in other_comps:
-                if oc["type"] == "led":
+                if (oc["type"] == "led" and _placed_with(ctx.comp_lookup[oc["reference"]], owner)
+                        and _is_one_part(ctx, oc["reference"])):
                     # Verify LED actually has a pin on other_net
-                    led_n1, led_n2 = ctx.get_two_pin_nets(oc["reference"])
+                    led_n1, led_n2 = _led_channel_nets(ctx, oc["reference"], other_net)
                     if led_n1 != other_net and led_n2 != other_net:
                         continue
                     if emitter_led_only and emitter_led_only not in (led_n1, led_n2):
                         continue
-                    led_comp = ctx.comp_lookup.get(oc["reference"], {})
                     # Find what power rail the LED's other pin connects to
                     led_other = led_n2 if led_n1 == other_net else led_n1
                     if path_only and not (
@@ -4934,34 +5094,14 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
                             else bool(led_other) and not ctx.is_ground(led_other)):
                         continue
                     led_power = led_other if led_other and ctx.is_power_net(led_other) else None
-                    tc["led_driver"] = {
-                        "led_ref": oc["reference"],
-                        "led_value": led_comp.get("value", ""),
-                        "current_resistor": dc["reference"],
-                        "current_resistor_value": dc.get("value", ""),
-                        "power_rail": led_power,
-                    }
-                    ohms = ctx.parsed_values.get(dc["reference"])
-                    if ohms and led_power:
-                        tc["led_driver"]["resistor_ohms"] = ohms
-                    # Update envelope fields on the transistor circuit dict
-                    tc["detector"] = "detect_led_drivers"
-                    tc["rule_id"] = "LD-DET"
-                    tc["category"] = "led_control"
-                    tc["severity"] = "info"
-                    tc["confidence"] = "deterministic"
-                    tc["evidence_source"] = "topology"
-                    tc["summary"] = f"LED driver {tc['reference']}"
-                    tc["description"] = f"Transistor {tc['reference']} driving LED {oc['reference']}"
-                    tc["components"] = [tc["reference"], oc["reference"], dc["reference"]]
-                    tc["nets"] = []
-                    tc["pins"] = []
-                    tc["recommendation"] = ""
-                    tc["report_context"] = {"section": "LED Control", "impact": "", "standard_ref": ""}
-                    tc["provenance"] = make_provenance("led_driver_transistor", "deterministic", [tc["reference"], oc["reference"], dc["reference"]])
+                    _credit_led_driver(ctx, tc, oc["reference"], dc["reference"], led_power)
                     break
             if "led_driver" in tc:
                 break
+        if "led_driver" not in tc:
+            direct = _led_on_terminal(ctx, tc, emitter_led_only or load_net, high_side or bool(emitter_led_only))
+            if direct:
+                _credit_led_driver(ctx, tc, *direct)
 
 
 def _rail_by_symbol_or_pins(ctx: AnalysisContext, net: str) -> bool:

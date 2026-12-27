@@ -57,7 +57,8 @@ class NoFacades(unittest.TestCase):
         two_pin = {"R1": ("DRAIN", "LEDK"), "D1": ("LEDK", "VCC")}
         nq = SimpleNamespace(components_on_net=lambda net, exclude_refs=(): [
             c for c in on_net.get(net, []) if c["reference"] not in exclude_refs])
-        ctx = SimpleNamespace(nq=nq, parsed_values={"R1": 330.0},
+        ctx = SimpleNamespace(nq=nq, parsed_values={"R1": 330.0}, nets={"LEDK": {"pins": []}}, ref_pins={},
+                              components=list(comps.values()),
                               get_two_pin_nets=lambda ref: two_pin[ref], comp_lookup=comps,
                               is_power_net=lambda net: net == "VCC",
                               is_ground=lambda net: False, known_power_rails={"VCC"})

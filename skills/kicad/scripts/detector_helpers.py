@@ -885,7 +885,8 @@ def led_forward_voltage(comp: dict) -> float:
 
 
 _ADDRESSABLE_LED_WORDS = ("ws2812", "ws2813", "ws2815", "sk6812", "sk6805", "sk6803",
-                          "apa102", "apa104", "sk9822", "ws2811", "neopixel", "dotstar")
+                          "apa102", "apa104", "sk9822", "ws2811", "neopixel", "dotstar",
+                          "rgbc-2812", "in-pi55")
 
 
 def is_addressable_led(comp: dict) -> bool:
