@@ -63,6 +63,12 @@ class NotAnOpAmp(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual([s["gain"] for s in _stage(_amp(value))[1]], [-1.0])
 
+    def test_dual_op_amp_known_by_its_part_number_alone(self):
+        for amp in ({"value": "AZ4558C", "lib_id": "Parts:U"}, {"value": "U_VCA", "lib_id": "Parts:AZ4558C"}):
+            with self.subTest(amp=amp):
+                self.assertEqual([s["gain"] for s in _stage(amp)[1]], [-1.0])
+        self.assertEqual(_stage({"value": "AZ1117", "lib_id": "Parts:AZ1117"})[1], [])
+
     def test_output_common_mode_pin(self):
         for name in ("VOCM", "Vocm", "V_{OCM}", "VOCM1"):
             with self.subTest(name=name):

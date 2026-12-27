@@ -230,7 +230,7 @@ def block_references(symbol_block: str, project_name: str | None = None) -> list
     refs = list(dict.fromkeys(i["reference"] for i in (mine or entries)))
     if refs:
         return refs
-    m = re.search(r'\(property\s+"Reference"\s+"((?:[^"\\]|\\.)*)"', symbol_block)
+    m = re.search(r'\(property\s+"(?i:Reference)"\s+"((?:[^"\\]|\\.)*)"', symbol_block)
     return [unescape_quoted(m.group(1))] if m else []
 
 

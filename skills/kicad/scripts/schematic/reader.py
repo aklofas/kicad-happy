@@ -12,7 +12,8 @@ from kicad_core.sexp import (find_all, find_first, find_deep, get_value, get_pro
                              get_properties, _iter_properties, get_at, has_flag, is_keyword, net_name_escape,
                              parse_file, raw_text, unescape_string)
 from kicad_core.classify import classify_component, classify_connector, classify_ic_function
-from kicad_core.fields import DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, pick_field, pick_mpn
+from kicad_core.fields import (DIGIKEY_FIELD_ALIASES, MANDATORY_STRIP, claim_mandatory_names,
+                               pick_field, pick_mpn)
 from kicad_core.instances import (alternate_symbol_fields, index_instances, inline_instances,
                                   instance_variants, newer_than_kicad_10, opens_only_below_a_root,
                                   resolve_indexed, tilde_is_empty, variant_overrides)
@@ -223,10 +224,10 @@ def extract_lib_symbols(root: list) -> dict:
             all_pins = [_parse_single_pin(pin) for pin in find_deep(sym, "pin") if len(pin) >= 3]
 
         # Get symbol properties
-        desc = mandatory_field(mandatory_property(sym, "Description"), tilde_empty)
+        desc = mandatory_field(library_property(sym, "Description"), tilde_empty)
         ki_keywords = _field(get_property(sym, "ki_keywords"), tilde_empty)
         ki_fp_filters = _field(get_property(sym, "ki_fp_filters"), tilde_empty)
-        lib_value = mandatory_field(mandatory_property(sym, "Value"), tilde_empty)
+        lib_value = mandatory_field(library_property(sym, "Value"), tilde_empty)
 
         # Check for (power) flag — marks this as a power symbol regardless of lib name
         # KiCad 8+ writes (power global) or (power local); pre-8.0 writes bare (power)
@@ -488,8 +489,16 @@ def _has_text_vars(text: str) -> bool:
 
 
 def mandatory_property(node: list, name: str) -> str | None:
-    """A mandatory field's text as KiCad 10 reads it: the name matches in any case and a
-    later duplicate replaces an earlier one.  None when the field is absent."""
+    """A placed symbol's mandatory field as KiCad 10.0.9 and later read it: the name matches in
+    any case and the first property keeps it.  None when the field is absent."""
+    key = name.casefold()
+    return next((str(value) for prop, value in _iter_properties(node)
+                 if str(prop).casefold() == key), None)
+
+
+def library_property(node: list, name: str) -> str | None:
+    """A library symbol's mandatory field: the name matches in any case and the last property
+    wins (SCH_IO_KICAD_SEXPR_PARSER::parseProperty).  None when the field is absent."""
     key = name.casefold()
     text = None
     for prop, value in _iter_properties(node):
@@ -882,14 +891,10 @@ def mandatory_field(text, tilde_empty: bool) -> str:
 def _symbol_fields(sym: list, value: str, footprint: str, tilde_empty: bool) -> list[tuple[str, str]]:
     """A placed symbol's fields in KiCad's order: the five mandatory fields (Value and
     Footprint as resolved from the instance), then the others as written."""
-    # Value, Footprint, Datasheet and Description match in any case, a later duplicate
-    # replacing an earlier one; Reference keeps its exact name and first entry.
-    mandatory = {m.casefold(): m for m in _MANDATORY_FIELDS if m != "Reference"}
-    raw = [(mandatory.get(name.casefold(), name), mandatory_field(text, tilde_empty)
-            if name.casefold() in mandatory or name == "Reference" else _field(text, tilde_empty))
-           for name, text in _raw_fields(sym)]
+    raw = [(name, mandatory_field(text, tilde_empty) if name in _MANDATORY_FIELDS
+            else _field(text, tilde_empty))
+           for name, text in claim_mandatory_names(_raw_fields(sym))]
     given = dict(raw)
-    given["Reference"] = next((text for name, text in raw if name == "Reference"), "")
     fields = [(name, value if name == "Value" else footprint if name == "Footprint"
                else given.get(name, "")) for name in _MANDATORY_FIELDS]
     seen = set(_MANDATORY_FIELDS)
@@ -1018,7 +1023,7 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
         except (ValueError, TypeError):
             body_style = 1
 
-        ref = mandatory_field(get_property(sym, "Reference"), tilde_empty)
+        ref = mandatory_field(mandatory_property(sym, "Reference"), tilde_empty)
         value = mandatory_property(sym, "Value")
         if tilde_empty and value == "~":
             value = ""
@@ -1257,13 +1262,13 @@ def extract_components(root: list, lib_symbols: dict, instance_uuid: str = "",
             comp["is_external_connector"] = is_ext
             comp["connector_layout"] = conn_layout
 
-        # More than one Value property: KiCad 10 keeps the last; the earlier texts it drops
-        # are kept for the property audit.  An instance or variant value that replaced it
+        # More than one Value property: the first is the Value; the later texts, user fields to
+        # KiCad, are kept for the property audit.  An instance or variant value that replaced it
         # (KiCad 6 symbol_instances) decides what KiCad shows, so the duplicates do not matter.
         value_texts = [mandatory_field(str(text), tilde_empty) for name, text in _iter_properties(sym)
                        if str(name).casefold() == "value"]
-        dropped = [t for t in value_texts[:-1] if t != value_texts[-1]]
-        if dropped and comp["value"] == value_texts[-1]:
+        dropped = [t for t in value_texts[1:] if t != value_texts[0]]
+        if dropped and "value" not in replaced and comp["value"] == value_texts[0]:
             comp["_dropped_values"] = dropped
 
         # Compute absolute pin positions

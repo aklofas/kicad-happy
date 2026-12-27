@@ -1188,12 +1188,13 @@ def audit_property_patterns(components: list[dict]) -> dict:
             continue
         seen_dup.add(ref)
         shown = f"'{c['value']}'" if c.get("value") else "no value"
-        ignored = ", ".join(f"'{t}'" for t in c["_dropped_values"])
+        others = ", ".join(f"'{t}'" for t in c["_dropped_values"])
         issues.append({
             "component": ref,
             "issue": "duplicate_value_field",
-            "message": (f"{ref}: the symbol has more than one Value field; KiCad 10 reads the last "
-                        f"and shows {shown}, ignoring {ignored}"),
+            "message": (f"{ref}: the symbol has more than one Value field; KiCad 10.0.9 and later "
+                        f"read the first and show {shown}, and keep {others} as a user field; "
+                        f"KiCad 10.0.0 to 10.0.8 read the last"),
         })
 
     # Check for MPN/value inconsistency within same BOM group

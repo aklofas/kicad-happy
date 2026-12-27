@@ -85,8 +85,8 @@ class Component(_ComponentRequired, total=False):
     ``category``/``parsed_value``/``pin_nets`` are added by result assembly; ``_sheet`` and
     ``instance_path`` (the board footprint path of the placed unit) are set by multi-sheet
     assembly; ``_unit_pins`` (a set), ``_body_style`` (the placed De Morgan body,
-    default 1) and ``_dropped_values`` (earlier Value texts a later duplicate replaced, for
-    the property audit) are popped before output."""
+    default 1) and ``_dropped_values`` (the texts of further Value properties, for the
+    property audit) are popped before output."""
     lib_name: str
     pins: list[Pin]
     keywords: str

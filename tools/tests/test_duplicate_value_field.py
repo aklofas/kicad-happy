@@ -1,7 +1,7 @@
-"""A symbol with more than one Value field keeps KiCad 10's reading (the last one wins) and gets a
-duplicate_value_field entry in property_issues naming the text it ignores.  Eagle imports write a
-hidden empty copy after the real value: kicad-cli 10.0.8 shows no value for those parts (Bela
-cape rev C2 C20/C22/C23)."""
+"""A symbol with more than one Value field is read as KiCad 10.0.9 and 11 read it (the first one is
+the Value) and gets a duplicate_value_field entry in property_issues naming the other texts.  Eagle
+imports write a hidden empty copy after the real value: kicad-cli 10.0.8 shows no value for those
+parts and 10.0.9 shows the real one (Bela cape rev C1 C16)."""
 import os, sys, tempfile, unittest
 from contextlib import redirect_stderr
 from io import StringIO
@@ -36,19 +36,21 @@ def _entries(result):
 
 
 class DuplicateValueFieldTest(unittest.TestCase):
-    def test_empty_second_value_is_annotated_as_showing_no_value(self):
+    def test_empty_second_value_keeps_the_first(self):
         result = _analyze(_prop("Value", ""))
-        self.assertEqual(result["components"][0]["value"], "")
+        self.assertEqual(result["components"][0]["value"], "0.1uf")
         self.assertEqual(_entries(result), [{
             "component": "C1", "issue": "duplicate_value_field",
-            "message": "C1: the symbol has more than one Value field; KiCad 10 reads the last "
-                       "and shows no value, ignoring '0.1uf'"}])
+            "message": "C1: the symbol has more than one Value field; KiCad 10.0.9 and "
+                       "later read the first and show '0.1uf', and keep '' as a user field; "
+                       "KiCad 10.0.0 to 10.0.8 read the last"}])
 
     def test_upper_case_variant_names_the_value_shown(self):
         (entry,) = _entries(_analyze(_prop("VALUE", "430173003816"), value="Left"))
         self.assertEqual(entry["message"],
-                         "C1: the symbol has more than one Value field; KiCad 10 reads the last "
-                         "and shows '430173003816', ignoring 'Left'")
+                         "C1: the symbol has more than one Value field; KiCad 10.0.9 and "
+                         "later read the first and show 'Left', and keep '430173003816' as a user "
+                         "field; KiCad 10.0.0 to 10.0.8 read the last")
 
     def test_identical_copies_are_not_annotated(self):
         self.assertEqual(_entries(_analyze(_prop("Value", "0.1uf"))), [])
@@ -58,7 +60,7 @@ class DuplicateValueFieldTest(unittest.TestCase):
 
     def test_kicad6_instance_value_decides_and_is_not_annotated(self):
         # crabik-slot-esp32-s3 R1 (20211123): Value "10 kOhm", a hidden Value "10k", and a
-        # (symbol_instances) value "10 kOhm"; kicad-cli 10.0.8 shows "10 kOhm".
+        # (symbol_instances) value "10 kOhm"; kicad-cli shows "10 kOhm".
         si = (f'(symbol_instances (path "/{u(10)}" (reference "C1") (unit 1) (value "10 kOhm")'
               f' (footprint "")))')
         body = sym(u(10), "C1", "10 kOhm", 50, inst=_prop("Value", "10k"))

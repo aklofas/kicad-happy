@@ -125,22 +125,37 @@ def get_mpn_property(node: list):
 _MANDATORY_FIELDS = frozenset({"Value", "Footprint", "Datasheet", "Description"})
 
 
+def claim_mandatory_names(fields: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """A placed symbol's (name, text) properties, in file order, under the names KiCad 10.0.9
+    and later give them.
+
+    Reference, Value, Footprint, Datasheet and Description match in any case. The first
+    property to claim one keeps it, empty or not; a later one is a user field named as written
+    plus "_1" to "_9", the first that no earlier property has
+    (SCH_IO_KICAD_SEXPR_PARSER::parseSchField). Library symbols do not follow this rule:
+    there the last property wins.
+    """
+    canonical = {name.casefold(): name for name in ("Reference", *_MANDATORY_FIELDS)}
+    out: list[tuple[str, str]] = []
+    taken: set[str] = set()
+    for name, text in fields:
+        field = canonical.get(name.casefold(), name)
+        if field in taken and name.casefold() in canonical:
+            field = next((f"{name}_{n}" for n in range(1, 10) if f"{name}_{n}" not in taken),
+                         f"{name}_9")
+        taken.add(field)
+        out.append((field, text))
+    return out
+
+
 def symbol_field_map(fields: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """A symbol's fields keyed by name, with field names and duplicates handled as the
+    """A placed symbol's fields keyed by name, with field names and duplicates handled as the
     schematic analyzer handles them (the text itself is kept as written: no trimming).
 
-    *fields* yields (name, text) in file order. Value, Footprint, Datasheet and Description
-    match in any case, are keyed by the canonical name and a later duplicate replaces an
-    earlier one; Reference matches its exact name only and the first entry wins; any other
-    name is keyed as written, the last entry winning.
+    *fields* yields (name, text) in file order; see claim_mandatory_names. A user field
+    written twice keeps its last entry.
     """
-    canonical = {name.casefold(): name for name in _MANDATORY_FIELDS}
-    out: dict[str, str] = {}
-    for name, text in fields:
-        if name == "Reference" and name in out:
-            continue
-        out[canonical.get(name.casefold(), name)] = text
-    return out
+    return dict(claim_mandatory_names(fields))
 
 
 def merge_unit_fields(units: Iterable[tuple[int, Mapping[str, str]]]) -> dict[str, str]:

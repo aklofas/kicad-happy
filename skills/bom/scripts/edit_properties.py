@@ -51,16 +51,18 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import _core_path  # noqa: F401, E402
+from kicad_core.fields import claim_mandatory_names
 from kicad_core.fileio import json_load, json_loads
 from kicad_core.sexp import unescape_quoted
 from kicad_sexp import (atomic_write_text, block_references, escape_kicad_string,
                         find_matching_paren, iter_placed_symbol_blocks, kicad_lock_path,
                         resolve_project, sch_file_version)
 
-# The head of one (property "name" "value" ...) entry; group 1 is the value
-_PROPERTY_HEAD = re.compile(r'\(property\s+(?:private\s+)?"(?:[^"\\]|\\.)*"\s+"((?:[^"\\]|\\.)*)"')
+# The head of one (property "name" "value" ...) entry
+_PROPERTY_HEAD = re.compile(
+    r'\(property\s+(?:private\s+)?"(?P<name>(?:[^"\\]|\\.)*)"\s+"(?P<value>(?:[^"\\]|\\.)*)"')
 
-# KiCad's mandatory fields match in any case, the last entry winning (kicad_core.fields)
+# KiCad's mandatory fields match in any case, the first entry winning (kicad_core.fields)
 _MANDATORY_FIELDS = {"value": "Value", "footprint": "Footprint", "datasheet": "Datasheet",
                      "description": "Description"}
 
@@ -82,7 +84,7 @@ def find_placed_symbols(text: str) -> list[tuple[int, int, str]]:
     for sym_start, sym_end, block in iter_placed_symbol_blocks(text):
         # Extract reference
         ref_match = re.search(
-            r'\(property\s+"Reference"\s+"((?:[^"\\]|\\.)*)"', block
+            r'\(property\s+"(?i:Reference)"\s+"((?:[^"\\]|\\.)*)"', block
         )
         ref = ref_match.group(1) if ref_match else ""
         symbols.append((sym_start, sym_end, ref))
@@ -94,27 +96,37 @@ def find_placed_symbols(text: str) -> list[tuple[int, int, str]]:
 # Property editor
 # ---------------------------------------------------------------------------
 
+def symbol_properties(text: str, sym_start: int, sym_end: int) -> list[tuple[str, str, int]]:
+    """(name in the file, name KiCad gives it, position) of each property of a symbol block,
+    in file order (kicad_core.fields.claim_mandatory_names)."""
+    heads = list(_PROPERTY_HEAD.finditer(text, sym_start, sym_end + 1))
+    written = [unescape_quoted(head["name"]) for head in heads]
+    shown = [name for name, _ in claim_mandatory_names((name, "") for name in written)]
+    return [(w, s, head.start()) for w, s, head in zip(written, shown, heads)]
+
+
+def kicad_field_name(text: str, sym_start: int, sym_end: int, prop_name: str) -> str:
+    """The name KiCad gives the field an update calls *prop_name*: Value, Footprint, Datasheet
+    and Description match in any case.  A property that lost its name to an earlier one
+    ("reference" after "Reference") is also found by the name the file uses."""
+    name = _MANDATORY_FIELDS.get(prop_name.casefold(), prop_name)
+    props = symbol_properties(text, sym_start, sym_end)
+    if any(shown == name for _w, shown, _pos in props):
+        return name
+    return next((shown for written, shown, _pos in props
+                 if written == name and shown != "Reference"), name)
+
+
 def find_property_in_block(text: str, sym_start: int, sym_end: int, prop_name: str) -> tuple[int, int] | None:
-    """Find a property entry within a symbol block: Value, Footprint, Datasheet and
-    Description in any case (the last such entry, the one KiCad reads), any other name
-    exactly (the first entry).
+    """Find the property entry within a symbol block that KiCad names *prop_name*, the first
+    of several.
 
     Returns (start, end) positions of the entire (property ...) block, or None.
     """
-    block = text[sym_start:sym_end + 1]
-    escaped_name = re.escape(escape_kicad_string(prop_name))
-    any_case = prop_name.casefold() in _MANDATORY_FIELDS
-    pattern = re.compile(rf'\(property\s+(?:private\s+)?"{escaped_name}"\s+"',
-                         re.IGNORECASE if any_case else 0)
-
-    matches = list(pattern.finditer(block))
-    if not matches:
-        return None
-    match = matches[-1 if any_case else 0]
-
-    prop_start = sym_start + match.start()
-    prop_end = find_matching_paren(text, prop_start)
-    return (prop_start, prop_end)
+    for _written, shown, prop_start in symbol_properties(text, sym_start, sym_end):
+        if shown == prop_name:
+            return (prop_start, find_matching_paren(text, prop_start))
+    return None
 
 
 def find_last_property_end(text: str, sym_start: int, sym_end: int) -> int:
@@ -184,7 +196,7 @@ def update_property_value(
     head = _PROPERTY_HEAD.match(old_block)
     if head is None:
         return text
-    new_block = old_block[:head.start(1)] + escaped_value + old_block[head.end(1):]
+    new_block = old_block[:head.start("value")] + escaped_value + old_block[head.end("value"):]
 
     return text[:prop_start] + new_block + text[prop_end + 1:]
 
@@ -234,7 +246,7 @@ def apply_updates(
             t["keys"].append(key)
             for prop_name, new_value in props.items():
                 # "datasheet" and "Datasheet" are one field: one edit, or one conflict
-                prop_name = _MANDATORY_FIELDS.get(prop_name.casefold(), prop_name)
+                prop_name = kicad_field_name(text, start, end, prop_name)
                 t["props"].setdefault(prop_name, []).append((key, new_value))
 
     # Apply updates in reverse file order so positions don't shift
@@ -275,7 +287,7 @@ def apply_updates(
                 # Extract current value
                 old_block = text[prop_start:prop_end + 1]
                 old_match = _PROPERTY_HEAD.match(old_block)
-                old_value = unescape_quoted(old_match.group(1)) if old_match else ""
+                old_value = unescape_quoted(old_match["value"]) if old_match else ""
 
                 if old_value == new_value:
                     change_log.append({

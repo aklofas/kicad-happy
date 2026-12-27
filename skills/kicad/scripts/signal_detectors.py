@@ -3734,7 +3734,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                             "ne5532", "lf35", "lt623", "ths", "ada4",
                             "ina10", "ina11", "ina12", "ina13",
                             "ncs3", "lmc7", "lmv3", "max40", "max44",
-                            "tsc10", "mcp60", "mcp61", "mcp65")
+                            "tsc10", "mcp60", "mcp61", "mcp65", "az4558")
 
     differential_amps = _fully_differential_amps(ctx)
     seen_opamp_units = set()  # (ref, unit) to avoid multi-unit duplicates
