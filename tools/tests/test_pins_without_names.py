@@ -115,6 +115,15 @@ class LevelShifterChannels(unittest.TestCase):
         r = shifter(NAMED, marked={"SCL_L"}, wired=[("J1", "3", "", NC, "SCL_L")])
         self.assertEqual((r["shifted_nets"], r["channel_count"]), (SIGNALS, 2))
 
+    def test_two_own_pins_on_a_marked_net_are_no_channel(self):
+        r = shifter(NAMED + [("9", "", "bidirectional", "n9"), ("10", "", "bidirectional", "n9")],
+                    marked={"n9"})
+        self.assertEqual((r["shifted_nets"], r["channel_count"]), (SIGNALS, 2))
+
+    def test_two_channel_pins_on_one_net_count_once(self):
+        r = shifter(unnamed(NAMED[:4]) + NAMED[4:] + [("9", "", "bidirectional", "SCL_H")])
+        self.assertEqual((r["shifted_nets"], r["channel_count"]), (SIGNALS, 2))
+
     def test_units_of_one_part_give_one_record(self):
         ctx = ctx_of([("U1", "TXB0102", unnamed(NAMED[:2])), ("U1", "TXB0102", unnamed(NAMED[2:4])),
                       ("U1", "TXB0102", NAMED[4:])])

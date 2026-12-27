@@ -154,7 +154,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - DS-001, DS-002 and DS-003 find more datasheets folders: names such as `DataSheets`, `data_sheets`, `30_Datasheets` or `Component Data Sheets`, also inside a `doc`, `docs`, `document`, `documents` or `documentation` folder. Outside the project's Git repository, and in or above the home folder, only `datasheets` and `datasheet` count, there or in `docs` or `documentation`.
 - The number of datasheets in DS-003 no longer includes PDFs in hidden folders, such as one left by an interrupted sync.
 - Level shifters (LS-DET): signal pins with no name, or with the same name, all count in `shifted_nets` and `channel_count`; pins named `NC` or marked or typed as no-connect no longer do, unless a marked pin's net also reaches another part.
-- Load switches, ideal diodes and power multiplexers (PP-DET) with no pin named as an input or output (`VIN`, `OUT`): pins with no name, or with the same name, are read too. The rail on an output-type pin is the output when those pins share one rail; otherwise input and output are still guessed from the net order. Two pins on one rail no longer make it both input and output.
+- Load switches, ideal diodes and power multiplexers (PP-DET) with no input or output pin name the check knows (it knows `VIN1` and `OUT`, not `IN1`, `OUT1` or `V_{IN}`): pins with no name, or with the same name, are read too. The rail on an output-type pin is the output when those pins share one rail; otherwise input and output are still guessed from the net order. Two pins on one rail no longer make it both input and output.
 
 ## v3.0.3 — 2026-12-19
 
