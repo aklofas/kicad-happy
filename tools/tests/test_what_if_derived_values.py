@@ -12,7 +12,7 @@ WHAT_IF = SCRIPTS / "what_if.py"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import what_if  # noqa: E402
-from detection_schema import recalc_derived  # noqa: E402
+from detection_schema import get_inverse_solver, recalc_derived  # noqa: E402
 from test_what_if_patched_design import RC_R49, VD_R10, _amp, _emc, _preview, _run  # noqa: E402
 
 
@@ -210,6 +210,25 @@ class EmcRowsCarryDetail(unittest.TestCase):
                                     "emc_delta": got})
         self.assertIn("DC-001: IMPROVED — error → warning (cap far from U1)", text)
         self.assertIn("DC-001: WORSENED — warning → error (cap far from U2)", text)
+
+
+class PartsAlone(unittest.TestCase):
+    """The schema functions calculate from the parts, whether or not the record has the figure yet."""
+
+    def test_opamp_gain(self):
+        det = {"feedback_resistor": {"ref": "R1", "ohms": 47000}, "input_resistor": {"ref": "R2", "ohms": 10000},
+               "configuration": "inverting"}
+        (fix,) = get_inverse_solver("opamp_circuits", "gain")(det, "gain", -10)
+        self.assertEqual((fix["ref"], fix["ideal"]), ("R1", 100000))
+        recalc_derived(det, "opamp_circuits")
+        self.assertEqual((det["gain"], det["gain_dB"]), (-4.7, 13.44))
+
+    def test_current_sense(self):
+        det = {"shunt": {"ref": "R1", "ohms": 0.1}}
+        (fix,) = get_inverse_solver("current_sense", "max_current_100mV_A")(det, "max_current_100mV_A", 2)
+        self.assertEqual((fix["ref"], fix["ideal"]), ("R1", 0.05))
+        recalc_derived(det, "current_sense")
+        self.assertEqual((det["max_current_50mV_A"], det["max_current_100mV_A"]), (0.5, 1.0))
 
 
 class CrystalStatusThresholds(unittest.TestCase):

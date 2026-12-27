@@ -35,6 +35,35 @@ def _spread(det, an, key="resistor", vkey="ohms", nominal=500.0, n=4000):
     return statistics.pstdev(xs) / nominal, members
 
 
+class WithheldFigureTest(unittest.TestCase):
+    """A sample of an analyzer record without a gain or a current gets none; one that has it is recalculated."""
+    STAGE = {"reference": "U1", "configuration": "inverting",
+             "feedback_resistor": {"ref": "R1", "value": "47k", "ohms": 47000.0},
+             "input_resistor": {"ref": "R2", "value": "10k", "ohms": 10000.0}}
+    SHUNT = {"shunt": {"ref": "R1", "value": "0.1", "ohms": 0.1}}
+
+    def _sample(self, det, det_type):
+        comps = T.find_toleranceable_components(det)
+        self.assertTrue(comps)
+        return T.sample_detection(det, comps, random.Random(3), det_type=det_type)
+
+    def test_gain(self):
+        for det_type in ("opamp_circuits", None):
+            with self.subTest(det_type=det_type):
+                self.assertNotIn("gain", self._sample(self.STAGE, det_type))
+                sampled = self._sample({**self.STAGE, "gain": -4.7, "gain_dB": 13.44}, det_type)
+                self.assertNotEqual(sampled["gain"], -4.7)
+
+    def test_current(self):
+        fields = ("max_current_50mV_A", "max_current_100mV_A")
+        for det_type in ("current_sense", None):
+            with self.subTest(det_type=det_type):
+                sampled = self._sample({**self.SHUNT, **dict.fromkeys(fields)}, det_type)
+                self.assertEqual([sampled[f] for f in fields], [None, None])
+                sampled = self._sample({**self.SHUNT, **dict(zip(fields, (0.5, 1.0)))}, det_type)
+                self.assertNotEqual(sampled["max_current_100mV_A"], 1.0)
+
+
 class ParallelArmTest(unittest.TestCase):
     def test_equal_members_narrow_the_spread(self):
         an = _an(("R1", "1k", "resistor"), ("R2", "1k", "resistor"), ("C9", "100n", "capacitor"))

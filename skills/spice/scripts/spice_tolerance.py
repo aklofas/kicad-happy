@@ -159,20 +159,24 @@ def _get_nested(d: dict, path: list):
 
 
 def _recalc_derived(det: dict, det_type: str = None) -> None:
-    """Recalculate derived fields after perturbing component values.
+    """Recalculate derived fields after perturbing component values; a figure the analyzer
+    withholds stays out.
 
     When det_type is provided, uses schema-driven dispatch.
     When None, falls back to trying all applicable schemas (backward compat).
     """
-    from detection_schema import recalc_derived as _schema_recalc, SCHEMAS
+    from detection_schema import recalc_derived as _schema_recalc, withholds_figure, SCHEMAS
 
     if det_type:
-        _schema_recalc(det, det_type)
+        if not withholds_figure(det, det_type):
+            _schema_recalc(det, det_type)
         return
 
     # Fallback: run all recalc functions (safe — each checks structural keys)
     seen = set()
-    for _dt, schema in SCHEMAS.items():
+    for dt, schema in SCHEMAS.items():
+        if withholds_figure(det, dt):
+            continue
         for df in schema.derived:
             fn_id = id(df.recalc)
             if fn_id not in seen:

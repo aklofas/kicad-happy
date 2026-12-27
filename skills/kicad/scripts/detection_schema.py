@@ -164,10 +164,7 @@ def _recalc_regulator_dissipation(det: dict) -> None:
 
 
 def _recalc_opamp_gain(det: dict) -> None:
-    """Opamp: gain and gain_dB from feedback/input resistors, when the record has a gain. The
-    detector leaves it out where the two resistors do not set it."""
-    if det.get("gain") is None:
-        return
+    """Opamp: gain and gain_dB from feedback/input resistors."""
     rf = det.get("feedback_resistor", {}).get("ohms")
     ri = det.get("input_resistor", {}).get("ohms")
     if rf and ri and ri > 0:
@@ -183,16 +180,8 @@ def _recalc_opamp_gain(det: dict) -> None:
             det["gain_dB"] = round(20.0 * math.log10(abs(gain)), 2)
 
 
-def gives_no_current(det: dict) -> bool:
-    """A current sense record without its two currents. The detector leaves them empty for a motor
-    driver, whose trip voltage it does not know."""
-    return det.get("max_current_50mV_A") is None and det.get("max_current_100mV_A") is None
-
-
 def _recalc_current_sense(det: dict) -> None:
-    """Current sense: max current at sense voltages, when the record has them."""
-    if gives_no_current(det):
-        return
+    """Current sense: max current at sense voltages."""
     shunt = det.get("shunt")
     if isinstance(shunt, dict):
         r = shunt.get("ohms")
@@ -278,10 +267,7 @@ def _inverse_lc_resonant(det: dict, target_field: str, target_value: float) -> l
 
 
 def _inverse_opamp_gain(det: dict, target_field: str, target_value: float) -> list:
-    """Solve for Rf given target gain (or gain_dB); nothing for a stage whose gain the detector
-    leaves out, as the two resistors do not set it."""
-    if det.get("gain") is None:
-        return []
+    """Solve for Rf given target gain (or gain_dB)."""
     target_gain = target_value
     if target_field == "gain_dB":
         target_gain = 10 ** (target_value / 20.0)
@@ -323,9 +309,7 @@ def _inverse_crystal_load(det: dict, target_field: str, target_value: float) -> 
 
 
 def _inverse_current_sense(det: dict, target_field: str, target_value: float) -> list:
-    """Solve for shunt R given target max current; nothing where the detector gives no current."""
-    if gives_no_current(det):
-        return []
+    """Solve for shunt R given target max current."""
     shunt = det.get("shunt", {})
     rv = shunt.get("ohms", 0)
     if target_value > 0:
@@ -648,6 +632,16 @@ SCHEMAS = {
 # ---------------------------------------------------------------------------
 # Convenience functions for consumers
 # ---------------------------------------------------------------------------
+
+def withholds_figure(det: dict, det_type: str) -> bool:
+    """True for an analyzer record without the figure its parts would give: an op-amp stage whose
+    gain the two resistors do not set, or a motor driver's sense resistor, whose trip voltage is
+    not known. recalc_derived and the inverse solvers calculate from the parts alone, so a caller
+    that holds an analyzer record asks here first."""
+    fields = {"opamp_circuits": ("gain",),
+              "current_sense": ("max_current_50mV_A", "max_current_100mV_A")}.get(det_type, ())
+    return bool(fields) and all(det.get(f) is None for f in fields)
+
 
 def recalc_derived(det: dict, det_type: str) -> None:
     """Recalculate all derived fields for a detection of the given type.

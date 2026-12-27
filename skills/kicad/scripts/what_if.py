@@ -34,7 +34,7 @@ from kicad_core.render import fmt_g4, fmt_signed, severity_bucket
 from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.cli import add_only_deterministic_arg, add_output_arg, add_text_arg, utf8_text_stdout
 from analysis_cache import reviewed_overlay
-from detection_schema import gives_no_current
+from detection_schema import withholds_figure
 from finding_schema import group_findings_by_detection_type, is_old_schema
 
 
@@ -289,7 +289,7 @@ def _warn_withheld_gains(affected: list) -> None:
     """Say once per op-amp stage that its record has no gain, so a resistor change gives none.
     A change to a part of a feedback path of several parts has a warning of its own."""
     for det_type, _, det, matched in affected:
-        if det_type != "opamp_circuits" or det.get("gain") is not None:
+        if det_type != "opamp_circuits" or not withholds_figure(det, det_type):
             continue
         path = (det.get("feedback_resistor") or {}).get("path_components") or ()
         refs = sorted(r for r, paths in matched.items()
@@ -302,7 +302,7 @@ def _warn_withheld_gains(affected: list) -> None:
 def _warn_withheld_currents(affected: list) -> None:
     """Say once per sense resistor that its record gives no current, so a change gives none."""
     for det_type, _, det, matched in affected:
-        if det_type == "current_sense" and gives_no_current(det):
+        if det_type == "current_sense" and withholds_figure(det, det_type):
             print(f"Warning: the analysis gives no current for {det.get('shunt', {}).get('ref')}; none is "
                   f"computed from {', '.join(sorted(matched))}'s change", file=sys.stderr)
 
@@ -354,7 +354,7 @@ def _apply_changes(det: dict, changes: dict, matched_refs: dict,
             if "value" in obj:
                 obj["value"] = new_str
 
-    if not path_changed:
+    if not path_changed and not withholds_figure(det, det_type):
         recalc_derived(patched, det_type)
     return patched
 
@@ -417,7 +417,7 @@ def _get_det_label(det: dict, det_type: str) -> str:
 
     type_label = det_type.replace("_", " ").rstrip("s")
     ref_str = "/".join(refs) if refs else f"#{det_type}"
-    note = " (the analysis gives no current)" if det_type == "current_sense" and gives_no_current(det) else ""
+    note = " (the analysis gives no current)" if det_type == "current_sense" and withholds_figure(det, det_type) else ""
     return f"{type_label} {ref_str}{note}"
 
 
@@ -459,7 +459,7 @@ def _run_spice_comparison(affected: list, patched_dets: list,
     results = {}
 
     for (det_type, idx, original_det, _matched), patched_det in zip(affected, patched_dets):
-        if det_type == "current_sense" and gives_no_current(original_det):
+        if det_type == "current_sense" and withholds_figure(original_det, det_type):
             continue
         # One detection per run, so the first result is that detection's
         def _run_one(det):
@@ -997,7 +997,7 @@ def _solve_fix(det: dict, det_type: str, target_field: str,
     from kicad_core.values import snap_to_e_series
 
     inverse = get_inverse_solver(det_type, target_field)
-    if inverse is None:
+    if inverse is None or withholds_figure(det, det_type):
         return []
 
     suggestions = inverse(det, target_field, target_value)
@@ -1617,10 +1617,10 @@ def main(argv: list[str] | None = None) -> int:
             if target_field == "ratio" and not 0 < target_value < 1:
                 why = (f"target ratio {target_value:g} is outside (0, 1); a divider target is "
                        f"Vout/Vin (feedback: Vref/Vout), not a voltage")
-            elif fix_det_type == "opamp_circuits" and det.get("gain") is None:
+            elif fix_det_type == "opamp_circuits" and withholds_figure(det, fix_det_type):
                 why = (f"the analysis gives no gain for {det.get('reference')}, so no resistor "
                        f"value is computed for one")
-            elif fix_det_type == "current_sense" and gives_no_current(det):
+            elif fix_det_type == "current_sense" and withholds_figure(det, fix_det_type):
                 why = (f"the analysis gives no current for {det.get('shunt', {}).get('ref')} (the driver's "
                        f"trip voltage is not known), so no resistor value is computed for one")
             else:

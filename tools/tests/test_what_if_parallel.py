@@ -64,6 +64,7 @@ class FeedbackPath(unittest.TestCase):
         (stage,) = json.loads(r.stdout)["affected_subcircuits"]
         self.assertEqual(stage["after"]["gain"], -98.0)
         self.assertNotIn("not recomputed", r.stderr)
+        self.assertNotIn("gives no gain", r.stderr)
 
 
 class WithheldGain(unittest.TestCase):
