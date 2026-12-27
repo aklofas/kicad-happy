@@ -1,7 +1,7 @@
 """what_if on a divider arm made of parallel parts: changing any member recomputes the arm's
 equivalent from that member and the unchanged ones; --suggest-fixes gives the equivalent the
 group needs and names the group instead of its first ref."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 WHAT_IF = Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts" / "what_if.py"
@@ -113,6 +113,51 @@ class WithheldGain(unittest.TestCase):
     def test_a_tolerance_spreads_no_gain(self):
         r = _run("R15=1.5k+-5%", findings=[self._stage("inverting")])
         self.assertEqual(json.loads(r.stdout)["affected_subcircuits"][0]["tolerance"], [])
+
+
+class WithheldCurrent(unittest.TestCase):
+    """A motor driver's sense resistor: the analyzer gives no current, so none is computed here."""
+
+    def _shunt(self, i50=None, i100=None):
+        return {"detector": "detect_current_sense", "rule_id": "CS-DET", "detection_id": "current_sense:000000000004",
+                "shunt": {"ref": "R1", "value": "0.11", "ohms": 0.11},
+                "sense_ic": {"ref": "U1", "value": "TMC2209"}, "high_net": "SHUNT", "low_net": "GND",
+                "max_current_50mV_A": i50, "max_current_100mV_A": i100, "components": ["R1", "U1"]}
+
+    def test_a_change_computes_no_current_and_says_so_once(self):
+        for change in ("R1=0.2", "R1=0.2+-5%", "R1=0.1,0.2,0.3"):
+            with self.subTest(change=change):
+                r = _run(change, findings=[self._shunt()])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.count("gives no current for R1;"), 1, r.stderr)
+                self.assertNotIn("max_current", r.stdout)
+                self.assertIn("current sense R1 (the analysis gives no current)", r.stdout)
+        _, out = _run("R1=0.2", patched=True, findings=[self._shunt()])
+        (rec,) = out["findings"]
+        self.assertEqual((rec["shunt"]["ohms"], rec["max_current_50mV_A"], rec["max_current_100mV_A"]),
+                         (0.2, None, None))
+
+    def test_fix_proposes_no_resistor(self):
+        r = _run("--fix", "current_sense[0]", "--target", "2", findings=[self._shunt()])
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertEqual(r.stderr.count("gives no current for R1"), 1, r.stderr)
+
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice not installed")
+    def test_spice_shows_a_current_only_where_the_record_has_one(self):
+        r = _run("R1=0.2", "--spice", "--offline", "--text", findings=[self._shunt()])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("i_at_", r.stdout)
+        r = _run("R1=0.2", "--spice", "--offline", "--text", findings=[self._shunt(0.455, 0.909)])
+        self.assertIn("i_at_50mV_A", r.stdout)
+
+    def test_a_record_with_currents_is_recomputed(self):
+        shunt = self._shunt(0.455, 0.909)
+        r, out = _run("R1=0.2", patched=True, findings=[shunt])
+        self.assertNotIn("no current", r.stderr)
+        self.assertNotIn("no current", _run("R1=0.2", "--text", findings=[shunt]).stdout)
+        self.assertEqual(out["findings"][0]["max_current_100mV_A"], 0.5)
+        r = _run("--fix", "current_sense[0]", "--target", "2", findings=[shunt])
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class ParallelArm(unittest.TestCase):

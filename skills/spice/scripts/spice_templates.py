@@ -1325,12 +1325,13 @@ def generate_current_sense(det, output_file, context=None, parasitics=None):
     i_at_50mv = 0.05 / r_ohms
     i_at_100mv = 0.1 / r_ohms
 
+    limits = "".join(f"* Expected max current at {mv}mV: {spice_text(amps)} A\n"
+                     for mv, amps in ((50, max_50), (100, max_100)) if amps is not None)
+
     circuit = f"""\
 * Auto-generated testbench for current sense: {spice_text(r_ref)} ({r_ohms} ohm)
 * Sense IC: {spice_text(ic_ref)} ({spice_text(ic_value)})
-* Expected max current at 50mV: {spice_text(max_50)} A
-* Expected max current at 100mV: {spice_text(max_100)} A
-* Model: ideal resistor (exact)
+{limits}* Model: ideal resistor (exact)
 
 {spice_element_for_passive(r_ref, r_ohms, "sense_hi", "0", "R")}
 

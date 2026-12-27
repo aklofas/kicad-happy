@@ -102,6 +102,31 @@ def _ground_shunt_ic(value, lib_id, pin_name):
     return [c["sense_ic"]["ref"] for c in sd.detect_current_sense(ctx)]
 
 
+def _bridge_shunts(pin="BRA", parts=(("R1", "0.11"),), far="GND", value="TMC2209-LA",
+                   lib_id="Driver_Motor:TMC2209-LA", mpn="", flipped=False,
+                   others=()):
+    """Current sense records for *parts* (reference, value, extra fields) between U1's *pin* and *far*, from
+    their pin 1 (*flipped*: pin 2) on; *others* are pins (reference, IC value, pin name, net)."""
+    comps = [{"reference": "U1", "type": "ic", "value": value, "lib_id": lib_id, "mpn": mpn}]
+    comps += [{"reference": ref, "type": "resistor", "value": val, "lib_id": "Device:R", **dict(*extra)}
+              for ref, val, *extra in parts]
+    comps += [{"reference": ref, "type": "ic", "value": val, "lib_id": "lib:" + val}
+              for ref, val, *_ in others if ref != "U1"]
+    for c in comps:
+        c.setdefault("mpn", "")
+        c.update({"pins": [], "footprint": ""})
+    nets = {"GND": [("U1", "3", "GND", "power_in")], "+5V": [("U1", "15", "VCC_IO", "power_in")],
+            "SHUNT": [("U1", "23", pin, "passive")]}
+    for ref, _, name, net in others:
+        nets[net].append((ref, "9", name, "input"))
+    for ref, *_ in parts:
+        nets["SHUNT"].append((ref, "2" if flipped else "1", "~", "passive"))
+        nets.setdefault(far, []).append((ref, "1" if flipped else "2", "~", "passive"))
+    full = {n: dict(_net(p), name=n) for n, p in nets.items()}
+    return sd.detect_current_sense(
+        build_analysis_context(comps, full, {}, known_power_rails={"+5V", "GND"}))
+
+
 def _shunt_ic(value, lib_id, mpn="", rails=("VBAT", "VBAT_LOAD", "+3V3", "GND")):
     """R1 (0.1 ohm) from VBAT to VBAT_LOAD, U1's IN+/IN- across it."""
     comps = [{"reference": "U1", "type": "ic", "value": value, "lib_id": lib_id, "mpn": mpn},
@@ -142,9 +167,9 @@ class SenseAmpNames(unittest.TestCase):
         # "Trinamic", "terminal", "china" carry the letters ina
         self.assertEqual(_sense_refs("TMC7300", "lib:TMC7300-Trinamic"), [])
 
-    def test_bridge_driver_low_side_shunt_is_not_a_sense_amp(self):
-        # a stepper driver's BRA pin on a shunt from ground: "ina" inside "Trinamic"
-        self.assertEqual(_ground_shunt_ic("TMC7300", "lib:TMC7300-Trinamic", "BRA"), [])
+    def test_bridge_driver_name_is_not_a_sense_amp(self):
+        # "ina" inside "Trinamic": a pin that is no sense pin makes the driver no amplifier
+        self.assertEqual(_ground_shunt_ic("TMC7300", "lib:TMC7300-Trinamic", "OA1"), [])
 
     def test_library_name_is_not_a_part_number(self):
         self.assertEqual(_sense_refs("LM358", "INA219_Breakout:LM358"), [])
@@ -157,6 +182,89 @@ class SenseAmpNames(unittest.TestCase):
 
     def test_analog_switch_is_not_max471(self):
         self.assertEqual(_sense_refs("MAX4714EXT+T", "Analog_Switch:MAX4714"), [])
+
+
+class BridgeSensePins(unittest.TestCase):
+    """BRA / BRB of a Trinamic driver: "Sense resistor connection for coil A / B. Place sense
+    resistor to GND" (TMC2209 datasheet rev. 1.08, pin description)."""
+
+    def test_resistor_to_ground_is_a_shunt(self):
+        for pin in ("BRA", "BRB"):
+            with self.subTest(pin=pin):
+                (rec,) = _bridge_shunts(pin)
+                self.assertEqual((rec["shunt"]["ref"], rec["shunt"]["ohms"], rec["sense_ic"]["ref"]),
+                                 ("R1", 0.11, "U1"))
+
+    def test_record_states_no_amplifier_and_no_current(self):
+        # the driver trips at 325 or 180 mV, scaled by its reference and settings (same datasheet, VSRTL / VSRTH)
+        (rec,) = _bridge_shunts()
+        self.assertEqual(rec["description"], "Current sense resistor on a motor driver's sense pin")
+        self.assertIsNone(rec["max_current_50mV_A"])
+        self.assertIsNone(rec["max_current_100mV_A"])
+
+    def test_ground_is_the_low_side_on_either_resistor_pin(self):
+        for flipped in (False, True):
+            with self.subTest(flipped=flipped):
+                (rec,) = _bridge_shunts(flipped=flipped)
+                self.assertEqual((rec["high_net"], rec["low_net"]), ("SHUNT", "GND"))
+
+    def test_evidence_names_the_driver_pin(self):
+        self.assertEqual(_bridge_shunts()[0]["provenance"]["evidence"], "cs_motor_driver_sense")
+        (rec,) = _bridge_shunts("SENSE1", value="A4982", lib_id="Driver_Motor:A4982")
+        self.assertEqual(rec["provenance"]["evidence"], "cs_ic_differential")
+
+    def test_another_ic_on_the_shunt_keeps_its_record(self):
+        for flipped in (False, True):
+            recs = _bridge_shunts(flipped=flipped, others=[("U2", "STM32G4", "SNS", "SHUNT")])
+            self.assertEqual([(r["sense_ic"]["ref"], r["sense_ic"]["type"]) for r in recs],
+                             [("U1", "ic"), ("U2", "integrated_csa")])
+        recs = _bridge_shunts(others=[("U2", "INA180A1", "IN+", "SHUNT")])
+        self.assertEqual([r["sense_ic"]["ref"] for r in recs], ["U1", "U2"])
+
+    def test_driver_is_listed_once(self):
+        # its SPI chip select CSN, tied to ground, has the name of a sense pin
+        (rec,) = _bridge_shunts(value="TMC5130A-TA", others=[("U1", "", "CSN", "GND")])
+        self.assertEqual(rec["provenance"]["evidence"], "cs_motor_driver_sense")
+
+    def test_sense_pin_record_keeps_its_currents(self):
+        (rec,) = _bridge_shunts("SENSE1", value="A4982", lib_id="Driver_Motor:A4982")
+        self.assertEqual(rec["description"], "Current sense shunt with amplifier IC detected")
+        self.assertEqual((rec["max_current_50mV_A"], rec["max_current_100mV_A"]), (0.455, 0.909))
+
+    def test_driver_is_named_by_symbol_value_or_mpn(self):
+        for value, lib_id, mpn in (("X_MOT", "lib:TMC2224", ""), ("TMC2209-LA", "board:IC_28PIN", ""),
+                                   ("X_MOT", "board:IC_28PIN", "TMC2209-LA-T")):
+            with self.subTest(value=value, lib_id=lib_id, mpn=mpn):
+                self.assertEqual(len(_bridge_shunts(value=value, lib_id=lib_id, mpn=mpn)), 1)
+        self.assertEqual(_bridge_shunts(value="X_MOT", lib_id="board:IC_28PIN"), [])
+
+    def test_parallel_resistors_are_one_shunt(self):
+        (rec,) = _bridge_shunts(parts=(("R1", "0.22"), ("R2", "0.22")))
+        self.assertAlmostEqual(rec["shunt"]["ohms"], 0.11)
+        self.assertEqual(rec["components"], ["R1", "R2", "U1"])
+
+    def test_unfitted_resistor_senses_nothing(self):
+        self.assertEqual(_bridge_shunts(parts=(("R1", "0.11", {"dnp": True}),)), [])
+        (rec,) = _bridge_shunts(parts=(("R1", "0.11"), ("R2", "0.11", {"dnp": True})))
+        self.assertEqual(rec["shunt"]["ohms"], 0.11)
+
+    def test_no_shunt(self):
+        for name, kwargs in (("0 ohm link", {"parts": (("R1", "0"),)}), ("pull-down", {"parts": (("R1", "10k"),)}),
+                             ("to a rail", {"far": "+5V"}), ("to a signal", {"far": "BRAKE_FB"})):
+            with self.subTest(name):
+                self.assertEqual(_bridge_shunts(**kwargs), [])
+
+    def test_pin_tied_to_ground(self):
+        self.assertEqual(_bridge_shunts(parts=(("R1", "0.11"),), far="SHUNT"), [])
+
+    def test_other_pins_and_parts(self):
+        for pin in ("BRAKE", "BRAND", "BR", "BRC", "OA1"):
+            with self.subTest(pin=pin):
+                self.assertEqual(_bridge_shunts(pin), [])
+        for value, lib_id in (("L6235N", "Driver_Motor:L6235"), ("74HC00", "74xx:74HC00"),
+                              ("L6235N", "TMC2209_Breakout:L6235")):
+            with self.subTest(value=value, lib_id=lib_id):
+                self.assertEqual(_bridge_shunts(value=value, lib_id=lib_id), [])
 
 
 class SenseAmpTable(unittest.TestCase):

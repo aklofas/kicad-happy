@@ -183,8 +183,16 @@ def _recalc_opamp_gain(det: dict) -> None:
             det["gain_dB"] = round(20.0 * math.log10(abs(gain)), 2)
 
 
+def gives_no_current(det: dict) -> bool:
+    """A current sense record without its two currents. The detector leaves them empty for a motor
+    driver, whose trip voltage it does not know."""
+    return det.get("max_current_50mV_A") is None and det.get("max_current_100mV_A") is None
+
+
 def _recalc_current_sense(det: dict) -> None:
-    """Current sense: max current at sense voltages."""
+    """Current sense: max current at sense voltages, when the record has them."""
+    if gives_no_current(det):
+        return
     shunt = det.get("shunt")
     if isinstance(shunt, dict):
         r = shunt.get("ohms")
@@ -315,7 +323,9 @@ def _inverse_crystal_load(det: dict, target_field: str, target_value: float) -> 
 
 
 def _inverse_current_sense(det: dict, target_field: str, target_value: float) -> list:
-    """Solve for shunt R given target max current."""
+    """Solve for shunt R given target max current; nothing where the detector gives no current."""
+    if gives_no_current(det):
+        return []
     shunt = det.get("shunt", {})
     rv = shunt.get("ohms", 0)
     if target_value > 0:

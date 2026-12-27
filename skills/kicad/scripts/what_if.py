@@ -34,6 +34,7 @@ from kicad_core.render import fmt_g4, fmt_signed, severity_bucket
 from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.cli import add_only_deterministic_arg, add_output_arg, add_text_arg, utf8_text_stdout
 from analysis_cache import reviewed_overlay
+from detection_schema import gives_no_current
 from finding_schema import group_findings_by_detection_type, is_old_schema
 
 
@@ -298,6 +299,14 @@ def _warn_withheld_gains(affected: list) -> None:
                   f"from {', '.join(refs)}'s change", file=sys.stderr)
 
 
+def _warn_withheld_currents(affected: list) -> None:
+    """Say once per sense resistor that its record gives no current, so a change gives none."""
+    for det_type, _, det, matched in affected:
+        if det_type == "current_sense" and gives_no_current(det):
+            print(f"Warning: the analysis gives no current for {det.get('shunt', {}).get('ref')}; none is "
+                  f"computed from {', '.join(sorted(matched))}'s change", file=sys.stderr)
+
+
 def _apply_changes(det: dict, changes: dict, matched_refs: dict,
                    det_type: str, part_values: dict = None) -> dict:
     """Deep-copy detection, apply value changes, recalculate derived fields.
@@ -408,7 +417,8 @@ def _get_det_label(det: dict, det_type: str) -> str:
 
     type_label = det_type.replace("_", " ").rstrip("s")
     ref_str = "/".join(refs) if refs else f"#{det_type}"
-    return f"{type_label} {ref_str}"
+    note = " (the analysis gives no current)" if det_type == "current_sense" and gives_no_current(det) else ""
+    return f"{type_label} {ref_str}{note}"
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +459,8 @@ def _run_spice_comparison(affected: list, patched_dets: list,
     results = {}
 
     for (det_type, idx, original_det, _matched), patched_det in zip(affected, patched_dets):
+        if det_type == "current_sense" and gives_no_current(original_det):
+            continue
         # One detection per run, so the first result is that detection's
         def _run_one(det):
             mini_json = copy.deepcopy(analysis_json)
@@ -505,6 +517,7 @@ def _run_sweep(analysis: dict, sweep: SweepSpec, fixed_changes: dict) -> dict:
         affected = _find_affected(signal, step_changes)
         if not results_per_step:
             _warn_withheld_gains(affected)
+            _warn_withheld_currents(affected)
         step_subcircuits = []
         for det_type, idx, det, matched in affected:
             patched = _apply_changes(det, step_changes, matched, det_type=det_type,
@@ -1607,6 +1620,9 @@ def main(argv: list[str] | None = None) -> int:
             elif fix_det_type == "opamp_circuits" and det.get("gain") is None:
                 why = (f"the analysis gives no gain for {det.get('reference')}, so no resistor "
                        f"value is computed for one")
+            elif fix_det_type == "current_sense" and gives_no_current(det):
+                why = (f"the analysis gives no current for {det.get('shunt', {}).get('ref')} (the driver's "
+                       f"trip voltage is not known), so no resistor value is computed for one")
             else:
                 why = (f"no component values reach {target_field}={target_value:g} "
                        f"for this detection")
@@ -1693,6 +1709,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Apply changes to each affected detection
     _warn_withheld_gains(affected)
+    _warn_withheld_currents(affected)
     patched_dets = []
     part_values = _part_values(analysis)
     for det_type, idx, det, matched in affected:

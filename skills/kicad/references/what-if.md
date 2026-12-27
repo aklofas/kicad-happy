@@ -215,6 +215,8 @@ Default stray capacitance: 3.0 pF.
 | `max_current_100mV_A` | `R_shunt = 0.100 / I_target` | EQ-WI-010 |
 | `max_current_50mV_A` | `R_shunt = 0.050 / I_target` | EQ-WI-011 |
 
+Both fields are null for the sense resistor of a Trinamic motor driver (`BRA` / `BRB` pins), whose trip voltage the analysis does not know. No resistor is proposed for it, and a change to it computes no current; both say so on stderr.
+
 ### Output
 
 Each suggestion includes the ideal (exact) value plus E-series snapped alternatives at E12, E24, and E96 with error percentage. If PCB analysis is available, footprint compatibility warnings are generated for capacitor values that may exceed the package size limit.

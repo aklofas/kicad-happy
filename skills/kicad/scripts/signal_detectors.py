@@ -1535,6 +1535,12 @@ def _is_sense_amp(comp: dict) -> bool:
     return names_sense_amp(comp.get("mpn", ""), comp.get("value", ""), symbol_name(comp.get("lib_id", "")))
 
 
+def _is_trinamic(comp: dict) -> bool:
+    """A Trinamic part, by its MPN, value or symbol name (TMC2209-LA)."""
+    return any("tmc" in (name or "").lower() for name in (
+        comp.get("mpn"), comp.get("value"), symbol_name(comp.get("lib_id", ""))))
+
+
 def _is_instrumentation_amp(comp: dict) -> bool:
     lib_id = comp.get("lib_id") or ""
     return is_instrumentation_amp(
@@ -1595,6 +1601,8 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
         "SEN", "SENSE", "VSENSE", "VSEN", "VS", "INP", "INN",
         "IS", "IAVG", "ISET",
     })
+    # Trinamic motor drivers' pins for the sense resistor to ground of coil A and coil B
+    _BRIDGE_SENSE_PINS = frozenset({"BRA", "BRB"})
     # IC families that are never current sense amplifiers
     _SENSE_IC_EXCLUDE = frozenset({
         # Ethernet PHY / RJ45 / MagJack
@@ -1610,6 +1618,7 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
         shunt_refs = group_members(ctx, shunt["reference"])
         # Support both 2-pin and 4-pin Kelvin shunts (R_Shunt: pins 1,4=current; 2,3=sense)
         sense_n1, sense_n2 = None, None
+        motor_drivers = set()  # sense ICs known only by a motor driver's sense pin
         # Check for 4-pin Kelvin first (pins 1,4=current path; 2,3=sense)
         n1, _ = ctx.pin_net.get((shunt["reference"], "1"), (None, None))
         n4, _ = ctx.pin_net.get((shunt["reference"], "4"), (None, None))
@@ -1703,6 +1712,11 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
                             pn = p.get("pin_name", "").upper().rstrip("0123456789+-")
                             if pn in _SENSE_PIN_PREFIXES:
                                 sense_ics_set.add(cref)
+                            elif (pn in _BRIDGE_SENSE_PINS and _is_trinamic(ic_comp)
+                                  and (ctx.is_ground(s_n1) or ctx.is_ground(s_n2))):
+                                motor_drivers.add(cref)
+            motor_drivers -= sense_ics_set
+            sense_ics_set |= motor_drivers
             sense_ics = sense_ics_set
         else:
             # Neither side is GND: use original "IC on both sides" algorithm
@@ -1742,6 +1756,10 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
             # Only consider ICs (sense amplifiers, MCUs with ADC)
             if ic_comp["type"] not in ("ic",):
                 continue
+            # A motor driver's trip voltage is set in the chip and by its reference: not known here
+            is_driver = ic_ref in motor_drivers
+            limits_known = shunt_ohms > 0 and not is_driver
+            high_net, low_net = (s_n2, s_n1) if is_driver and ctx.is_ground(s_n1) else (s_n1, s_n2)
 
             current_sense.append({
                 "shunt": group_part(ctx, shunt["reference"], "ohms"),
@@ -1750,10 +1768,10 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
                     "value": ic_comp.get("value", ""),
                     "type": ic_comp.get("type", ""),
                 },
-                "high_net": s_n1,
-                "low_net": s_n2,
-                "max_current_50mV_A": round(0.05 / shunt_ohms, 3) if shunt_ohms > 0 else None,
-                "max_current_100mV_A": round(0.1 / shunt_ohms, 3) if shunt_ohms > 0 else None,
+                "high_net": high_net,
+                "low_net": low_net,
+                "max_current_50mV_A": round(0.05 / shunt_ohms, 3) if limits_known else None,
+                "max_current_100mV_A": round(0.1 / shunt_ohms, 3) if limits_known else None,
                 "detector": "detect_current_sense",
                 "rule_id": "CS-DET",
                 "category": "current_measurement",
@@ -1761,8 +1779,10 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
                 "confidence": "deterministic",
                 "evidence_source": "topology",
                 "summary": f"Current sense {shunt['reference']}",
-                "description": "Current sense shunt with amplifier IC detected",
-                "provenance": make_provenance("cs_ic_differential", "deterministic", [shunt["reference"], ic_ref]),
+                "description": ("Current sense resistor on a motor driver's sense pin" if is_driver
+                                else "Current sense shunt with amplifier IC detected"),
+                "provenance": make_provenance("cs_motor_driver_sense" if is_driver else "cs_ic_differential",
+                                              "deterministic", [shunt["reference"], ic_ref]),
                 "components": shunt_refs + [ic_ref],
                 "nets": [],
                 "pins": [],
@@ -1772,7 +1792,11 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
     # Second pass: detect shunts with IC-integrated current sense amplifiers.
     # These ICs have sense pins (CSA, SEN, SNS, ISENSE, IMON, CSP, CSN, SH)
     # but weren't caught by the first pass because they may not be on both sides.
-    matched_shunts = {entry["shunt"]["ref"] for entry in current_sense}
+    # A motor driver on the shunt does not rule out another IC that senses it.
+    driver_shunts = {(entry["shunt"]["ref"], entry["sense_ic"]["ref"]) for entry in current_sense
+                     if entry["provenance"]["evidence"] == "cs_motor_driver_sense"}
+    matched_shunts = {entry["shunt"]["ref"] for entry in current_sense
+                      if (entry["shunt"]["ref"], entry["sense_ic"]["ref"]) not in driver_shunts}
     _integrated_csa_pins = frozenset({
         "CSA", "CSB", "SEN", "SENP", "SENN", "SNS", "SNSP", "SNSN",
         "ISENSE", "IMON", "IOUT", "CSP", "CSN", "CS+", "CS-",
@@ -1797,6 +1821,8 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
             for p in ctx.nets[net_name]["pins"]:
                 ic_comp = ctx.comp_lookup.get(p["component"])
                 if not ic_comp or ic_comp["type"] != "ic" or not is_fitted(ic_comp):
+                    continue
+                if (shunt["reference"], p["component"]) in driver_shunts:
                     continue
                 # Skip excluded IC families
                 _val_lower2 = (ic_comp.get("value", "") + " " + ic_comp.get("lib_id", "")).lower()

@@ -546,6 +546,15 @@ class NoExpectedValueTest(unittest.TestCase):
         r = R.evaluate_current_sense(det, {"i_at_50mV": 0.5, "i_at_100mV": 1.0})
         self.assertEqual(r["status"], "info")
 
+    def test_current_sense_testbench_names_only_known_currents(self):
+        det = {"shunt": {"ref": "R1", "ohms": 0.1}, "sense_ic": {"ref": "U1", "value": "TMC2209"},
+               "high_net": "SHUNT", "low_net": "GND", "max_current_50mV_A": None, "max_current_100mV_A": None}
+        text = T.generate_current_sense(det, "out.txt").circuit
+        self.assertNotIn("None", text)
+        self.assertNotIn("Expected max current", text)
+        text = T.generate_current_sense({**det, "max_current_50mV_A": 0.5, "max_current_100mV_A": 1.0}, "out.txt").circuit
+        self.assertIn("* Expected max current at 50mV: 0.5 A\n* Expected max current at 100mV: 1.0 A\n* Model:", text)
+
     def test_current_sense_with_expected_keeps_its_verdict(self):
         det = {"shunt": {"ref": "R1", "ohms": 0.1}, "max_current_50mV_A": 0.5}
         self.assertEqual(R.evaluate_current_sense(det, {"i_at_50mV": 0.5})["status"], "pass")
