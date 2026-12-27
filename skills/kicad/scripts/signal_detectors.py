@@ -34,6 +34,7 @@ from kicad_core.netnames import (
     is_negative_rail_name,
     is_power_net_name,
     is_usb_data_net_name,
+    is_vss_name,
     negative_split_rails,
     net_leaf,
     shown_leaf,
@@ -3579,11 +3580,16 @@ def _joins_two_nets(ctx: AnalysisContext, ref: str) -> bool:
     return sum(any(p["component"] != ref for p in ctx.nets[n]["pins"]) for n in _every_net(ctx, ref)) == 2
 
 
+def _placed_with(comp: dict, owner: dict) -> bool:
+    """*comp* is placed, or left out as *owner* itself is. One kept off this board (a panel's
+    input resistors) is part of the circuit."""
+    return is_fitted({**comp, "on_board": True}) or not is_fitted(owner)
+
+
 def _loop_part(ctx: AnalysisContext, amp: dict, ref: str, *types: str) -> bool:
-    """*ref* is a part of one of *types* that is placed, or left out as *amp* itself is. One kept
-    off this board (a panel's input resistors) is part of the circuit."""
+    """*ref* is a part of one of *types* that is placed with *amp*."""
     comp = ctx.comp_lookup.get(ref)
-    return bool(comp) and comp["type"] in types and (is_fitted({**comp, "on_board": True}) or not is_fitted(amp))
+    return bool(comp) and comp["type"] in types and _placed_with(comp, amp)
 
 
 def _two_part_feedback(ctx: AnalysisContext, amp: dict, out_net: str, neg_net: str, pos_net: str | None
@@ -4297,19 +4303,85 @@ def detect_bridge_circuits(ctx: AnalysisContext) -> tuple[list[dict], set, dict]
 def _is_bridge_leg(ctx: AnalysisContext, ref: str, drain_net: str | None, source_net: str | None) -> bool:
     """Another transistor's drain or source shares this FET's switch node (its drain or source
     net that is neither a rail nor ground), so a diode across this FET carries the load current
-    the other leg switches off."""
-    for net in (drain_net, source_net):
+    the other leg switches off. Two FETs of one channel type joined drain to drain or source to
+    source are in parallel or back to back, not two legs."""
+    is_pchannel = _is_pchannel_fet(ctx.comp_lookup.get(ref) or {})
+    for net, own_pin in ((drain_net, "D"), (source_net, "S")):
         if not net or ctx.is_power_net(net) or ctx.is_ground(net):
             continue
         for p in ctx.nets.get(net, {}).get("pins", []):
             if p["component"] == ref:
                 continue
-            if (ctx.comp_lookup.get(p["component"]) or {}).get("type") != "transistor":
+            other = ctx.comp_lookup.get(p["component"]) or {}
+            if other.get("type") != "transistor":
                 continue
             name = (p.get("pin_name") or "").upper()
-            if "DRAIN" in name or "SOURCE" in name or name.rstrip("0123456789").rstrip("_") in ("D", "S"):
+            base = name.rstrip("0123456789").rstrip("_")
+            pin = "D" if "DRAIN" in name or base == "D" else "S" if "SOURCE" in name or base == "S" else None
+            if pin and (pin != own_pin or _is_pchannel_fet(other) != is_pchannel):
                 return True
     return False
+
+
+# Snubber resistors are near the switch node's characteristic impedance, a few ohms to some
+# hundred; kilohms with a capacitor are a filter or a delay.
+_MAX_SNUBBER_OHMS = 1000.0
+
+
+def _far_net(ctx: AnalysisContext, ref: str, net: str) -> str | None:
+    """The other net of a part between *net* and one more, else None."""
+    n1, n2 = ctx.get_two_pin_nets(ref)
+    if n1 == n2 or net not in (n1, n2):
+        return None
+    return n2 if n1 == net else n1
+
+
+def _is_compensation_net(ctx: AnalysisContext, net: str) -> bool:
+    """An IC's compensation pin is on *net*: an R and C there set its loop, and a FET there shuts
+    it down. COM and VC are also an output's common or a supply, so they count only on a net
+    that is no supply and holds nothing but ICs, transistors, resistors, capacitors and test points."""
+    parts = [(p, (ctx.comp_lookup.get(p["component"]) or {}).get("type")) for p in ctx.nets[net]["pins"]]
+    names = {(p.get("pin_name") or "").upper().rstrip("0123456789").rstrip("_")
+             for p, kind in parts if kind == "ic" and p.get("pin_type") not in ("power_in", "power_out")}
+    if names & {"COMP", "ITH"}:
+        return True
+    return bool(names & {"COM", "VC"}) and not ctx.is_power_net(net) and all(
+        kind in ("ic", "transistor", "resistor", "capacitor", "test_point") for _, kind in parts)
+
+
+def _drain_snubber(ctx: AnalysisContext, fet: dict, drain_net: str | None,
+                   source_net: str | None) -> tuple[str, str] | None:
+    """(resistor, capacitor) in series from drain to source, else None. Their common node holds
+    nothing else but test points and parallel members: with another reader (a gate, a supply, an
+    input, a label to another sheet) the pair is that reader's filter or delay."""
+    if not drain_net or not source_net or _is_compensation_net(ctx, drain_net):
+        return None
+    for r in ctx.nq.components_on_net(drain_net, exclude_refs={fet["reference"]}, comp_type="resistor"):
+        r_ref = r["reference"]
+        node = _far_net(ctx, r_ref, drain_net)
+        ohms = group_value(ctx, r_ref)
+        if (not node or node == source_net or ctx.is_power_net(node)
+                or not _placed_with(ctx.comp_lookup[r_ref], fet)
+                or ohms is None or not 0 < ohms <= _MAX_SNUBBER_OHMS
+                or any(lb.get("type") in ("global_label", "hierarchical_label")
+                       for lb in ctx.nets[node].get("labels", []))):
+            continue
+        members = group_members(ctx, r_ref)
+        caps = []
+        for p in ctx.nets[node]["pins"]:
+            comp = ctx.comp_lookup.get(p["component"]) or {}
+            kind = comp.get("type")
+            if p["component"] in members or kind == "test_point":
+                continue
+            if kind in ("resistor", "capacitor") and not _placed_with(comp, fet):
+                continue
+            if kind != "capacitor" or _far_net(ctx, p["component"], node) != source_net:
+                break
+            caps.append(p["component"])
+        else:
+            if caps:
+                return r_ref, caps[0]
+    return None
 
 
 # "bzy": BZY-series zeners (BZY55C2V4-BZY55C36 500 mW zener diode, Taiwan Semiconductor
@@ -4373,6 +4445,19 @@ def _names_pchannel(comp: dict) -> bool:
     return bool(_PCH_DESC.search(desc)) and not _NCH_DESC.search(desc)
 
 
+def _is_pchannel_fet(comp: dict) -> bool:
+    """P-channel by symbol, keywords, value or description; any other FET reads N-channel."""
+    lib = comp.get("lib_id", "").lower()
+    keywords = comp.get("keywords", "").lower()
+    value = comp.get("value", "").lower()
+    description = comp.get("description", "").lower()
+    return (any(k in lib for k in ("pmos", "p-channel", "p_channel", "pchannel", "q_pmos", "p_jfet"))
+            or any(k in keywords for k in ("p-channel", "pchannel", "pmos", "p-mos", "p-mosfet"))
+            or any(k in value for k in ("pmos", "p-channel", "p_channel", "pchannel", "dmp"))
+            or any(k in description for k in ("p-channel", "p-mosfet", "pmos", "p-mos"))
+            or _names_pchannel(comp))
+
+
 _NPN_WORD = re.compile(r"(?<![a-z])npn(?![a-z])")
 _PNP_WORD = re.compile(r"(?<![a-z])pnp(?![a-z])")
 
@@ -4432,24 +4517,9 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
         drain_net = pins.get("drain")
         source_net = pins.get("source")
 
-        # Detect P-channel vs N-channel from lib_id, ki_keywords, and value
         lib_lower = comp.get("lib_id", "").lower()
         val_lower = comp.get("value", "").lower()
-        kw_lower = comp.get("keywords", "").lower()
-        is_pchannel = any(k in lib_lower for k in
-                         ("pmos", "p-channel", "p_channel", "pchannel", "q_pmos", "p_jfet"))
-        if not is_pchannel:
-            is_pchannel = any(k in kw_lower for k in
-                             ("p-channel", "pchannel", "pmos", "p-mos", "p-mosfet"))
-        if not is_pchannel:
-            is_pchannel = any(k in val_lower for k in
-                             ("pmos", "p-channel", "p_channel", "pchannel", "dmp"))
-        if not is_pchannel:
-            desc_lower = comp.get("description", "").lower()
-            is_pchannel = any(k in desc_lower for k in
-                             ("p-channel", "p-mosfet", "pmos", "p-mos"))
-        if not is_pchannel:
-            is_pchannel = _names_pchannel(comp)
+        is_pchannel = _is_pchannel_fet(comp)
 
         # Gate drive analysis
         gate_comps = ctx.nq.components_on_net(gate_net, exclude_refs={ref}) if gate_net else []
@@ -4476,11 +4546,19 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
                     if gc["type"] == "resistor":
                         gate_resistors.append(gc)
 
+        # A P-channel gate's pull is the resistor to its own source, whatever that net is called;
+        # one to another net that reads as a supply can be the drive. A gate tied to ground (not
+        # only named like one) has no pull: a resistor from there to the source is a load.
         gate_pulldown = None
-        for gr in gate_resistors:
+        gate_grounded = ctx.is_ground(gate_net) and _rail_by_symbol_or_pins(ctx, gate_net)
+        pulls = [] if gate_grounded else [
+            gr for gr in gate_resistors if _placed_with(ctx.comp_lookup[gr["reference"]], comp)]
+        to_source = [gr for gr in pulls if is_pchannel
+                     and _far_net(ctx, gr["reference"], gate_net) == source_net]
+        for gr in to_source or pulls:
             r_n1, r_n2 = ctx.get_two_pin_nets(gr["reference"])
             other_net = r_n2 if r_n1 == gate_net else r_n1
-            if ctx.is_ground(other_net) or (is_pchannel and ctx.is_power_net(other_net)):
+            if to_source or ctx.is_ground(other_net) or (is_pchannel and ctx.is_power_net(other_net)):
                 gate_pulldown = {
                     "reference": gr["reference"],
                     "value": gr["value"],
@@ -4507,7 +4585,7 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
         has_flyback = False
         flyback_ref = None
         for dc in drain_comps:
-            if dc["type"] != "diode":
+            if dc["type"] != "diode" or not _placed_with(ctx.comp_lookup[dc["reference"]], comp):
                 continue
             d_n1, d_n2 = ctx.get_two_pin_nets(dc["reference"])
             d_other = d_n2 if d_n1 == drain_net else (d_n1 if d_n2 == drain_net else None)
@@ -4532,32 +4610,19 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
             flyback_ref = dc["reference"]
             break
 
-        # Snubber check — detect R+C from drain to source via intermediate net
-        has_snubber = False
+        # Snubber check — R and C in series from drain to source
+        snubber = _drain_snubber(ctx, comp, drain_net, source_net)
+        has_snubber = snubber is not None
         snubber_data = None
-        for dc in drain_comps:
-            if dc["type"] == "resistor":
-                r_n1, r_n2 = ctx.get_two_pin_nets(dc["reference"])
-                other = r_n2 if r_n1 == drain_net else r_n1
-                if other and other != source_net and not ctx.is_power_net(other):
-                    for sc in ctx.nq.components_on_net(other, exclude_refs={dc["reference"]}):
-                        if sc["type"] == "capacitor":
-                            c_n1, c_n2 = ctx.get_two_pin_nets(sc["reference"])
-                            c_other = c_n2 if c_n1 == other else c_n1
-                            if c_other == source_net:
-                                has_snubber = True
-                                r_ohms = ctx.parsed_values.get(dc["reference"])
-                                c_farads = ctx.parsed_values.get(sc["reference"])
-                                if r_ohms and c_farads and r_ohms > 0 and c_farads > 0:
-                                    snubber_data = {
-                                        "resistor_ref": dc["reference"],
-                                        "resistor_ohms": r_ohms,
-                                        "capacitor_ref": sc["reference"],
-                                        "capacitor_farads": c_farads,
-                                    }
-                                break
-            if has_snubber:
-                break
+        if snubber:
+            r_ohms, c_farads = (group_value(ctx, s_ref) for s_ref in snubber)
+            if r_ohms and c_farads and r_ohms > 0 and c_farads > 0:
+                snubber_data = {
+                    "resistor_ref": snubber[0],
+                    "resistor_ohms": r_ohms,
+                    "capacitor_ref": snubber[1],
+                    "capacitor_farads": c_farads,
+                }
 
         # Source sense resistor
         source_sense = None
@@ -4621,7 +4686,9 @@ def detect_transistor_circuits(ctx: AnalysisContext, matched_fets: set, fet_pins
             "drain_net": drain_net,
             "source_net": source_net,
             "drain_is_power": (ctx.is_power_net(drain_net) and not ctx.is_ground(drain_net)) or (
-                is_pchannel and ctx.is_power_net(source_net) and not ctx.is_ground(source_net)),
+                is_pchannel and ctx.is_power_net(source_net) and not ctx.is_ground(source_net)
+                # its drain on ground is no rail; a VSS net can be a regulated negative one
+                and (not ctx.is_ground(drain_net) or is_vss_name(drain_net))),
             "source_is_ground": ctx.is_ground(source_net),
             "source_is_power": ctx.is_power_net(source_net),
             "load_type": load_type,
