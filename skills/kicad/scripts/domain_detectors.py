@@ -3051,9 +3051,10 @@ def detect_power_path(ctx: AnalysisContext) -> list[dict]:
 
             # Fallback: if no named pins found, infer from power nets
             if not input_rail and not output_rail:
-                power_nets = [n for pn, n in pin_nets.items()
-                              if ctx.is_power_net(n) and not ctx.is_ground(n)]
-                if len(power_nets) >= 2:
+                power_nets, output_rail = _rails_without_pin_names(ctx, ref)
+                if output_rail:
+                    input_rail = power_nets[0] if power_nets else None
+                elif len(power_nets) >= 2:
                     input_rail = power_nets[0]
                     output_rail = power_nets[1]
                 elif len(power_nets) == 1:
@@ -3086,9 +3087,10 @@ def detect_power_path(ctx: AnalysisContext) -> list[dict]:
 
             # Fallback for ideal diodes: anode is input, cathode is output
             if not inputs and not output_rail:
-                power_nets = [n for pn, n in pin_nets.items()
-                              if ctx.is_power_net(n) and not ctx.is_ground(n)]
-                if len(power_nets) >= 2:
+                power_nets, output_rail = _rails_without_pin_names(ctx, ref)
+                if output_rail:
+                    inputs = power_nets
+                elif len(power_nets) >= 2:
                     inputs = power_nets[:-1]
                     output_rail = power_nets[-1]
 
@@ -3962,6 +3964,43 @@ def detect_clock_distribution(ctx: AnalysisContext,
 # Shared helper: build pin name → net map for an IC
 # ---------------------------------------------------------------------------
 
+_NO_CONNECT_PIN_NAMES = {"NC", "N/C", "N.C."}
+
+
+def _connected_pins(ctx: AnalysisContext, ref: str) -> list[tuple[str, str, str]]:
+    """(upper-case pin name, pin type, net) of each connected pin. Pins without a name, or with the same
+    name, each keep their entry. No-connect pins are left out."""
+    rows = []
+    for pin_num, (net_name, _) in ctx.ref_pins.get(ref, {}).items():
+        net = ctx.nets.get(net_name or "", {})
+        pins = net.get("pins", [])
+        pin = next((p for p in pins if p["component"] == ref and p["pin_number"] == pin_num), None)
+        if pin is None:
+            continue
+        kind = pin_kind(pin.get("pin_type"))
+        if kind == "no_connect":
+            continue
+        # The net's flag is also set by another part's no-connect pin on a wired net.
+        if net.get("no_connect") and all(p["component"] == ref for p in pins):
+            continue
+        name = (pin.get("pin_name") or "").upper().replace(" ", "")
+        if name not in _NO_CONNECT_PIN_NAMES:
+            rows.append((name, kind, net_name))
+    return rows
+
+
+def _rails_without_pin_names(ctx: AnalysisContext, ref: str) -> tuple[list[str], str | None]:
+    """The part's power nets, and apart from them its output rail when output-type pins sit on
+    exactly one of them. A status output tied to a rail makes two: the types then settle nothing."""
+    rows = [(kind, net) for _, kind, net in _connected_pins(ctx, ref)
+            if ctx.is_power_net(net) and not ctx.is_ground(net)]
+    rails = list(dict.fromkeys(net for _, net in rows))
+    outputs = {net for kind, net in rows if kind in ("output", "power_out")}
+    if len(outputs) != 1:
+        return rails, None
+    return [net for net in rails if net not in outputs], outputs.pop()
+
+
 def _build_pin_net_map(ctx: AnalysisContext, ref: str) -> dict[str, str]:
     """Build pin_name_upper → net_name map for a component."""
     pin_nets: dict[str, str] = {}
@@ -4451,7 +4490,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
 
         # Find signal nets (non-power, non-ground, non-enable)
         shifted_nets: list[str] = []
-        for pname, net in pin_nets.items():
+        for pname, _, net in _connected_pins(ctx, ref):
             if pname in _VCCA_PINS | _VCCB_PINS | _LS_ENABLE_PINS:
                 continue
             if ctx.is_ground(net) or ctx.is_power_net(net):
