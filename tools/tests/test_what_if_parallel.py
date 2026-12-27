@@ -111,6 +111,18 @@ class WithheldGain(unittest.TestCase):
         r = _run("--fix", "opamp_circuits[0]", "--target", "-10")
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice not installed")
+    def test_spice_shows_a_gain_only_where_the_record_has_one(self):
+        stage = {**self._stage("inverting"), "value": "LM358", "inverting_input_net": "FB",
+                 "non_inverting_input_net": "GND", "output_net": "OUT"}
+        for finding, shown in ((stage, False), ({**stage, "gain": -49.0, "gain_dB": 33.8}, True)):
+            for text in ((), ("--text",)):
+                with self.subTest(shown=shown, text=text):
+                    r = _run("R15=1.5k", "--spice", "--offline", *text, findings=[finding])
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual("SPICE gain_dB" in r.stdout if text else "spice_delta" in r.stdout, shown,
+                                     r.stdout)
+
     def test_a_tolerance_spreads_no_gain(self):
         r = _run("R15=1.5k+-5%", findings=[self._stage("inverting")])
         self.assertEqual(json.loads(r.stdout)["affected_subcircuits"][0]["tolerance"], [])

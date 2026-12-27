@@ -459,7 +459,7 @@ def _run_spice_comparison(affected: list, patched_dets: list,
     results = {}
 
     for (det_type, idx, original_det, _matched), patched_det in zip(affected, patched_dets):
-        if det_type == "current_sense" and withholds_figure(original_det, det_type):
+        if withholds_figure(original_det, det_type):
             continue
         # One detection per run, so the first result is that detection's
         def _run_one(det):
