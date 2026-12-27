@@ -307,6 +307,17 @@ def _warn_withheld_currents(affected: list) -> None:
                   f"computed from {', '.join(sorted(matched))}'s change", file=sys.stderr)
 
 
+def _warn_feedback_paths(affected: list) -> None:
+    """Say once per op-amp stage that a change to a part of its feedback path is not applied."""
+    for _, _, det, matched in affected:
+        path = (det.get("feedback_resistor") or {}).get("path_components") or ()
+        refs = [r for r in matched if r in path]
+        if refs:
+            print(f"Warning: feedback_resistor is the equivalent of {' + '.join(path)}; {', '.join(refs)}'s "
+                  f"change is not applied there and the gain of {det.get('reference')} is not recomputed",
+                  file=sys.stderr)
+
+
 def _apply_changes(det: dict, changes: dict, matched_refs: dict,
                    det_type: str, part_values: dict = None) -> dict:
     """Deep-copy detection, apply value changes, recalculate derived fields.
@@ -333,9 +344,6 @@ def _apply_changes(det: dict, changes: dict, matched_refs: dict,
             for key in path:
                 orig = orig[key]
             if orig.get("path_components"):
-                print(f"Warning: {'/'.join(map(str, path))} is the equivalent of "
-                      f"{' + '.join(orig['path_components'])}; {ref}'s change is not applied there and "
-                      f"the gain of {det.get('reference')} is not recomputed", file=sys.stderr)
                 path_changed = True
                 continue
             if orig.get("parallel_refs") or orig.get("chain_resistors"):
@@ -518,6 +526,7 @@ def _run_sweep(analysis: dict, sweep: SweepSpec, fixed_changes: dict) -> dict:
         if not results_per_step:
             _warn_withheld_gains(affected)
             _warn_withheld_currents(affected)
+            _warn_feedback_paths(affected)
         step_subcircuits = []
         for det_type, idx, det, matched in affected:
             patched = _apply_changes(det, step_changes, matched, det_type=det_type,
@@ -1710,6 +1719,7 @@ def main(argv: list[str] | None = None) -> int:
     # Apply changes to each affected detection
     _warn_withheld_gains(affected)
     _warn_withheld_currents(affected)
+    _warn_feedback_paths(affected)
     patched_dets = []
     part_values = _part_values(analysis)
     for det_type, idx, det, matched in affected:

@@ -59,6 +59,15 @@ class FeedbackPath(unittest.TestCase):
                 self.assertEqual(stage["delta"], [])
                 self.assertIn("the gain of U6 is not recomputed", r.stderr)
 
+    def test_the_warning_comes_once(self):
+        for changes, refs in ((("R13=1k,2k,3k",), "R13"), (("R13=1k+-5%",), "R13"),
+                              (("R13=1k+-5%", "R14=2k+-5%"), "R13, R14")):
+            with self.subTest(changes=changes):
+                r = _run(*changes)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr.count("the gain of U6 is not recomputed"), 1, r.stderr)
+                self.assertIn(f"R13 + R14; {refs}'s change is not applied there", r.stderr)
+
     def test_the_input_resistor_still_does(self):
         r = _run("R15=1.5k")
         (stage,) = json.loads(r.stdout)["affected_subcircuits"]
