@@ -219,9 +219,22 @@ def resolve_project(sch: Path, text: str) -> tuple[str | None, list[str]]:
     return (names[0] if len(names) == 1 else None), names
 
 
+def reference_property(symbol_block: str) -> str | None:
+    """The text of a placed symbol's property named exactly "Reference", else of the first one
+    in another letter case; None without either.
+
+    KiCad takes the first in any case, but shows it only where the symbol has no instance
+    reference, and a KiCad 6 sheet keeps those in its root file.  A "reference" field written
+    before "Reference" must not make the symbol answer for another part."""
+    found = re.findall(r'\(property\s+"((?i:Reference))"\s+"((?:[^"\\]|\\.)*)"', symbol_block)
+    if not found:
+        return None
+    return unescape_quoted(next((text for name, text in found if name == "Reference"), found[0][1]))
+
+
 def block_references(symbol_block: str, project_name: str | None = None) -> list[str]:
     """The references KiCad shows for a placed symbol: its instance references (file order,
-    deduplicated), else the Reference property when it has no instances.
+    deduplicated), else its reference_property when it has no instances.
 
     A copied sheet keeps other projects' instance entries, so with *project_name* only that
     project's entries count, unless it has none."""
@@ -230,8 +243,8 @@ def block_references(symbol_block: str, project_name: str | None = None) -> list
     refs = list(dict.fromkeys(i["reference"] for i in (mine or entries)))
     if refs:
         return refs
-    m = re.search(r'\(property\s+"(?i:Reference)"\s+"((?:[^"\\]|\\.)*)"', symbol_block)
-    return [unescape_quoted(m.group(1))] if m else []
+    ref = reference_property(symbol_block)
+    return [] if ref is None else [ref]
 
 
 def resolved_instance(symbol_block: str, sheet_path: str, *, project_name: str = "",

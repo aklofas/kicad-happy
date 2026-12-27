@@ -42,7 +42,7 @@ from edit_properties import apply_updates
 from kicad_core.fields import symbol_field_map
 from kicad_core.sexp import unescape_quoted
 from kicad_sexp import (atomic_write_text, block_references, collect_schematic_files,
-                        iter_placed_symbol_blocks, kicad_lock_path, resolve_project)
+                        iter_placed_symbol_blocks, kicad_lock_path, reference_property, resolve_project)
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +100,7 @@ def extract_symbols(text: str, project_name: str | None = None) -> dict[str, dic
 
     for _sym_start, _sym_end, block in iter_placed_symbol_blocks(text):
         props = symbol_field_map((unescape_quoted(k), unescape_quoted(v)) for k, v in _PROP_RE.findall(block))
-        ref = props.get("Reference")
+        ref = reference_property(block)
         if ref is None or ref.startswith("#"):
             continue
         ref = (block_references(block, project_name) or [ref])[0]

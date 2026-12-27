@@ -56,7 +56,7 @@ from kicad_core.fileio import json_load, json_loads
 from kicad_core.sexp import unescape_quoted
 from kicad_sexp import (atomic_write_text, block_references, escape_kicad_string,
                         find_matching_paren, iter_placed_symbol_blocks, kicad_lock_path,
-                        resolve_project, sch_file_version)
+                        reference_property, resolve_project, sch_file_version)
 
 # The head of one (property "name" "value" ...) entry
 _PROPERTY_HEAD = re.compile(
@@ -82,12 +82,7 @@ def find_placed_symbols(text: str) -> list[tuple[int, int, str]]:
     symbols = []
 
     for sym_start, sym_end, block in iter_placed_symbol_blocks(text):
-        # Extract reference
-        ref_match = re.search(
-            r'\(property\s+"(?i:Reference)"\s+"((?:[^"\\]|\\.)*)"', block
-        )
-        ref = ref_match.group(1) if ref_match else ""
-        symbols.append((sym_start, sym_end, ref))
+        symbols.append((sym_start, sym_end, reference_property(block) or ""))
 
     return symbols
 

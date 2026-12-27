@@ -165,17 +165,43 @@ class EditAnyCaseTest(unittest.TestCase):
         self.assertIn('"reference" "R1"', out)
         self.assertIn('"reference" "new"', out)
 
-    def test_part_is_found_by_the_first_reference(self):
+    def test_part_is_found_by_the_property_named_exactly_reference(self):
         text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(
             ("reference", "X1"), ("Reference", "R1"), ("MPN", "old")) + ")\n"
-        out, _ = edit_properties.apply_updates(text, {"X1": {"MPN": "new"}})
-        self.assertEqual(out, text.replace("old", "new"))
-        self.assertEqual(list(sync_datasheet_urls.extract_symbols(text)), ["X1"])
-        # also where the instances show another reference
-        instances = ' (instances (project "p" (path "/r" (reference "R5") (unit 1))))'
-        shown = text[:-len("))\n")] + instances + "))\n"
-        out, _ = edit_properties.apply_updates(shown, {"X1": {"MPN": "new"}})
-        self.assertEqual(out, shown.replace("old", "new"))
+        shown = text[:-len("))\n")] + ' (instances (project "p" (path "/r" (reference "R5") (unit 1))))))\n'
+        for sheet in (text, shown):
+            out, _ = edit_properties.apply_updates(sheet, {"R1": {"MPN": "new"}})
+            self.assertEqual(out, sheet.replace("old", "new"))
+            # X1 is another part, not on this sheet
+            out, log = edit_properties.apply_updates(sheet, {"X1": {"MPN": "new"}})
+            self.assertEqual((out, [e["action"] for e in log]), (sheet, ["error"]))
+        self.assertEqual(list(sync_datasheet_urls.extract_symbols(text)), ["R1"])
+        power = text.replace('"R1"', '"#PWR01"')
+        self.assertEqual(sync_datasheet_urls.extract_symbols(power), {})
+
+    def test_reference_in_another_case_finds_the_part_when_it_is_the_only_one(self):
+        text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(("REFERENCE", "R1"), ("MPN", "old")) + ")\n"
+        shown = text[:-len("))\n")] + ' (instances (project "p" (path "/r" (reference "R5") (unit 1))))))\n'
+        for sheet in (text, shown):
+            out, _ = edit_properties.apply_updates(sheet, {"R1": {"MPN": "new"}})
+            self.assertEqual(out, sheet.replace("old", "new"))
+        self.assertEqual(list(sync_datasheet_urls.extract_symbols(text)), ["R1"])
+
+    def test_kicad6_update_reaches_only_its_own_part(self):
+        # kicad-cli 10.0.9 shows R1 and D601: the root's symbol_instances name the parts
+        text = ('(kicad_sch (version 20211123) (uuid "r")\n'
+                + _block(("reference", "D601"), ("Reference", "R1"), ("MPN", "RES"), ("Datasheet", ""))
+                    .replace('(lib_id "Device:R")', '(lib_id "Device:R") (uuid "a")') + "\n"
+                + _block(("Reference", "D601"), ("MPN", "LED"), ("Datasheet", ""))
+                    .replace('(lib_id "Device:R")', '(lib_id "Device:R") (uuid "b")') + "\n"
+                + '(symbol_instances (path "/a" (reference "R1") (unit 1) (value "") (footprint ""))'
+                  ' (path "/b" (reference "D601") (unit 1) (value "") (footprint "")))\n)\n')
+        for ref, old in (("D601", '"LED"'), ("R1", '"RES"')):
+            out, log = edit_properties.apply_updates(text, {ref: {"MPN": "new"}})
+            self.assertEqual(out, text.replace(old, '"new"'))
+            self.assertEqual([e["action"] for e in log], ["updated"])
+        self.assertEqual({ref: s["keys"] for ref, s in sync_datasheet_urls.extract_symbols(text).items()},
+                         {"R1": ["RES"], "D601": ["LED"]})
 
     def test_other_names_match_exactly(self):
         fields, _ = self.edit({"MPN": "new"}, ("mpn", "old"))
