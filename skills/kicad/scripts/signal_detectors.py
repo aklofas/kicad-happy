@@ -4871,10 +4871,12 @@ def postfilter_vd_and_dedup(voltage_dividers: list[dict], feedback_networks: lis
     return deduped_vds, deduped_fns
 
 
-def _is_one_part(ctx: AnalysisContext, ref: str) -> bool:
-    """False when different parts share *ref* (D? on an LED and a zener): a net on it says nothing
+def _mixed_refs(ctx: AnalysisContext) -> set[str]:
+    """The references different parts share (D? on an LED and a zener): a net on one says nothing
     about which. Copies of one part, as in a sheet used several times, count as that part."""
-    return ref not in ctx.mixed_refs
+    first: dict[str, tuple] = {}
+    return {c["reference"] for c in ctx.components
+            if first.setdefault(c["reference"], part := (c.get("lib_id"), c.get("value"))) != part}
 
 
 def _led_die_pin(name: str) -> tuple[str, str]:
@@ -4960,7 +4962,7 @@ def _is_led_supply_end(ctx: AnalysisContext, net: str, to_ground: bool) -> bool:
     return True
 
 
-def _led_return_resistor(ctx: AnalysisContext, tc: dict, to_ground: bool) -> tuple[bool, str | None]:
+def _led_return_resistor(ctx: AnalysisContext, tc: dict, to_ground: bool, mixed: set[str]) -> tuple[bool, str | None]:
     """(read, resistor or None): the resistor in the source or emitter of a transistor with an LED
     straight on its drain or collector. Not read when parts there leave the current's path open."""
     low, control = ((tc.get("source_net"), tc.get("gate_net")) if tc.get("type") == "mosfet"
@@ -4975,7 +4977,7 @@ def _led_return_resistor(ctx: AnalysisContext, tc: dict, to_ground: bool) -> tup
              if c["type"] not in ("capacitor", "test_point")
              and _placed_with(ctx.comp_lookup[c["reference"]], owner)}
     resistors = [r for r, kind in parts.items()
-                 if kind == "resistor" and len(_every_net(ctx, r)) == 2 and _is_one_part(ctx, r)
+                 if kind == "resistor" and len(_every_net(ctx, r)) == 2 and r not in mixed
                  and _far_net(ctx, r, low) != control]
     for r in resistors:
         far = _far_net(ctx, r, low)
@@ -4999,7 +5001,7 @@ def _led_return_resistor(ctx: AnalysisContext, tc: dict, to_ground: bool) -> tup
 
 
 def _led_on_terminal(ctx: AnalysisContext, tc: dict, net: str,
-                     to_ground: bool) -> tuple[str, str | None, str | None] | None:
+                     to_ground: bool, mixed: set[str]) -> tuple[str, str | None, str | None] | None:
     """(LED, current resistor or None, supply net or None) of a two-pin LED straight on the
     transistor's switched net, its string's far end on a supply: the current is limited by the
     source or emitter resistor, or by nothing. *to_ground*: the transistor feeds the LED from a
@@ -5009,12 +5011,12 @@ def _led_on_terminal(ctx: AnalysisContext, tc: dict, net: str,
     # With a load, another driver or a reader on the net the LED may be only its indicator
     if any(c["type"] not in ("led", "capacitor", "test_point") for c in on_net):
         return None
-    read, r_ref = (True, None) if net == tc.get("emitter_net") else _led_return_resistor(ctx, tc, to_ground)
+    read, r_ref = (True, None) if net == tc.get("emitter_net") else _led_return_resistor(ctx, tc, to_ground, mixed)
     if not read:
         return None
     for led in on_net:
         ref = led["reference"]
-        if led["type"] != "led" or len(ctx.ref_pins.get(ref, {})) != 2 or not _is_one_part(ctx, ref):
+        if led["type"] != "led" or len(ctx.ref_pins.get(ref, {})) != 2 or ref in mixed:
             continue
         string, *ends = led_string(ctx, ref)
         far = [e for e in ends if e and e != net]
@@ -5031,6 +5033,7 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
     matching records); returns None by design.
     """
     pchannel_switches = set(_pchannel_switch_pins(ctx, transistor_circuits))
+    mixed = _mixed_refs(ctx)
     for tc in transistor_circuits:
         is_mosfet = tc.get("type") == "mosfet"
         is_bjt = tc.get("type") == "bjt"
@@ -5081,7 +5084,7 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             # to avoid false-positive LED driver findings.
             r_ohms = ctx.parsed_values.get(dc["reference"])
             if (r_ohms is None or r_ohms > 100e3 or not _placed_with(ctx.comp_lookup[dc["reference"]], owner)
-                    or not _is_one_part(ctx, dc["reference"])):
+                    or dc["reference"] in mixed):
                 continue
             # Follow the resistor to its other net
             r_n1, r_n2 = ctx.get_two_pin_nets(dc["reference"])
@@ -5106,7 +5109,7 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             # Check if an LED is on that net
             for oc in other_comps:
                 if (oc["type"] == "led" and _placed_with(ctx.comp_lookup[oc["reference"]], owner)
-                        and _is_one_part(ctx, oc["reference"])):
+                        and oc["reference"] not in mixed):
                     # Verify LED actually has a pin on other_net
                     led_n1, led_n2 = _led_channel_nets(ctx, oc["reference"], other_net)
                     if led_n1 != other_net and led_n2 != other_net:
@@ -5125,7 +5128,7 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             if "led_driver" in tc:
                 break
         if "led_driver" not in tc:
-            direct = _led_on_terminal(ctx, tc, emitter_led_only or load_net, high_side or bool(emitter_led_only))
+            direct = _led_on_terminal(ctx, tc, emitter_led_only or load_net, high_side or bool(emitter_led_only), mixed)
             if direct:
                 _credit_led_driver(ctx, tc, *direct)
 

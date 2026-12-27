@@ -194,8 +194,6 @@ class AnalysisContext:
         regulator_refs: Parts the regulator detector reported as a regulator of their own
             (not an IC that only contains one), filled by the schematic pipeline.
         charger_refs: Parts the battery-charger detector reported, filled by the pipeline.
-        mixed_refs: References that parts of different symbols or values share (``R?``). Built
-            by ``build_analysis_context``.
         parallel_group_cache: ``detector_helpers.parallel_groups`` results per part type.
 
     Methods:
@@ -225,7 +223,6 @@ class AnalysisContext:
     known_power_rails: set[str] = field(default_factory=set)
     ground_name_rails: frozenset = field(default_factory=frozenset, repr=False)
     ground_evidence: frozenset = field(default_factory=frozenset, repr=False)
-    mixed_refs: frozenset = field(default_factory=frozenset, repr=False)
     ref_pins: dict[str, dict[str, PinNetEntry]] = field(default_factory=dict)
     no_connects: list[dict] = field(default_factory=list)
     source: str = "unknown"
@@ -432,8 +429,6 @@ def build_analysis_context(components: list[dict], nets: dict[str, dict], lib_sy
     diagnostics: list = []
     comp_lookup, parsed_values = index_components(components, diagnostics)
     shared_refs = {ref for ref, n in Counter(c["reference"] for c in components).items() if n > 1}
-    kinds = {(c["reference"], c.get("lib_id"), c.get("value")) for c in components}
-    mixed_refs = frozenset(ref for ref, n in Counter(k[0] for k in kinds).items() if n > 1)
     rails = scan_power_rails(nets) if known_power_rails is None else known_power_rails
     ground_rails = frozenset(rails if known_power_rails is not None
                              else rails | power_symbol_com_nets(nets, comp_lookup))
@@ -443,7 +438,6 @@ def build_analysis_context(components: list[dict], nets: dict[str, dict], lib_sy
         ground_name_rails=ground_rails,
         ground_evidence=(ground_evidence_nets(nets, comp_lookup, shared_refs)
                          if known_power_rails is None else frozenset()),
-        mixed_refs=mixed_refs,
         ref_pins=index_ref_pins(pin_net),
         no_connects=no_connects if no_connects is not None else [],
         source=source,
