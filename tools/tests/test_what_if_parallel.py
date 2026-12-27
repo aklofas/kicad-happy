@@ -131,6 +131,22 @@ class WithheldGain(unittest.TestCase):
                     self.assertEqual(r.returncode, 0, r.stderr)
                     self.assertEqual("SPICE gain_dB" in r.stdout if text else "spice_delta" in r.stdout, shown,
                                      r.stdout)
+                    self.assertEqual(r.stderr.count("--spice shows no figures"), 0 if shown else 1, r.stderr)
+
+    @unittest.skipUnless(shutil.which("ngspice"), "ngspice not installed")
+    def test_spice_says_why_a_stage_gets_no_figures(self):
+        parts = {"feedback_capacitor": {"ref": "C1", "farads": 1e-10}, "input_resistor": {"ref": "R15", "ohms": 2e6}}
+        base = {**{k: v for k, v in self._stage("integrator").items() if k != "feedback_resistor"}, "value": "LM324",
+                "inverting_input_net": "FB", "non_inverting_input_net": "GND", "output_net": "OUT"}
+        for configuration, why in (("integrator", "no DC feedback"), ("compensator", "feedback network"),
+                                   ("transimpedance", "no current"), ("inverting", "other parts")):
+            with self.subTest(configuration=configuration):
+                r = _run("C1=1n", "--spice", "--offline", findings=[{**base, **parts, "configuration": configuration}])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("spice_delta", r.stdout)
+                (line,) = [ln for ln in r.stderr.splitlines() if "--spice shows no figures" in ln]
+                self.assertIn("U6", line)
+                self.assertIn(why, line)
 
     def test_a_tolerance_spreads_no_gain(self):
         r = _run("R15=1.5k+-5%", findings=[self._stage("inverting")])

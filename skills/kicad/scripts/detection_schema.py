@@ -643,6 +643,18 @@ def withholds_figure(det: dict, det_type: str) -> bool:
     return bool(fields) and all(det.get(f) is None for f in fields)
 
 
+def no_spice_figures_reason(det: dict) -> str:
+    """Why the SPICE testbench of an op-amp stage without a gain gives no figures of the stage's own."""
+    return {
+        "integrator": "its testbench has no DC feedback, so an input offset can drive the output to a supply rail",
+        "compensator": "its testbench does not simulate a compensator's feedback network",
+        "transimpedance": "its testbench feeds no current into the stage",
+        "transimpedance_or_buffer": "the analysis does not tell whether a current or a voltage drives it",
+        "comparator_or_open_loop": "the analysis finds no feedback to simulate",
+        "unknown": "the analysis does not tell how the stage is wired",
+    }.get(det.get("configuration"), "other parts than its two resistors set the gain")
+
+
 def recalc_derived(det: dict, det_type: str) -> None:
     """Recalculate all derived fields for a detection of the given type.
 

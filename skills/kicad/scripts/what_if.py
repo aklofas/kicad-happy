@@ -34,7 +34,7 @@ from kicad_core.render import fmt_g4, fmt_signed, severity_bucket
 from kicad_core.fileio import atomic_write_text, json_load
 from kicad_core.cli import add_only_deterministic_arg, add_output_arg, add_text_arg, utf8_text_stdout
 from analysis_cache import reviewed_overlay
-from detection_schema import withholds_figure
+from detection_schema import no_spice_figures_reason, withholds_figure
 from finding_schema import group_findings_by_detection_type, is_old_schema
 
 
@@ -468,6 +468,9 @@ def _run_spice_comparison(affected: list, patched_dets: list,
 
     for (det_type, idx, original_det, _matched), patched_det in zip(affected, patched_dets):
         if withholds_figure(original_det, det_type):
+            if det_type == "opamp_circuits":
+                print(f"Warning: --spice shows no figures for {_get_det_label(original_det, det_type)}: "
+                      f"{no_spice_figures_reason(original_det)}", file=sys.stderr)
             continue
         # One detection per run, so the first result is that detection's
         def _run_one(det):
