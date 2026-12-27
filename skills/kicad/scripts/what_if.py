@@ -309,7 +309,9 @@ def _warn_withheld_currents(affected: list) -> None:
 
 def _warn_feedback_paths(affected: list) -> None:
     """Say once per op-amp stage that a change to a part of its feedback path is not applied."""
-    for _, _, det, matched in affected:
+    for det_type, _, det, matched in affected:
+        if det_type != "opamp_circuits":
+            continue
         path = (det.get("feedback_resistor") or {}).get("path_components") or ()
         refs = [r for r in matched if r in path]
         if refs:

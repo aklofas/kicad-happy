@@ -652,7 +652,7 @@ def no_spice_figures_reason(det: dict) -> str:
         "transimpedance_or_buffer": "the analysis does not tell whether a current or a voltage drives it",
         "comparator_or_open_loop": "the analysis finds no feedback to simulate",
         "unknown": "the analysis does not tell how the stage is wired",
-    }.get(det.get("configuration"), "other parts than its two resistors set the gain")
+    }.get(det.get("configuration"), "its gain is adjustable or set by more parts than its two resistors")
 
 
 def recalc_derived(det: dict, det_type: str) -> None:

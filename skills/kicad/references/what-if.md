@@ -54,7 +54,7 @@ python3 what_if.py <input> [changes...] [options]
 
 | Flag | Description |
 |------|-------------|
-| `--spice` | Re-run SPICE simulations on each affected subcircuit, original and patched (requires ngspice; not with a sweep). An op-amp stage without a gain in the analysis gets none, with a warning that says why |
+| `--spice` | Re-run SPICE simulations, original and patched, on each affected subcircuit that has a testbench (requires ngspice; not with a sweep). An op-amp stage without a gain and a sense resistor without a current in the analysis are not simulated, each with a warning |
 | `--offline` | With `--spice`: part models from the project cache and the built-in table only, no distributor or datasheet lookup |
 | `--output FILE`, `-o FILE` | Write the patched analysis JSON to FILE (single changes only; for downstream EMC, thermal, or diff analysis) |
 | `--text` | Human-readable text output instead of JSON |

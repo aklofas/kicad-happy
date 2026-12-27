@@ -32,6 +32,13 @@ OPAMP = {"detector": "detect_opamp_circuits", "rule_id": "OA-DET", "reference": 
          "input_resistor": {"ref": "R15", "ohms": 3000.0}, "gain": -49.0, "gain_dB": 33.8,
          "components": ["U6"]}
 
+# a crystal circuit read from the IC's own crystal pins names its feedback resistor by reference only
+CRYSTAL = {"detector": "detect_crystal_circuits", "rule_id": "XL-DET", "reference": "U1", "value": "SC16IS752IPW",
+           "detection_id": "crystal_circuits:000000000005", "type": "ic_crystal_pins", "ic_reference": "U1",
+           "load_caps": [{"ref": "C1", "value": "36pF", "farads": 3.6e-11, "net": "XTAL1"},
+                         {"ref": "C2", "value": "36pF", "farads": 3.6e-11, "net": "XTAL2"}],
+           "feedback_resistor": "R5", "effective_load_pF": 21.0, "components": ["U1"]}
+
 
 def _run(*args, patched=False, findings=(DIVIDER, REGULATOR, OPAMP)):
     with tempfile.TemporaryDirectory() as tmp:
@@ -67,6 +74,14 @@ class FeedbackPath(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(r.stderr.count("the gain of U6 is not recomputed"), 1, r.stderr)
                 self.assertIn(f"R13 + R14; {refs}'s change is not applied there", r.stderr)
+
+    def test_a_crystal_record_names_its_resistor_only(self):
+        for change in ("C1=33p", "C1=33p+-5%", "C1=22p,33p"):
+            with self.subTest(change=change):
+                r = _run(change, findings=[CRYSTAL])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("feedback_resistor", r.stderr)
+                self.assertIn('"effective_load_pF"', r.stdout)
 
     def test_the_input_resistor_still_does(self):
         r = _run("R15=1.5k")
@@ -139,7 +154,7 @@ class WithheldGain(unittest.TestCase):
         base = {**{k: v for k, v in self._stage("integrator").items() if k != "feedback_resistor"}, "value": "LM324",
                 "inverting_input_net": "FB", "non_inverting_input_net": "GND", "output_net": "OUT"}
         for configuration, why in (("integrator", "no DC feedback"), ("compensator", "feedback network"),
-                                   ("transimpedance", "no current"), ("inverting", "other parts")):
+                                   ("transimpedance", "no current"), ("inverting", "adjustable or set by more parts")):
             with self.subTest(configuration=configuration):
                 r = _run("C1=1n", "--spice", "--offline", findings=[{**base, **parts, "configuration": configuration}])
                 self.assertEqual(r.returncode, 0, r.stderr)
