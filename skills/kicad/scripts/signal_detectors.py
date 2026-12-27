@@ -4874,7 +4874,7 @@ def postfilter_vd_and_dedup(voltage_dividers: list[dict], feedback_networks: lis
 def _is_one_part(ctx: AnalysisContext, ref: str) -> bool:
     """False when different parts share *ref* (D? on an LED and a zener): a net on it says nothing
     about which. Copies of one part, as in a sheet used several times, count as that part."""
-    return len({(c.get("lib_id"), c.get("value")) for c in ctx.components if c["reference"] == ref}) <= 1
+    return ref not in ctx.mixed_refs
 
 
 def _led_die_pin(name: str) -> tuple[str, str]:
