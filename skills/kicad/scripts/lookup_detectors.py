@@ -661,7 +661,9 @@ def detect_missing_required_components(ctx, power_regulators: list) -> list[dict
         l_specs = getattr(regulator, "inductor_range", None)
         if has_data(l_specs):
             sv = best(l_specs, min_confidence="medium")
-            if sv is not None and not reg.get("inductor"):
+            # sw_net without an inductor: one is drawn there but not fitted. Like an unfitted capacitor
+            # above, it is a part the schematic has.
+            if sv is not None and not reg.get("inductor") and not reg.get("sw_net"):
                 # Switching regulator with no detected inductor in topology.
                 rec_l = sv.typ if sv.typ is not None else (sv.min or sv.max)
                 rail_for_finding = output_rail or input_rail or "(unknown rail)"
