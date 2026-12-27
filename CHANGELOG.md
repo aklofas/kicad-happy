@@ -127,6 +127,7 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
 - ADP150 and ADP151 are recorded as LDOs also when their output net is not named like a power rail.
 - No output voltage is estimated from a feedback divider whose top resistor is on the net of a converter's switch pin, where the analyzer recognises that pin (`SW`, `LX`, `PH` and the like, not `VSW`), and a boost with such a divider no longer reports its switch node as its output. When the converter's inductor is not found and that net is named like a supply (`5V_SW`), the estimate stays. The divider is still listed in `feedback_divider`. The wiring itself is not reported as a finding.
 - When a regulator has several feedback pins or dividers, a resistor-capacitor compensation leg no longer decides which feedback pin is read, nor names a boost's output.
+- Regulator output estimates use the data sheet reference of MP1482 (0.923 V, was 0.8 V) and MP9486A (0.2 V, was a guess). AP63203 and AP63205 are read as fixed 3.3 V and 5 V parts, so their output voltage no longer depends on a feedback divider; a divider drawn on their FB pin is listed, not used. Other parts whose number starts with MP1 or AP632, except MP1584, AP63200 and AP63201, no longer take 0.8 V as a known reference: an estimate from their divider is marked heuristic. When a part's value is blank, an MPN the lookup can read decides before the symbol's name.
 
 ## v3.0.3 — 2026-12-19
 

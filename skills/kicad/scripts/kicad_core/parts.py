@@ -188,7 +188,9 @@ _REGULATOR_VREF: dict[str, float] = {
     "RT6150": 0.5,                                                # RT6150A/B VFB = 0.5V (DS6150A/B-06)
     "RT2875": 0.6,                                                # RT2875 VFB = 0.6V
     # MPS — split per DigiKey verification (was single 'MP2': 0.8)
-    "MP1": 0.8,                                                    # MP1584 VFB = 0.8V
+    "MP1482": 0.923,                                               # VFB = 0.923 V (MP1482 Rev. 1.31 p3)
+    "MP1584": 0.8,                                                 # VFB = 0.8 V (MP1584 Rev. 1.0 p3)
+    "MP9486A": 0.2,                                                # VFB = 0.2 V, thresholds 185 and 215 mV (MP9486A Rev. 1.1 p4, p13)
     "MP2307": 0.925,                                               # MP2307 VFB = 0.925V (DigiKey verified)
     "MP2315": 0.8,                                                 # MP2315 VFB = 0.8V
     "MP2338": 0.5,                                                 # MP2338 VFB = 0.5V (DigiKey verified)
@@ -206,7 +208,7 @@ _REGULATOR_VREF: dict[str, float] = {
     "MIC29": 1.24,                                                # MIC29150/29300 adj Vref = 1.24V
     # Diodes Inc — AP73 split (was 'AP73': 0.6, 'AP736': 0.8)
     "AP633": 0.8,                                                 # AP63356/AP63357 VFB = 0.8V
-    "AP632": 0.8,                                                 # AP63200/AP63203/AP63205 VFB = 0.8V
+    "AP63200": 0.8,    "AP63201": 0.8,                           # adjustable members, VFB = 800 mV (DS41326 Rev. 3-2 p5)
     "AP7335": 0.8,                                                # AP7335 adjustable VFB = 0.8V
     "AP7362": 0.6,     "AP7363": 0.6,                            # AP7362/63 adjustable VFB = 0.6V
     "AP7365": 0.8,     "AP7366": 0.8,                            # AP7365/66 adjustable VFB = 0.8V
@@ -244,7 +246,7 @@ _REGULATOR_VREF: dict[str, float] = {
     # REMOVED: LM78, LM79 — fixed-output only, suffix parser handles them
     # REMOVED: AP73 broad prefix — split into AP7335/AP7362/AP7363/AP7365/AP7366
     # REMOVED: AP736 broad prefix — split into AP7365/AP7366
-    # REMOVED: MP2 broad prefix — split into per-MPN entries
+    # REMOVED: MP1, MP2 broad prefixes — split into per-MPN entries
     # REMOVED: TPS7A broad prefix — split into per-sub-family entries
     # REMOVED: TPS56 broad prefix — split into per-sub-family entries
 }
@@ -291,7 +293,8 @@ def _regulator_candidates(value: str, lib_id: str, mpn: str) -> tuple[list[str],
     """The candidate names the Vref was taken from, and the lookup result.
 
     Value and lib_id part name come first; the MPN is consulted only when they
-    give nothing, or when it names a longer table key (RT6150 over RT6).
+    give nothing, when the value is blank (an MPN the lookup can read then outranks
+    the symbol), or when it names a longer table key (RT6150 over RT6).
     """
     value, lib_id, mpn = _strip_marks(value), _strip_marks(lib_id), _strip_marks(mpn)
     candidates = [value.upper()]
@@ -307,7 +310,7 @@ def _regulator_candidates(value: str, lib_id: str, mpn: str) -> tuple[list[str],
     if mpn:
         mpn_candidates = [mpn.upper()]
         mpn_result = _lookup_vref(mpn_candidates)
-        if result[0] is None:
+        if result[0] is None or (not value and mpn_result[0] is not None):
             return mpn_candidates, mpn_result
         if result[1] == "lookup" and mpn_result[1] == "lookup":
             keys = [_longest_vref_key(c) or "" for c in (candidates + mpn_candidates)]
@@ -322,8 +325,8 @@ def lookup_regulator_vref(value: str, lib_id: str, mpn: str = "") -> tuple[float
     Returns (vref, source) where source is "fixed_suffix" for a fixed-output
     part number, "lookup" for a table hit, or (None, "") if not found.  Tries
     the value field first (usually the part number), then the lib_id part name
-    after the colon; the MPN is consulted when neither gives an answer or when
-    it names a longer table key.
+    after the colon; the MPN is consulted when neither gives an answer, before the
+    lib_id when the value is blank, or when it names a longer table key.
     """
     return _regulator_candidates(value, lib_id, mpn)[1]
 
@@ -368,6 +371,7 @@ _FIXED_OUTPUT_PARTS: dict[str, float] = {
     "LMR36506RS3Q": 3.3,                                                 # LMR36506-Q1 SNVSB91C p3 device comparison table
     "LMR36506R3": 3.3, "LMR36506RF3": 3.3, "LMR36506R5": 5.0,            # LMR36506 SNVSBB6C p3 device comparison table
     "LMR50410Y3": 3.3, "LMR50410Y5": 5.0,                                # LMR50410-Q1 SLUSDW4A p3 device comparison table
+    "AP63203": 3.3, "AP63205": 5.0,                                      # DS41326 Rev. 3-2 p5, p12
 }
 # SPX1117M3-L-<volts with the point written as a dash>/TR: -1-5, -1-8, -2-5, -3-3, -5-0 (MaxLinear
 # SPX1117 Rev. 2.2.0 p3 ordering table); the bare SPX1117M3-L/TR is the adjustable part.
@@ -375,7 +379,7 @@ _SPX1117_CODE = re.compile(r"SPX1117[A-Z0-9]*-L-(1-5|1-8|2-5|3-3|5-0)(?!\d)")
 # any other -L-<d>-<d> is a fixed part of unknown voltage: it has no adjustable reference either
 _SPX1117_FIXED_NAME = re.compile(r"SPX1117[A-Z0-9]*-L-\d-\d")
 # Table keys that name a part only when no digit follows: LM3509 and LM35000 are not LM350.
-_WHOLE_NUMBER_KEYS = frozenset({"LM338", "LM350"})
+_WHOLE_NUMBER_KEYS = frozenset({"LM338", "LM350", "MP1482", "MP1584", "AP63200", "AP63201"})
 # Analog Devices fixed-output order codes with a one-digit voltage code (part-number prefix -> {code: Vout}):
 # LT8607EMSE-5 (LT8607 Rev. D p2), LT8609AEDDM-5 (LT8609 Rev. J p3), LT8610AEMSE-5 / LT8610ABEMSE-5
 # (LT8610A/LT8610AB Rev. C p2) are 5 V; LTC3620-1 is 1.1 V (LTC3620 Rev. A p1). LT8640-1 is adjustable.
