@@ -1917,6 +1917,9 @@ def detect_power_regulators(ctx: AnalysisContext, voltage_dividers: list[dict]) 
 # LTC7061; SW + BST + an inductor)
 _NON_REGULATOR_PREFIX = re.compile(r"(dac\d|epc23\d|ncp8115\d|adp311\d|ltc706\d)")
 
+# The ADP150 and ADP151 LDOs, not a longer number (ADP1500)
+_ADP150_NAME = re.compile(r"(?<![a-z0-9])adp15[01](?!\d)")
+
 # A GPIO on a port other than H (PA0, PB12). On a part with such pins, PH0/PH1 are port H GPIOs,
 # not switch pins. H is left out because a multi-phase regulator's PH1/PH2 would match it.
 _GPIO_PORT_PIN = re.compile(r"^P[A-GI-K]\d{1,2}$")
@@ -2174,6 +2177,7 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
                        "axp", "mt36", "pmic", "dd40", "ip51",
                        )
     has_reg_keyword = (any(k in lib_val_lower for k in reg_lib_keywords) or
+                      bool(_ADP150_NAME.search(_part_text)) or
                       any(k in desc_lower for k in ("regulator", "ldo", "vreg",
                                                     "voltage regulator")))
 
