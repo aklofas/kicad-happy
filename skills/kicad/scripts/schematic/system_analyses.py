@@ -19,6 +19,7 @@ from pathlib import (
 )
 from kicad_core.netnames import (
     _clean_hierarchical_name,
+    is_vss_name,
 )
 from schematic.net_analysis import (
     _estimate_rail_voltage,
@@ -813,6 +814,86 @@ _DERATING_PROFILES = {
 }
 
 
+# A pin that may set its net's voltage although it is typed passive or bidirectional: a converter's
+# or reference's output, a shunt regulator's cathode, a supply pin (V+, VCC, 3V3). VBUS and IN are left
+# out: they often only sense.
+_DRIVING_PIN = re.compile(r"OUT|^VO\d*$|^(?:K|C|CATHODE|KATHODE)\d*$|^SW|^LX|^[ADP]?V(?:IN|CC|DD)"
+                          r"|^V(?:S|SYS|BAT|M|MOT|PP|\+)$|^\+?\d+(?:\.\d+)?V\d*$")
+_DRIVING_PIN_TYPES = frozenset({"output", "power_out", "power_in", "open_collector", "open_emitter"})
+
+
+def _only_divider_sets(ctx: AnalysisContext, vd: dict) -> bool:
+    """True when nothing on the divider's tap but its own arms can set the tap's voltage: the other
+    fitted parts are capacitors, test points, reading IC pins and resistors of at least ten times
+    the top arm. A supply pin, connector, diode, switch or transistor there may be a stronger driver,
+    and the "tap" then a rail with a bleeder."""
+    arms = {ref for arm in (vd["r_top"], vd["r_bottom"]) for ref in arm.get("parallel_refs") or (arm["ref"],)}
+    for p in ctx.nets.get(vd["mid_net"], {}).get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"]) or {}
+        if p["component"] in arms or not is_fitted(comp):
+            continue
+        ctype = comp.get("type")
+        if ctype == "ic":
+            if (str(p.get("pin_type") or "").split("+")[0] in _DRIVING_PIN_TYPES
+                    or _DRIVING_PIN.search((p.get("pin_name") or "").upper())):
+                return False
+        elif ctype == "resistor":
+            if (ctx.parsed_values.get(p["component"]) or 0) < 10 * vd["r_top"]["ohms"]:
+                return False
+        elif ctype not in ("capacitor", "test_point"):
+            return False
+    return True
+
+
+def _is_source_net(ctx: AnalysisContext, net: str) -> bool:
+    """A net that brings a voltage from elsewhere (a supply, a connector, another sheet, an output
+    pin), not the node between a resistor and the LED or transistor it feeds."""
+    info = ctx.nets.get(net) or {}
+    pins = [((ctx.comp_lookup.get(p["component"]) or {}).get("type"), str(p.get("pin_type") or "").split("+")[0])
+            for p in info.get("pins", [])]
+    if any(ctype in ("led", "diode", "transistor") for ctype, _ in pins):
+        return False
+    return (ctx.is_power_net(net) or any(lb.get("type") in ("global_label", "hierarchical_label")
+                                         for lb in info.get("labels") or [])
+            or any(ctype == "connector" or ptype in ("output", "power_out") for ctype, ptype in pins))
+
+
+def _top_may_be_a_tap(ctx: AnalysisContext, vd: dict, regulated: set) -> bool:
+    """True when the divider's top net has a further path to ground, through a diode or up to two
+    resistors, and no power symbol or regulator (*regulated*: their output nets) supplies it: it may be
+    the sense tap of the net *vd* takes for a tap, a rail with a bleeder. A voltage in its name or in the
+    project config does not tell: 24V_Vsens is a tap."""
+    if vd["top_net"] in ctx.known_power_rails or vd["top_net"] in regulated:
+        return False
+
+    def to_ground(net, kinds, steps):
+        for p in ctx.nets.get(net, {}).get("pins", []):
+            comp = ctx.comp_lookup.get(p["component"]) or {}
+            if comp.get("type") not in kinds or not is_fitted(comp):
+                continue
+            for other in ctx.get_two_pin_nets(p["component"]):
+                if other and other not in (net, vd["mid_net"]) and (
+                        ctx.is_ground(other) or steps > 1 and to_ground(other, ("resistor",), steps - 1)):
+                    return True
+        return False
+
+    return to_ground(vd["top_net"], ("resistor", "diode"), 2)
+
+
+def _divider_taps(ctx: AnalysisContext, signal_analysis: dict) -> dict[str, dict]:
+    """``{net: divider}`` for the taps whose voltage is the divider's top net times its ratio, whatever
+    the tap is called (24V_Vsens is the sense tap of a 24 V rail). A net that a regulator or a power
+    symbol supplies is a rail, and so is one that something else may drive. When the top net may
+    itself be a tap (a rail with a bleeder beside its sense divider looks the same from both ends),
+    neither end is known to be the source; no returned tap has another one as its top net."""
+    regulated = {reg.get("output_rail") for reg in signal_analysis.get("power_regulators", [])}
+    taps = {vd["mid_net"]: vd for vd in signal_analysis.get("voltage_dividers", [])
+            if vd["mid_net"] not in regulated and vd["mid_net"] not in ctx.known_power_rails
+            and _only_divider_sets(ctx, vd)}
+    return {net: vd for net, vd in taps.items()
+            if vd["top_net"] not in taps and not _top_may_be_a_tap(ctx, vd, regulated)}
+
+
 def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
                              project_dir: str | None = None,
                              derating_profile: str = "commercial") -> list[dict]:
@@ -853,17 +934,52 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
             return "ceramic"
         return "unknown"
 
+    taps = _divider_taps(ctx, signal_analysis)
+
     def _estimated_rail_voltage(net_name):
-        for reg in signal_analysis.get("power_regulators", []):
-            if reg.get("output_rail") == net_name:
-                v = reg.get("estimated_vout")
-                if v:
-                    return v
+        tap = taps.get(net_name)
+        if tap and _vss_feed_voltage(tap["bottom_net"]) is None:
+            v = _get_rail_voltage(tap["top_net"])
+            if v is not None:
+                share = round(v * tap["ratio"], 6)
+                named = _estimate_rail_voltage(net_name)
+                # A load holds a net well below its share: a 5 V supply behind a dropping resistor.
+                if named is None or abs(share) <= 1.15 * abs(named):
+                    return share
+            elif _is_source_net(ctx, tap["top_net"]):
+                return None     # a share of a voltage nobody states
         v = ctx.rail_by_net.get(net_name)
-        return v if v is not None else _estimate_rail_voltage(net_name)
+        if v is not None:
+            return v
+        for reg in signal_analysis.get("power_regulators", []):
+            if reg.get("output_rail") == net_name and reg.get("estimated_vout"):
+                return reg["estimated_vout"]
+        return _estimate_rail_voltage(net_name)
 
     def _get_rail_voltage(net_name):
         return ctx.rail_voltage_or(net_name, _estimated_rail_voltage)
+
+    def _vss_feed_voltage(net_name):
+        """The negative rail a VSS-family net without a voltage of its own (AVSS, VSSA) is fed from
+        through an inductor, a ferrite or a filter resistor (up to 100 ohm), else None. A net that
+        such a part also ties to ground is ground."""
+        if not is_vss_name(net_name) or _estimate_rail_voltage(net_name) is not None:
+            return None
+        feed = None
+        for p in nets.get(net_name, {}).get("pins", []):
+            comp = ctx.comp_lookup.get(p["component"]) or {}
+            ohms = ctx.parsed_values.get(p["component"])
+            if (not is_fitted(comp) or comp.get("type") not in ("resistor", "inductor", "ferrite_bead")
+                    or comp["type"] == "resistor" and (ohms is None or ohms > 100)):
+                continue
+            for other in ctx.get_two_pin_nets(p["component"]):
+                if not other or other == net_name or other in taps:
+                    continue
+                if is_ground(other) and not is_vss_name(other):
+                    return None
+                if feed is None and vss_fed_from_negative_rail(ctx, net_name, ctx.rail_voltage(other)):
+                    feed = ctx.rail_voltage(other)
+        return feed
 
     def _find_power_net(ref):
         n1, _ = pin_net.get((ref, "1"), (None, None))
@@ -937,6 +1053,8 @@ def analyze_voltage_derating(ctx: AnalysisContext, signal_analysis: dict,
         v_other = (_get_rail_voltage(other_rail)
                    if v_rail is not None and not gnd_net and other_rail
                    and other_rail != pwr_net and is_power_net(other_rail) else None)
+        if v_other is None and v_rail is not None and other_rail != pwr_net:
+            v_other = _vss_feed_voltage(other_rail)
         if v_other is None:
             other_rail = None
         else:
