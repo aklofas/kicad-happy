@@ -115,17 +115,18 @@ _IPC2152_1OZ_10C = {
 }
 
 
-def _reg_iout(reg: dict) -> float:
-    return (reg.get('estimated_iout_A')
-            or (reg.get('power_dissipation') or {}).get('estimated_iout_A')
-            or 0)
+def _rail_load_a(schematic: dict, rail: str) -> float:
+    """The rail's power-budget load. The regulator detector's own output current is sized
+    from output capacitance, which says nothing about the load, so it is not used here."""
+    rails = (schematic.get('power_budget') or {}).get('rails') or {}
+    return ((rails.get(rail) or {}).get('estimated_load_mA') or 0) / 1000.0
 
 
-def _reg_iin(reg: dict) -> float:
-    """Estimated input current of a regulator: its output current for a linear regulator,
+def _reg_iin(reg: dict, schematic: dict) -> float:
+    """Estimated input current of a regulator: its output load for a linear regulator,
     Iout * |Vout| / (Vin * efficiency) for a switcher whose estimate carries them. Vout is
     read from the output rail's name when the name carries a voltage."""
-    iout = _reg_iout(reg)
+    iout = _rail_load_a(schematic, reg.get('output_rail', ''))
     pd = reg.get('power_dissipation') or {}
     vin, vout, eff = pd.get('vin_estimated_V'), pd.get('vout_V'), pd.get('efficiency_assumed')
     vout = _parse_voltage_from_name(reg.get('output_rail', '')) or vout
@@ -300,7 +301,7 @@ def check_connector_current(schematic: dict, pcb: dict | None, recorder=None) ->
             if voltage is None:
                 continue
             fed = [reg for reg in regulators if reg.get('input_rail') == net_name]
-            total_current = sum(_reg_iin(reg) for reg in fed)
+            total_current = sum(_reg_iin(reg, schematic) for reg in fed)
             if total_current <= 0:
                 continue
             # The routed connector-to-regulator path when it was measured, else the
@@ -321,8 +322,8 @@ def check_connector_current(schematic: dict, pcb: dict | None, recorder=None) ->
                     summary=f'Connector {ref}: trace on {net_name} too narrow for ~{total_current:.1f}A (est.)',
                     description=(
                         f'Power net {net_name} at connector {ref} carries an estimated '
-                        f'{total_current:.1f}A into the regulators it feeds (from their '
-                        f'output capacitance), but the narrowest trace {where} is {trace_w:.2f}mm. '
+                        f'{total_current:.1f}A into the regulators it feeds (from the '
+                        f'power budget), but the narrowest trace {where} is {trace_w:.2f}mm. '
                         f'IPC-2152 recommends >= {min_w:.2f}mm (1oz Cu, 10C rise).'
                     ),
                     severity='warning', confidence='heuristic', evidence_source='topology',
@@ -972,6 +973,21 @@ def check_return_path_enhanced(schematic, pcb, recorder=None):
 # TW-001: Trace width validation
 # ---------------------------------------------------------------------------
 
+def _pour_carries_net(pcb: dict, net_name: str) -> bool:
+    """True when at least half of the net's footprints have their origin inside the bounding box
+    of one of its filled pours, on any layer; a pour at only a few parts leaves the current in
+    the tracks. A bounding box can overstate an L-shaped or split pour."""
+    boxes = [z['filled_bbox'] for z in pcb.get('zones') or []
+             if z.get('net_name') == net_name and z.get('filled_bbox') and not z.get('is_keepout')]
+    if not boxes:
+        return False
+    parts = [fp for fp in pcb.get('footprints') or []
+             if any(e.get('net') == net_name for e in (fp.get('pad_nets') or {}).values())]
+    reached = sum(any(b[0] <= fp.get('x', 0) <= b[2] and b[1] <= fp.get('y', 0) <= b[3] for b in boxes)
+                  for fp in parts)
+    return bool(parts) and 2 * reached >= len(parts)
+
+
 def check_trace_width_power(schematic, pcb, recorder=None):
     """TW-001: Check all power net trace widths against IPC-2152."""
     findings = []
@@ -985,29 +1001,21 @@ def check_trace_width_power(schematic, pcb, recorder=None):
     net_id_map = _build_net_id_map(pcb)
     regulators = [f for f in schematic.get('findings', [])
                   if f.get('detector') == 'detect_power_regulators']
+    # A regulator's own current figure is sized from its output capacitance. The power budget
+    # is no better against such a rail's narrowest track, which is mostly a spur.
+    sized_from_caps = {reg.get('output_rail') for reg in regulators
+                       if (reg.get('power_dissipation') or {}).get('estimated_iout_A')}
     net_current = {}
-    unestimated = []
     for reg in regulators:
-        output_rail = reg.get('output_rail', '')
-        iout = _reg_iout(reg)
-        if output_rail and iout > 0:
-            net_current[output_rail] = max(net_current.get(output_rail, 0), iout)
-        elif output_rail:
-            unestimated.append(output_rail)
-        input_rail = reg.get('input_rail', '')
-        iin = _reg_iin(reg)
-        if input_rail and iin > 0:
-            net_current[input_rail] = net_current.get(input_rail, 0) + iin
-    # a regulator without an estimate carries its output rail's power-budget load
-    budget_rails = (schematic.get('power_budget') or {}).get('rails') or {}
-    from_budget = set()
-    for rail in unestimated:
-        load = ((budget_rails.get(rail) or {}).get('estimated_load_mA') or 0) / 1000.0
-        if load > net_current.get(rail, 0):
+        rail = reg.get('output_rail', '')
+        load = _rail_load_a(schematic, rail)
+        if (rail and rail not in sized_from_caps and load > 0
+                and not _pour_carries_net(pcb, rail)):
             net_current[rail] = load
-            from_budget.add(rail)
     if not net_current:
-        _record(recorder, 'TW-001', False, 'no power regulator current estimates in schematic analysis', 0, findings)
+        _record(recorder, 'TW-001', False,
+                'no regulator rail with a power-budget load to judge (a rail whose current '
+                'is sized from output capacitance or runs in a filled pour is left out)', 0, findings)
         return findings
     net_min_width = {}
     for seg in segments:
@@ -1027,7 +1035,7 @@ def check_trace_width_power(schematic, pcb, recorder=None):
                 detector='check_trace_width_power', rule_id='TW-001',
                 category='current_capacity',
                 summary=f'Power net {net_name}: trace {trace_w:.2f}mm too narrow for ~{current:.1f}A (est.)',
-                description=f'Power net {net_name} carries ~{current:.1f}A (estimated from {"the power budget" if net_name in from_budget else "regulator output capacitance"}) but narrowest trace is {trace_w:.2f}mm. IPC-2152 recommends >= {min_w:.2f}mm.',
+                description=f'Power net {net_name} carries ~{current:.1f}A (estimated from the power budget) but narrowest trace is {trace_w:.2f}mm. IPC-2152 recommends >= {min_w:.2f}mm.',
                 severity='warning', confidence='heuristic', evidence_source='topology',
                 nets=[net_name],
                 recommendation=f'Widen {net_name} traces to >= {min_w:.1f}mm or use copper pour.',

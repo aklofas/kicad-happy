@@ -3760,9 +3760,9 @@ def check_pdn_impedance(pcb: Optional[Dict],
 
     Args:
         pdn_transient_a: Transient current override (Amps), typically from
-            project config (``project.pdn_transient_current_a``). Takes
-            priority over the power-budget-derived estimate and the 0.5A
-            default.
+            project config (``project.pdn_transient_current_a``), in place of
+            the 0.5A default. With it, a regulator whose load is only sized
+            from output capacitance is judged too; without it, skipped.
     """
     # EQ-041: Z_pdn(f) vs Z_target = V×ripple%/(0.5×I_transient)
     findings = []
@@ -3808,15 +3808,13 @@ def check_pdn_impedance(pcb: Optional[Dict],
         if not cap_models:
             continue
 
-        # Estimate transient current: config override > twice the regulator's
-        # estimated output current (sized from its output capacitance)
-        # > 0.5A default (the default is used as-is, not doubled).
-        pdiss = reg.get('power_dissipation', {})
-        i_out = pdiss.get('estimated_iout_A')
+        # Transient current: config override > 0.5A default. A regulator whose only load
+        # figure is sized from its output capacitance is skipped: more capacitance would
+        # raise the assumed transient and lower the target it is judged against.
         if pdn_transient_a:
             i_transient, transient_source = pdn_transient_a, 'config'
-        elif i_out and i_out > 0:
-            i_transient, transient_source = min(i_out * 2, 5.0), 'output_cap_proxy'
+        elif (reg.get('power_dissipation') or {}).get('estimated_iout_A'):
+            continue
         else:
             i_transient, transient_source = 0.5, 'default'
 

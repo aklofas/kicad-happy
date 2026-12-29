@@ -163,6 +163,8 @@ The analyzer reports each power and ground net's narrowest and widest track in a
 
 Widths are from the IPC-2221 formula in standards-compliance.md for an isolated trace in still air. Internal layers carry ~50% of external layer current. The TW-001 check uses its own width table (`_IPC2152_1OZ_10C` in `cross_analysis.py`) with no cited source. Up to 10A it is wider than these values (3.5mm at 5A, 9.0mm at 10A), but it stops at 9.0mm, so above about 12A its recommended width is narrower than the IPC-2221 width.
 
+TW-001 judges a regulator's output rail by its power-budget load; an input rail is judged only when it is also another regulator's output. It does not judge a rail whose regulator current is only estimated from its output capacitance (that figure says nothing about the load), nor a rail when at least half of its parts have their origin inside the bounding box of one of its filled pours (the current is then taken to run in the pour, and the narrowest track to be a branch). A bounding box can overstate an L-shaped or split pour, so such a pour can take a rail out of the check without reaching those parts. CC-001 also uses the power-budget load of the regulators a connector feeds. Check the supply path of a rail left out by hand: a thin track between the regulator and its loads or its pour is not reported.
+
 #### Voltage Derating
 
 Cross-reference capacitor voltage ratings (from schematic Value field) against the power rail they connect to:

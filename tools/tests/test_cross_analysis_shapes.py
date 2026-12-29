@@ -166,11 +166,11 @@ class Shapes(unittest.TestCase):
         self.assertEqual(out[0]["recommendation"], "Add 1 more 100nF caps on +3V3.")
 
     @staticmethod
-    def _sch(iout, in_rail, out_rail, connector=None):
+    def _sch(load_a, in_rail, out_rail, connector=None):
         comps = [{"reference": connector, "type": "connector"}] if connector else []
         return {"components": comps, "findings": [{
-            "detector": "detect_power_regulators", "input_rail": in_rail, "output_rail": out_rail,
-            "power_dissipation": {"estimated_iout_A": iout}}]}
+            "detector": "detect_power_regulators", "input_rail": in_rail, "output_rail": out_rail}],
+            "power_budget": {"rails": {out_rail: {"estimated_load_mA": load_a * 1000}}}}
 
     @staticmethod
     def _pcb(width, net, footprints=()):
@@ -187,22 +187,54 @@ class Shapes(unittest.TestCase):
         self.assertEqual([f["rule_id"] for f in fired], ["TW-001"])
         self.assertEqual(ca.check_trace_width_power(sch, self._pcb(0.4, "+3V3")), [])
 
-    def test_tw001_falls_back_to_the_rail_power_budget(self):
-        sch = self._sch(None, "VBUS", "+3V3")
-        del sch["findings"][0]["power_dissipation"]
-        self.assertEqual(ca.check_trace_width_power(sch, self._pcb(0.1, "+3V3")), [])
-        sch["power_budget"] = {"rails": {"+3V3": {"estimated_load_mA": 900}}}
+    def test_tw001_names_the_power_budget(self):
+        sch = self._sch(0.9, "VBUS", "+3V3")
         out = ca.check_trace_width_power(sch, self._pcb(0.1, "+3V3"))
         self.assertEqual([f["rule_id"] for f in out], ["TW-001"])
         self.assertIn("estimated from the power budget", out[0]["description"])
-        self.assertEqual(ca.check_trace_width_power(sch, self._pcb(0.4, "+3V3")), [])
+        del sch["power_budget"]
+        self.assertEqual(ca.check_trace_width_power(sch, self._pcb(0.1, "+3V3")), [])
 
-    def test_tw001_regulator_estimate_wins_over_the_power_budget(self):
+    def test_tw001_leaves_out_a_rail_sized_from_output_capacitance(self):
         sch = self._sch(0.9, "VBUS", "+3V3")
-        sch["power_budget"] = {"rails": {"+3V3": {"estimated_load_mA": 50}}}
-        out = ca.check_trace_width_power(sch, self._pcb(0.3, "+3V3"))
-        self.assertEqual([f["rule_id"] for f in out], ["TW-001"])
-        self.assertIn("regulator output capacitance", out[0]["description"])
+        self.assertEqual(len(ca.check_trace_width_power(sch, self._pcb(0.1, "+3V3"))), 1)
+        rec = []
+
+        class R:
+            def record(self, check, ran, reason, items, n):
+                rec.append((check, ran, reason))
+        sch["findings"][0]["power_dissipation"] = {"estimated_iout_A": 2.0}
+        self.assertEqual(ca.check_trace_width_power(sch, self._pcb(0.1, "+3V3"), recorder=R()), [])
+        self.assertEqual(rec[0][:2], ("TW-001", False))
+        self.assertIn("output capacitance", rec[0][2])
+        # another rail with a budget load is still judged
+        sch["findings"].append({"detector": "detect_power_regulators",
+                                "input_rail": "VBUS", "output_rail": "+5V"})
+        sch["power_budget"]["rails"]["+5V"] = {"estimated_load_mA": 900}
+        out = ca.check_trace_width_power(sch, self._pcb(0.1, "+5V"))
+        self.assertEqual([f["nets"] for f in out], [["+5V"]])
+
+    def test_tw001_leaves_out_a_net_carried_by_a_filled_pour(self):
+        sch = self._sch(0.9, "VBUS", "+3V3")
+        parts = [{"reference": f"U{i}", "x": 10 * i, "y": 5, "pad_nets": {"1": {"net": "+3V3"}}}
+                 for i in range(1, 5)]
+        parts.append({"reference": "J9", "x": 500, "y": 5, "pad_nets": {"1": {"net": "GND"}}})
+        pcb = self._pcb(0.1, "+3V3", parts)
+
+        def fired(*zones):
+            pcb["zones"] = list(zones)
+            return len(ca.check_trace_width_power(sch, pcb))
+
+        def zone(x2, **kw):
+            return {"net_name": "+3V3", "filled_area_mm2": 100.0, "filled_bbox": [0, 0, x2, 10], **kw}
+        self.assertEqual(fired(), 1)
+        self.assertEqual(fired(zone(45)), 0)
+        self.assertEqual(fired(zone(25)), 0)      # two of the net's four parts
+        self.assertEqual(fired(zone(15)), 1)      # an island at one part
+        self.assertEqual(fired(zone(15), {**zone(0), "filled_bbox": [35, 0, 45, 10]}), 0)
+        self.assertEqual(fired(zone(45, net_name="GND")), 1)
+        self.assertEqual(fired(zone(45, is_keepout=True)), 1)
+        self.assertEqual(fired({"net_name": "+3V3", "outline_bbox": [0, 0, 45, 10]}), 1)   # not filled
 
     _CONN = {"reference": "J1", "courtyard": {"min_x": 0, "min_y": 0, "max_x": 5, "max_y": 5},
              "pad_nets": {"1": {"net": "+24V"}, "2": {"net": "+24V"},
@@ -216,7 +248,7 @@ class Shapes(unittest.TestCase):
         self.assertEqual([f["rule_id"] for f in out], ["CC-001"])
         self.assertEqual(out[0]["nets"], ["+24V"])
         self.assertIn("~2.1A (est.)", out[0]["summary"])
-        self.assertIn("output capacitance", out[0]["description"])
+        self.assertIn("from the power budget", out[0]["description"])
         self.assertIn("narrowest trace leaving the connector is 0.25mm", out[0]["description"])
 
     def test_cc001_measures_the_connector_to_regulator_path(self):
@@ -248,23 +280,35 @@ class Shapes(unittest.TestCase):
         pcb["tracks"]["segments"][0].update(x1=10, y1=10, x2=30, y2=10)
         self.assertEqual(ca.check_connector_current(sch, pcb), [])
 
+    def test_cc001_ignores_a_current_sized_from_output_capacitance(self):
+        sch = self._sch(0.1, "+24V", "+5V", connector="J1")
+        sch["findings"][0]["power_dissipation"] = {"estimated_iout_A": 2.0}
+        pcb = self._pcb(0.25, "+24V", [self._CONN])
+        pcb["tracks"]["segments"][0].update(x1=1, y1=1, x2=30, y2=1)
+        self.assertEqual(ca.check_connector_current(sch, pcb), [])
+        sch["power_budget"]["rails"]["+5V"]["estimated_load_mA"] = 2100
+        self.assertIn("~2.1A (est.)", ca.check_connector_current(sch, pcb)[0]["summary"])
+        del sch["power_budget"]
+        self.assertEqual(ca.check_connector_current(sch, pcb), [])
+
     def test_regulator_input_current(self):
+        sch = {"power_budget": {"rails": {n: {"estimated_load_mA": mA} for n, mA in (
+            ("+3V3", 1000), ("+5V", 2000), ("VOUT", 2000))}}}
+        # The regulator's own figure, sized from its output capacitance, is not read.
         ldo = {"output_rail": "+3V3", "power_dissipation": {
-            "estimated_iout_A": 1.0, "vin_estimated_V": 5.0, "vout_V": 3.3}}
-        self.assertEqual(ca._reg_iin(ldo), 1.0)
+            "estimated_iout_A": 0.3, "vin_estimated_V": 5.0, "vout_V": 3.3}}
+        self.assertEqual(ca._reg_iin(ldo, sch), 1.0)
         # 2.0 A out at +5V from 24 V at 85 %: 2 * 5 / (24 * 0.85) = 0.49 A in.
         buck = {"output_rail": "+5V", "power_dissipation": {
-            "estimated_iout_A": 2.0, "vin_estimated_V": 24.0, "vout_V": 2.0,
+            "estimated_iout_A": 0.3, "vin_estimated_V": 24.0, "vout_V": 2.0,
             "efficiency_assumed": 0.85}}
-        self.assertAlmostEqual(ca._reg_iin(buck), 2.0 * 5 / (24 * 0.85))   # Vout from the rail name
-        self.assertEqual(round(ca._reg_iin(buck), 2), 0.49)
+        self.assertAlmostEqual(ca._reg_iin(buck, sch), 2.0 * 5 / (24 * 0.85))   # Vout from the rail name
+        self.assertEqual(round(ca._reg_iin(buck, sch), 2), 0.49)
         buck["output_rail"] = "VOUT"
-        self.assertAlmostEqual(ca._reg_iin(buck), 2.0 * 2.0 / (24 * 0.85))
+        self.assertAlmostEqual(ca._reg_iin(buck, sch), 2.0 * 2.0 / (24 * 0.85))
 
-    def test_tw001_input_rail_carries_input_current(self):
+    def test_tw001_judges_the_output_rail_not_the_input_rail(self):
         sch = self._sch(2.0, "+24V", "+5V")
-        sch["findings"][0]["power_dissipation"].update(
-            vin_estimated_V=24.0, vout_V=5.0, efficiency_assumed=0.85)
         self.assertEqual(ca.check_trace_width_power(sch, self._pcb(0.25, "+24V")), [])
         out = ca.check_trace_width_power(sch, self._pcb(0.25, "+5V"))
         self.assertEqual([f["summary"] for f in out],

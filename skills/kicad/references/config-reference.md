@@ -58,7 +58,7 @@ Document metadata. Consumed by analyzers for report context.
 | `ambient_temperature_c` | number | Ambient temperature for thermal analysis (default: `25`) |
 | `emc_standard` | string | EMC standard: `"fcc-class-b"`, `"fcc-class-a"`, `"cispr-class-a"`, `"cispr-class-b"` |
 | `compliance_market` | string | Same as `market`; used by the EMC analyzer |
-| `pdn_transient_current_a` | number | Transient load current in Amps for PD-001 PDN target-impedance calculation; overrides the power-budget-derived estimate and the 0.5A default |
+| `pdn_transient_current_a` | number | Transient load current in Amps for PD-001 PDN target-impedance calculation; replaces the 0.5A default, and makes the check judge regulators whose current is only a guess from output capacitance, which it skips otherwise |
 
 ---
 

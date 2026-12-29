@@ -246,24 +246,28 @@ class Pd004(unittest.TestCase):
 
 
 class Pd001TransientSource(unittest.TestCase):
-    """The transient current derived from the regulator's estimated output current names that
-    estimate (sized from the output capacitance), not the power budget."""
+    """A regulator whose only load figure is sized from its output capacitance is judged only
+    when the project gives a transient current; any other regulator takes the default."""
 
-    def _pd001(self, **kw):
+    def _pd001(self, transient=None, **kw):
         reg = _reg("U1", "+5V", 5.0, topo="ldo", caps=[("C1", 10e-6)])
         reg.update(kw)
         peak = [{"freq_hz": 1e6, "freq_mhz": 1.0, "impedance_ohm": 10.0, "exceeds_target": True}]
         with mock.patch.object(er, "find_anti_resonances", side_effect=lambda sweep, z_target=None: peak):
-            found = er.check_pdn_impedance(None, {"findings": [reg]}, spice_backend=None)
-        (pd001,) = [f for f in found if f["rule_id"] == "PD-001"]
-        return pd001
+            return er.check_pdn_impedance(None, {"findings": [reg]}, spice_backend=None,
+                                          pdn_transient_a=transient)
 
-    def test_derived_current_says_output_cap_proxy(self):
-        f = self._pd001(power_dissipation={"estimated_iout_A": 0.1})
-        self.assertEqual((f["transient_a"], f["transient_source"]), (0.2, "output_cap_proxy"))
+    def test_a_current_sized_from_output_capacitance_is_not_judged(self):
+        self.assertEqual(self._pd001(power_dissipation={"estimated_iout_A": 0.1}), [])
+
+    def test_the_project_transient_judges_every_regulator(self):
+        (f,) = self._pd001(transient=1.5, power_dissipation={"estimated_iout_A": 0.1})
+        self.assertEqual((f["rule_id"], f["transient_a"], f["transient_source"]),
+                         ("PD-001", 1.5, "config"))
 
     def test_no_estimate_keeps_the_default(self):
-        f = self._pd001()
+        (f,) = self._pd001()
+        self.assertEqual(f["rule_id"], "PD-001")
         self.assertEqual((f["transient_a"], f["transient_source"]), (0.5, "default"))
 
 

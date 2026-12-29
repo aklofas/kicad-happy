@@ -275,7 +275,7 @@ Source: Goldfarb, E. & Pucha, R. "Modeling Via Grounds in Microstrip." IEEE Micr
 
 ### PD-001: PDN anti-resonance exceeds target
 - **Severity:** error when an anti-resonance peak exceeding the target impedance occurs at or below 200 MHz (`PDN_RELEVANT_FMAX_HZ`); info when all exceeding peaks lie above that frequency band (listed under `out_of_band_peaks`)
-- **Threshold:** Parallel capacitor network impedance exceeds Z_target = V × 5% / (0.5 × I_transient) at any anti-resonance peak, where I_transient defaults to 2× the regulator's estimated output current (capped at 5 A), or 0.5 A if regulator current is unavailable. When set in `.kicad-happy.json`, `project.pdn_transient_current_a` overrides the default. Capacitances are reported in engineering units (µF, nF, pF).
+- **Threshold:** Parallel capacitor network impedance exceeds Z_target = V × 5% / (0.5 × I_transient) at any anti-resonance peak, where I_transient is 0.5 A. A regulator whose current is only estimated from its output capacitance is skipped (PD-001 and PD-002): that figure says nothing about its load, and more capacitance would tighten the target. When set in `.kicad-happy.json`, `project.pdn_transient_current_a` is used instead, and these regulators are judged too. A regulator with no known output voltage, or with no output capacitor of known value and package, is never judged. Capacitances are reported in engineering units (µF, nF, pF).
 - **Rationale:** Anti-resonance peaks between capacitors of different values create impedance spikes that can cause voltage ripple exceeding spec.
 - **Source:** Bogatin, *Signal and Power Integrity — Simplified*, Ch. 10.
 
