@@ -293,12 +293,149 @@ class ModuleIoLevels(unittest.TestCase):
                 self.assertEqual(vd._module_io_level({"value": value, "lib_id": lib_id}), level)
 
     def test_board_names_outside_the_table(self):
-        for value in ("Pro Micro", "Arduino_Nano_ESP32", "ESP32-DevKitC"):
+        for value in ("Pro Micro", "Arduino_Nano_ESP32"):
             with self.subTest(value=value):
                 self.assertIsNone(vd._module_io_level({"value": value, "lib_id": ""}))
         # The Value names the board: another board drawn on the UNO symbol is not an UNO.
         self.assertIsNone(vd._module_io_level({"value": "STM32F4DISCOVERY",
                                                "lib_id": "MCU_Module:Arduino_UNO_R3"}))
+
+
+class Fixed3V3Boards(unittest.TestCase):
+    """A board whose 5V pin only feeds its regulator is judged at 3.3 V, whichever of its pins is wired."""
+
+    SENSOR = ("BMP280", [("8", "VDD", "power_in", "+3V3"), ("4", "SCK", "input", "SIG"), GND])
+    HC04 = ModuleIoLevels.HC04
+
+    @staticmethod
+    def board(value, *supplies):
+        return (value, [*supplies, ("30", "IO18", "bidirectional", "SIG"), ("38", "GND", "power_in", "GND")])
+
+    FIVE = ("19", "5V", "power_in", "+5V")
+    THREE = ("1", "3V3", "power_out", "+3V3")
+
+    def test_board_fed_on_its_5v_pin_drives_3v3(self):
+        for value in ("ESP32-DevKitC", "NUCLEO-F446RE", "XIAO-ESP32C3", "tinyfpga_bx"):
+            with self.subTest(value=value):
+                ctx = ctx_of({"U1": self.board(value, self.FIVE), "U2": self.SENSOR}, {"+5V", "+3V3", "GND"})
+                self.assertEqual(vm001(ctx), [])
+
+    def test_level_does_not_depend_on_the_pins_that_are_wired(self):
+        rails = {"+5V", "+3V3", "GND"}
+        for supplies in ((self.FIVE,), (self.THREE,), (self.FIVE, self.THREE)):
+            with self.subTest(supplies=supplies):
+                ctx = ctx_of({"U1": self.board("ESP32-DevKitC", *supplies)}, rails)
+                self.assertEqual(vd._ic_logic_domains(ctx, "U1")[0], (3.3,))
+
+    def test_5v_pin_stays_an_accepted_level(self):
+        # A 5 V part on a board that also touches +5V was no crossing before its level was known.
+        ctx = ctx_of({"U1": self.board("ESP32-DevKitC", self.FIVE), "U2": self.HC04}, {"+5V", "GND"})
+        self.assertEqual(vm001(ctx), [])
+
+    def test_5v_output_into_a_board_fed_at_3v3_is_an_error(self):
+        ctx = ctx_of({"U1": self.board("ESP32-DevKitC", self.THREE), "U2": self.HC04}, {"+5V", "+3V3", "GND"})
+        (f,) = vm001(ctx)
+        self.assertEqual(f["severity"], "error")
+        self.assertEqual(crossing(f), "5.0V / 3.3V")
+
+    def test_12v_output_into_a_board_fed_at_5v_is_an_error(self):
+        driver = ("DRV12", [("1", "VDD", "power_in", "+12V"), ("2", "OUT", "output", "SIG"), GND])
+        ctx = ctx_of({"U1": self.board("ESP32-DevKitC", self.FIVE), "U2": driver}, {"+5V", "+12V", "GND"})
+        (f,) = vm001(ctx)
+        self.assertEqual(crossing(f), "12.0V / 3.3V")
+
+    def test_board_fed_below_3v3_keeps_its_supply_level(self):
+        ctx = ctx_of({"U1": self.board("NUCLEO-F446RE", ("1", "3V3", "power_in", "+1V8"))}, {"+1V8", "GND"})
+        self.assertEqual(vd._ic_logic_domains(ctx, "U1")[0], (1.8,))
+
+    def test_board_with_banks_at_two_levels_is_not_judged(self):
+        fpga = ("AXAU15", [("1x1", "VCCIN", "power_in", "+12V"), ("1x11", "B64_L18_N", "bidirectional", "SIG"), GND])
+        adc = ("ADS5296", [("1", "DVDD", "power_in", "+1V8"), ("2", "RESET", "input", "SIG"), GND])
+        self.assertEqual(vm001(ctx_of({"U1": fpga, "U2": adc}, {"+12V", "+1V8", "GND"})), [])
+
+    def test_names_in_the_table(self):
+        for value in ("ESP32-DevKitC", "ESP32-DEVKITC-32D", "ESP32-S3-DevKitC-1", "ESP32-S3-DevKitM-1",
+                      "ESP32-C6-DevKitM-1", "ESP32-C6-DevKitC-1",
+                      "ESP32-S3-DEVKIT-C1", "ESP32DevKitv1", "DOIT-ESP32-DEVKIT-V1", "DEVKIT_V1_ESP32-WROOM-32",
+                      "HiLetgo-ESP-32S", "NodeMCU_1.0_(ESP-12E)", "NodeMCU DevKit v1.0", "WeMos_mini",
+                      "WeMos_D1_mini", "Wemos/Lolin S2 mini", "LolinD32", "WeMos D32", "XIAO-ESP32C3", "XIAO ESP32-C3",
+                      "XIAO-RP2040-DIP", "Seeed_XIAO", "XIAO-nRF52840-SMD", "NUCLEO-L432KC", "NUCLEO144-F207ZG",
+                      "NUCLEOH723ZG", "STM32 NUCLEO-G431KB", "RASPBERRY_PI_4B_4GB", "RP Pico 2",
+                      "Socket_BeagleBone_Black", "tinyfpga_bx", "ILI9431_32_TFT", "ILI9341 3.2 SPI",
+                      "Raspberry Pi Pico 2 W",
+                      "LD2450", "E22-400T33S", "E22-900T30S"):
+            with self.subTest(value=value):
+                self.assertEqual(vd._module_io_level({"value": value, "lib_id": ""}), 3.3)
+        self.assertEqual(vd._module_io_level({"value": "", "lib_id": "Lib:ESP32-DevKitC"}), 3.3)
+
+    def test_boards_named_after_an_esp32_chip(self):
+        for value in ("ESP32-C3_OLED", "ESP32-C3_SUPERMINI", "ESP32-C3_SUPERMINI_TH", "ESP32-H2-SUPERMINI",
+                      "ESP32-S3-SuperMini", "ESP32 C3 Pro Mini", "ESP32_AliExpress", "ESP32_30Pin",
+                      "esp32_38_pins", "ESP32 DevKit", "ESP32Dev", "ESP32-CAM", "ESP32_CAM_HALF",
+                      "ESP32DevKitv1", "DOIT-ESP32-DEVKIT", "ESP32_DevKit_V1_DOIT", "ESP32-DEVKIT-V1 DOIT 30PIN"):
+            with self.subTest(value=value):
+                self.assertEqual(vd._module_io_level({"value": value, "lib_id": ""}), 3.3)
+        ctx = ctx_of({"U1": self.board("ESP32-C3_OLED", self.FIVE), "U2": self.SENSOR}, {"+5V", "+3V3", "GND"})
+        self.assertEqual(vm001(ctx), [])
+
+    def test_chip_name_on_another_kind_of_part(self):
+        # Translators, programmers, bridges and carriers for the chip, and boards whose maker the name gives.
+        for value in ("ESP32 Level Shifter", "ESP32-DevKit Level Shifter", "ESP32 DevKit 5V Translator",
+                      "ESP32-CAM-MB", "ESP32-CAM Programmer", "ESP32-CP2102", "ESP32 Dev Board Breakout",
+                      "ESP32_breakout_2mm", "ESP32_DATA", "ESP32_PWR", "ESP32-C5 SuperMini",
+                      "Tenstar-ESP32-S3-Supermini", "Waveshare-ESP32-C3-Zero", "TTGO_ESP32_OLED_V2"):
+            with self.subTest(value=value):
+                self.assertIsNone(vd._module_io_level({"value": value, "lib_id": ""}))
+
+    def test_part_for_a_board_is_not_the_board(self):
+        for value in ("ESP32-DevKitC Level Shifter", "ESP32 DevKit Carrier", "ESP32-DevKitC Carrier",
+                      "NUCLEO-F401RE shield", "NodeMCU 1.0 Motor Shield", "XIAO RP2040 breakout",
+                      "WeMos_mini_Hat_Left", "BeagleBone Black Cape", "Pico 2.54mm", "Raspberry Pi 4 pin header",
+                      "ESP32-DevKitC Relay Board", "ESP32-DevKitC 5V buffer", "74HCT245 for ESP32-DevKitC",
+                      "Raspberry Pi 4 Fan"):
+            with self.subTest(value=value):
+                self.assertIsNone(vd._module_io_level({"value": value, "lib_id": ""}))
+
+    def test_signal_at_the_voltage_on_a_supply_pin_is_not_reported(self):
+        # Fed with 9 V on VIN: a 9 V output is at an accepted level, a 5 V one is not.
+        board = self.board("NUCLEO-L432KC", ("24", "VIN", "power_in", "+9V"))
+        for rail, expected in (("+9V", []), ("+5V", ["5.0V / 3.3V"])):
+            with self.subTest(rail=rail):
+                driver = ("DRV", [("1", "VDD", "power_in", rail), ("2", "OUT", "output", "SIG"), GND])
+                ctx = ctx_of({"U1": board, "U2": driver}, {"+9V", "+5V", "GND"})
+                self.assertEqual([crossing(f) for f in vm001(ctx)], expected)
+        # The same in the other direction: a 74HC input at 5 V warns unless the board is fed at 5 V too.
+        gate = ("74HC04", [("14", "VCC", "power_in", "+5V"), ("1", "1A", "input", "SIG"), GND])
+        for rail, expected in (("+9V", ["5.0V / 3.3V"]), ("+5V", [])):
+            with self.subTest(gate_driven_by_board_at=rail):
+                board = self.board("NUCLEO-L432KC", ("24", "VIN", "power_in", rail))
+                ctx = ctx_of({"U1": board, "U2": gate}, {"+9V", "+5V", "GND"})
+                self.assertEqual([crossing(f) for f in vm001(ctx)], expected)
+
+    def test_regulator_input_counts_only_when_no_other_supply_is_wired(self):
+        driver = ("DRV", [("1", "VDD", "power_in", "+5V"), ("2", "OUT", "output", "SIG"), GND])
+        gate = ("74HC04", [("14", "VCC", "power_in", "+5V"), ("1", "1A", "input", "SIG"), GND])
+        for pin, reported in (("VIN", True), ("VBUS", True), ("VSYS", True), ("5V", False), ("VCC", False)):
+            for peer, severity in ((driver, "error"), (gate, "warning")):
+                for supplies, seen in (((self.THREE,), reported), ((), False)):
+                    with self.subTest(pin=pin, peer=peer[0], supplies=supplies):
+                        board = self.board("ESP32 DevKit V1", ("19", pin, "power_in", "+5V"), *supplies)
+                        found = vm001(ctx_of({"U1": board, "U2": peer}, {"+5V", "+3V3", "GND"}))
+                        self.assertEqual([(f["severity"], crossing(f)) for f in found],
+                                         [(severity, "5.0V / 3.3V")] if seen else [])
+
+    def test_names_outside_the_table(self):
+        # Bare chips and modules, shields and carriers, boards of another kind.
+        for value in ("ESP32-WROOM-32", "ESP32-S3", "ESP32-C3-MINI-1", "ESP8266EX", "ESP-12E", "Pro Micro",
+                      "XIAO Expansion Board", "XIAO-RP2350-DIP", "XIAO_RP2040_STEPPER_MODULE", "Wemos D1 mini shield",
+                      "NodeMCU-32S", "ESP32_NODEMCU", "NodeMCU V3", "BluePill", "YAAJ_BlackPill", "BEAGLEBONE",
+                      "NODEMCU", "ESP8266-nodeMCU_v2",
+                      "PocketBeagle", "Raspberry_Pi_40pin", "Pico 21-40", "NUCLEO_SWD", "ILI9341",
+                      "3.2 TFT ILI9341 parallel", "E22-400M30S", "E22-400T22D", "XIAO-ESP32-H2", "XIAO-HALF-HOLE",
+                      "Xiaomi sensor", "NUCLEO-L4R5ZI-P", "NUCLEO-L452RE-P", "NUCLEO-H563ZI", "D1 mini Pro",
+                      "D1 mini ESP32", "ILI9341 3.2 TFT 8bit", "ILI9341_3.2_TFT_FSMC"):
+            with self.subTest(value=value):
+                self.assertIsNone(vd._module_io_level({"value": value, "lib_id": ""}))
 
 
 class SupplyNamedPins(unittest.TestCase):

@@ -710,10 +710,82 @@ _MODULE_IO_LEVELS = (
 _MODULE_5V_TOLERANT = re.compile(r'(?<![a-z0-9])teensy[ _-]?3[ ._-]?[125](?![0-9])', re.I)
 
 
+# Boards and modules with 3.3 V I/O whose 5V or VCC pin only feeds a regulator, whichever of the board's
+# pins is wired:
+#   ESP32 DevKitC, DevKitM        Espressif ESP32_DevKitc_V4 schematic: module supply VDD33 from an AMS1117-3.3;
+#                                 S3-DevKitC-1 / M-1, C3-DevKitC-02 / M-1, C6-DevKitC-1 / M-1, DevKitM-1 user
+#                                 guides: "converts a 5 V supply into a 3.3 V output"
+#   HiLetgo ESP-32S               hiletgo.com product 1906566 names the module ("ESP-WROOM-32"); Espressif
+#                                 ESP32-WROOM-32 Datasheet: VDD33 at most 3.6 V, VIH at most VDD + 0.3 V
+#   NodeMCU DevKit 1.0            NODEMCU_DEVKIT_V1.0 schematic (NodeMCU team), 02 and 04: ESP-12 on VDD3V3 from an NCP1117ST33
+#   WeMos D1 mini, S2 / S3 mini, LOLIN D32  wemos.cc product pages: "Operating Voltage 3.3V"
+#   XIAO                          Seeed wiki, SAMD21 and RP2040: "Working voltage of MCU is 3.3V"; schematics of the
+#                                 ESP32C3 v1.3, ESP32C6 v1.0 and nRF52840 v1.2: MCU supply on the 3.3 V regulator;
+#                                 ESP32-S3 Series Datasheet: "The logic level of the ESP32-S3 chip is 3.3V".
+#                                 A plain "XIAO" is the first of them, the SAMD21
+#   Nucleo, the boards listed     ST UM1956 rev. 6, UM1724 rev. 17, UM1974 rev. 11, UM2407 rev. 6: "The I/Os of [the] STM32
+#                                 [...] are 3.3 V compatible instead of 5 V"; UM2505 rev. 7 and UM2397 rev. 2 (G4): VDD on 3V3.
+#                                 On the H7 boards 3.3 V is the default of a jumper (UM2407 7.6.3, JP5) that also has 1.8 V
+#   Raspberry Pi 4                Raspberry Pi 4 Model B Datasheet, release 1.1, GPIO DC characteristics: "tied to the
+#                                 on-board 3.3V supply rail"
+#   Pico 2, Pico 2 W              Raspberry Pi Pico 2 Datasheet: "Pico 2 IO voltage is fixed at 3.3 V"; Raspberry Pi
+#                                 Pico 2 W Datasheet: "I/O voltage is fixed at 3.3 V"
+#   BeagleBone Black              BeagleBoard docs, Connectors: "All signals on the expansion headers are 3.3V"
+#   TinyFPGA BX                   TinyFPGA-BX-Schematic.pdf rev. 1.1: the four VCCIO banks on +3V3
+#   ILI9341 3.2" SPI module       lcdwiki.com MSP3218: "Logic IO port voltage 3.3V(TTL)", VCC 3.3 V to 5 V
+#   HLK-LD2450                    Hi-Link product page (hlktech.com Goods-352): serial level "TTL 3.3V", supply DC 5V
+#   E22 UART modules              Ebyte E22-T User Manual and E22-400T33X User Manual: communication level 3.3 V
+_FIXED_3V3_BOARDS = re.compile(
+    r'esp-?32(?:[ _-]?(?:c3|c6|s3))?[ _-]?dev[ _-]?kit[ _-]?[cm](?![a-z])|hiletgo[ _-]?esp-?32s'
+    r'|nodemcu[ _-]?(?:dev[ _-]?kit[ _-]?)?v?1\.0'
+    r'|(?:wemos[ _-]?(?:d1[ _-]?)?|(?<![a-z0-9])d1[ _-]?|(?:wemos|lolin)[ _-]?(?:d1|s[23])[ _-]?)mini(?![ _-]?(?:pro|lite|esp))'
+    r'|(?:wemos|lolin)[ _-]?d32(?![ _-]?pro)'
+    r'|xiao[ _-]*(?:samd21|rp2040|nrf52840|ble|esp-?32[ _-]?(?:c3|c6|s3|sense))|esp-?32[ _-]?(?:c3|c6|s3)[ _-]?xiao'
+    r'|(?<![a-z])(?:seeed(?:uino)?[ _-]?)?xiao$'
+    r'|nucleo(?:[ _-]?(?:32|64|144))?[ _-]?(?:f030r8|f031k6|f042k6|f070rb|f072rb|f091rc|f103rb|f207zg|f301k8|f302r8'
+    r'|f303(?:k8|re|ze)|f334r8|f401re|f410rb|f411re|f412zg|f413zh|f429zi|f439zi|f446[rz]e|f722ze|f746zg|f756zg|f767zi'
+    r'|g431[kr]b|g474re|g491re|h723zg|h743zi|h753zi|l010rb|l011k4|l031k6|l053r8|l073rz|l152re|l412kb|l432kc|l452re'
+    r'|l476rg)(?![ _-]?[pq](?![a-z]))'
+    r'|(?:raspberry[ _-]?pi|rpi)[ _-]?4(?!\d|[ _-]?pin)|pico[ _-]?2(?:[ _-]?w)?$'
+    r'|beaglebone[ _-]?black(?![ _-]?(?:wireless|industrial))|tinyfpga[ _-]?bx'
+    r'|ili9(?:341|431)[ _-]3\.?2[ _-]?(?:tft$|spi)|msp3218|ld2450'
+    r'|e22-(?:(?:230|400|900)t(?:22|30)|400t33)s', re.I)
+# A part for such a board, not the board.
+_BOARD_ACCESSORY = re.compile(
+    r'shield|carrier|shift|translat|convert|breakout|adapt[eo]r|expan|programmer|motor|stepper|relay|buffer|74[a-z]+\d'
+    r'|(?<![a-z])(?:hat|cape|fan)(?![a-z])', re.I)
+# Boards named after their ESP32 chip, by the whole name, also with the name DOIT in it. They rest on the
+# chip's own limits and on no document of a board:
+# its supply is 3.0 to 3.6 V and a pin takes at most VDD + 0.3 V, so without translators the board has no
+# 5 V I/O (Espressif: ESP32 Series Datasheet v5.3, ESP32-C3 v2.5, ESP32-S3 v2.2, ESP32-H2 v1.3, Absolute
+# Maximum Ratings, Recommended Operating Conditions / Power Supply Characteristics, DC Characteristics).
+_ESP32_CHIP_BOARDS = re.compile(
+    r'(?:doit[ _-]?)?esp-?32[ _-]?(?:(?:c3|s3|h2)[ _-]?)?'
+    r'(?:oled|super[ _-]?mini|pro[ _-]?mini|ali[ _-]?express|3[08](?:[ _-]?pins?)?|cam|dev(?:[ _-]?(?:kit|board))?)'
+    r'(?:[ _-]?(?:th|smd|half|v?1))?(?:[ _-]?doit)?(?:[ _-]?3[08][ _-]?pins?)?'
+    r'|dev[ _-]?kit[ _-]?v1[ _-]?esp-?32(?:[ _-]?wroom[ _-]?32)?', re.I)
+# A board whose only supply pins are a core module's 12 V input, with banks at 1.8 V and 3.3 V behind them
+# (ALINX AXAU15 User Manual, 2.8 Expansion Interfaces: VCCIN +12 V, BANK64 / 65 1.8 V, BANK84 to 86 3.3 V):
+# no level can be read from its supply.
+_UNREAD_IO_BOARDS = re.compile(r'a[xc]au15', re.I)
+
+
+def _board_name(comp: dict) -> str:
+    """The Value names the board, else the symbol: another board drawn on the UNO symbol is not an UNO."""
+    return (comp.get('value') or '').strip() or symbol_name(comp.get('lib_id') or '').strip()
+
+
+def _is_fixed_3v3_board(comp: dict) -> bool:
+    name = _board_name(comp)
+    return bool((_FIXED_3V3_BOARDS.search(name) and not _BOARD_ACCESSORY.search(name))
+                or _ESP32_CHIP_BOARDS.fullmatch(name))
+
+
 def _module_io_level(comp: dict) -> float | None:
-    """The I/O level of a board ``_MODULE_IO_LEVELS`` names, or None. The Value names the board,
-    else the symbol: another board drawn on the UNO symbol is not an UNO."""
-    name = (comp.get('value') or '').strip() or symbol_name(comp.get('lib_id') or '').strip()
+    """The I/O level of a fixed 3.3 V board or of one ``_MODULE_IO_LEVELS`` names, or None."""
+    if _is_fixed_3v3_board(comp):
+        return 3.3
+    name = _board_name(comp)
     for pat, level in _MODULE_IO_LEVELS:
         if pat.search(name):
             return level
@@ -752,8 +824,14 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
     from_config = any(net and ctx.config_rail_voltage(net) is not None for net, _ in pins.values())
     io_pin = _IO_SUPPLY_PIN if _is_fpga(comp) else _NON_FPGA_IO_SUPPLY_PIN
     levels, accepted = _logic_levels(rows, io_pin)
+    if _UNREAD_IO_BOARDS.search(_board_name(comp)):
+        return (), frozenset(), {}, from_config
     module = _module_io_level(comp)
-    if module is not None and levels:
+    if _is_fixed_3v3_board(comp):
+        # Its other rails stay accepted: a peer at one of them was no crossing before either.
+        if levels and max(levels) > 3.6:
+            return (module,), accepted | {module}, {}, from_config
+    elif module is not None and levels:
         # The board's own rails (its 5V / 3V3 pins) set its I/O when one of them is at the
         # table's level or none has a known voltage; a VIN / VBUS / VSYS input never does.
         own = {r[3] for r in rows if r[2] < 2 and r[3] and r[3] > 0 and not _SUPPLY_INPUT_PIN.fullmatch(r[1])}
@@ -1201,7 +1279,11 @@ _VT_LVC_SCHMITT_POINTS = ((1.65, 1.16), (2.3, 1.56), (3.0, 1.92), (4.5, 2.74), (
 # family here has no pin read as a logic input: one name is a select on one family and a channel
 # on another (S1 is a source of the ADG1408, A the common of a 74LVC1G3157).
 #   CD4051B / CD4052B / CD4053B: A, B, C, INH (TI SCHS047O, revised May 2026, Tables 4-1 to 4-3,
-#     pages 3-4); KiCad's CD4053B symbol names the selects (pins 11 / 10 / 9) S1-S3.
+#     pages 3-4); KiCad's CD4053B symbol names the selects (pins 11 / 10 / 9) S1-S3. A bare 4051 is one of
+#     them (VIH min 3.5 V at 5 V, 5.5 Electrical Characteristics) or a 74HC4051 (0.7 x VCC, the same).
+#     The value does not say which part is fitted, and a low drive misreads but does not damage: a
+#     warning, not an error. The bare number inside an HCT name (74HCT4051) is not read here; the next
+#     row has that family. A CD405x symbol gives an HCT part its pin names.
 #   74HC(T)4051 / 4052 / 4053: S0-S2, E (TI SCHS122O, revised January 2026, Tables 4-1 to 4-3,
 #     pages 3-5); 74HC(T)4067: S0-S3, E (TI SCHS209D, revised December 2024, pin functions,
 #     page 3).
@@ -1209,7 +1291,8 @@ _VT_LVC_SCHMITT_POINTS = ((1.65, 1.16), (2.3, 1.56), (3.0, 1.92), (4.5, 2.74), (
 #     Rev. B, Table 5, page 6), EN and A0-A2 (ADI ADG1408 / ADG1409 Rev. D, Table 8, page 10;
 #     TI TMUX1108 SCDS388B, revised February 2024, Table 5-1, page 3).
 _SWITCH_CONTROL_PINS = (
-    (re.compile(r'CD405[123]', re.I), frozenset({'A', 'B', 'C', 'INH', 'S1', 'S2', 'S3'})),
+    (re.compile(r'CD405[123]|^(?!.*HCT).*(?<![A-Z0-9])405[123](?!\d)', re.I),
+     frozenset({'A', 'B', 'C', 'INH', 'S1', 'S2', 'S3'})),
     (re.compile(r'74HCT?(?:405[123]|4067)', re.I), frozenset({'S0', 'S1', 'S2', 'S3', 'E'})),
     (re.compile(r'ADG|TMUX', re.I), frozenset({'IN', 'IN1', 'IN2', 'IN3', 'IN4', 'EN', 'A0', 'A1', 'A2'})),
 )

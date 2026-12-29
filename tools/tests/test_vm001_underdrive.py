@@ -104,6 +104,36 @@ class UnderDrive(unittest.TestCase):
             with self.subTest(channel_type=channel_type):
                 self.assertEqual(vm001(ctx_of({"U9": mcu("CH"), "U2": cd4051(channel_type)})), [])
 
+    def test_bare_4051_select_warns(self):
+        def bare(value, net, rail="+5V", lib_id="4xxx:4051"):
+            return (value, lib_id, [(n, p, t, rail if p == "VDD" else net if p == "A" else x)
+                                    for n, p, t, x in cd4051()[2]])
+        for value in ("4051", "HEF4051BT", "74HC4051"):
+            with self.subTest(value=value):
+                (f,) = vm001(ctx_of({"U9": mcu("SIG"), "U2": bare(value, "SIG")}))
+                self.assertEqual(f["severity"], "warning")
+                self.assertIn("(3.5V)", f["description"])
+        # An HCT part has TTL inputs; at the output's own voltage nothing is crossed; a channel is no input;
+        # outside KiCad's 4xxx library a bare number names no logic family.
+        self.assertEqual(vm001(ctx_of({"U9": mcu("SIG"), "U2": bare("74HCT4051", "SIG")})), [])
+        self.assertEqual(vm001(ctx_of({"U9": mcu("SIG"), "U2": bare("4051", "SIG", "+3V3")})), [])
+        self.assertEqual(vm001(ctx_of({"U9": mcu("CH"), "U2": bare("4051", "SIG")})), [])
+        self.assertEqual(vm001(ctx_of({"U9": mcu("SIG"), "U2": bare("4051", "SIG", lib_id="my:MUX")})), [])
+
+    def test_hct_part_on_a_cd4053b_symbol_keeps_its_controls(self):
+        # VIH 2 V: a 1.8 V output is below it, a 3.3 V output is not.
+        for rail, expected in (("+1V8", ["5.0V / 1.8V"]), ("+3V3", [])):
+            for name in ("A", "INH"):
+                with self.subTest(rail=rail, pin=name):
+                    driver = ("DRV", "", [("1", "VDD", "power_in", rail), ("2", "OUT", "output", "SEL"),
+                                          ("3", "VSS", "power_in", "GND")])
+                    switch = ("74HCT4053D", "my:CD4053B",
+                              [("16", "VDD", "power_in", "+5V"), ("8", "VSS", "power_in", "GND"),
+                               ("11", name, "input", "SEL"), ("14", "X", "bidirectional", "COM")])
+                    found = vm001(ctx_of({"U9": driver, "U2": switch}))
+                    self.assertEqual([f["summary"].split(": ")[1][:11] for f in found], expected)
+                    self.assertTrue(all("(2.0V)" in f["description"] for f in found))
+
     def test_cd4053b_select_warns_common_does_not(self):
         (f,) = vm001(ctx_of({"U9": mcu("SEL"), "U2": cd4053b("SEL", "COM")}))
         self.assertEqual(f["nets"], ["SEL"])
