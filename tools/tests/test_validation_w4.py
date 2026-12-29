@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 import validation_detectors as vd  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
+from signal_detectors import detect_power_regulators  # noqa: E402
 
 
 def ctx_of(components, nets, rails, power_rails_config=None):
@@ -464,6 +465,148 @@ class EnableCycle(unittest.TestCase):
             _regs(("U1", "RAIL_A"), ("U2", "RAIL_B"), ("U3", "RAIL_C"), ("U4", "RAIL_D")))
         cycles = [f for f in rule(got, "PS-001") if f["summary"].startswith("Circular")]
         self.assertEqual([f["components"] for f in cycles], [["U1", "U2"], ["U3", "U4"]])
+
+
+def _cycles(comps, nets, regs):
+    got = vd.validate_power_sequencing(ctx_of(comps, nets, set()), regs)
+    return [f["components"] for f in rule(got, "PS-001") if f["summary"].startswith("Circular")]
+
+
+class EnabledFromOwnOutput(unittest.TestCase):
+    """A part whose enable sits on its own output starts only when something feeds that output
+    while the part is off."""
+
+    def _ldo(self, **reg):
+        nets = {"+5V": [("U1", "1", "VIN", "power_in")],
+                "+3V3": [("U1", "5", "VOUT", "power_out"), ("U1", "3", "EN", "input")]}
+        return _cycles([ic("U1", "AP2112K-3.3")], nets,
+                       [{"ref": "U1", "topology": "LDO", "input_rail": "+5V", "output_rail": "+3V3", **reg}])
+
+    def _switcher(self, inductor_nets, in_rail, out_rail, en_rail, vout_net=None):
+        nets = {"LX": [("U1", "1", "SW", "output")]}
+        nets.setdefault(in_rail, []).append(("U1", "2", "VIN", "power_in"))
+        nets.setdefault(en_rail, []).append(("U1", "3", "EN", "input"))
+        if vout_net:
+            nets.setdefault(vout_net, []).append(("U1", "4", "VOUT", "power_out"))
+        for num, net in zip("12", inductor_nets):
+            nets.setdefault(net, []).append(("L1", num, "~", "passive"))
+        comps = [ic("U1", "CONVERTER"), {"reference": "L1", "type": "inductor", "value": "10uH"}]
+        return _cycles(comps, nets, [{"ref": "U1", "topology": "switching", "inductor": "L1", "sw_net": "LX",
+                                      "input_rail": in_rail, "output_rail": out_rail}])
+
+    def test_ldo_with_a_separate_input_never_starts(self):
+        self.assertEqual(self._ldo(), [["U1"]])
+
+    def test_buck_with_a_separate_input_never_starts(self):
+        self.assertEqual(self._switcher(("LX", "+3V3"), "+12V", "+3V3", "+3V3"), [["U1"]])
+
+    def _buck_boost(self, en="+3V3", extra=None, more_comps=(), regs_after=()):
+        # TPS63031: L1 / L2 are the two switch pins, VINA supplies the control stage.
+        nets = {"VBAT": [("U1", "5", "VIN", "power_in"), ("BT1", "1", "+", "passive")],
+                "+3V3": [("U1", "1", "VOUT", "power_out"), ("U1", "8", "VINA", "passive")],
+                "L1_NODE": [("U1", "4", "L1", "input"), ("L2", "1", "~", "passive")],
+                "L2_NODE": [("U1", "2", "L2", "input"), ("L2", "2", "~", "passive")]}
+        nets[en].append(("U1", "6", "EN", "input"))
+        for net, pins in (extra or {}).items():
+            nets.setdefault(net, []).extend(pins)
+        comps = [ic("U1", "TPS63031DSK"), {"reference": "L2", "type": "inductor", "value": "1.5uH"},
+                 {"reference": "BT1", "type": "battery", "value": "2xAA"}, *more_comps]
+        return _cycles(comps, nets, [{"ref": "U1", "topology": "switching", "inductor": None,
+                                      "input_rail": "VBAT", "output_rail": "+3V3"}, *regs_after])
+
+    def test_buck_boost_with_a_separate_input_never_starts(self):
+        self.assertEqual(self._buck_boost(), [["U1"]])
+
+    def test_buck_boost_with_bootstrap_capacitors_never_starts(self):
+        caps = [{"reference": "C1", "type": "capacitor", "value": "100nF"}]
+        self.assertEqual(self._buck_boost(extra={"L1_NODE": [("C1", "1", "~", "passive")],
+                                                 "BOOT1": [("C1", "2", "~", "passive"), ("U1", "9", "BOOT1", "input")]},
+                                          more_comps=caps), [["U1"]])
+
+    def test_buck_boost_enabled_from_its_input_is_not_reported(self):
+        self.assertEqual(self._buck_boost(en="VBAT"), [])
+
+    def test_buck_boost_is_not_reported_when_a_later_regulator_drives_its_output(self):
+        # Holds only for this order: the last regulator listed on a rail counts as the one that
+        # drives it, so one listed earlier does not silence the error although it feeds the rail too.
+        nets = {"+3V3": [("U2", "5", "VOUT", "power_out")], "+5V": [("U2", "1", "VIN", "power_in")]}
+        self.assertEqual(self._buck_boost(extra=nets, more_comps=[ic("U2", "AP2112K-3.3")],
+                                          regs_after=[{"ref": "U2", "topology": "LDO", "input_rail": "+5V",
+                                                       "output_rail": "+3V3"}]), [])
+
+    def test_boost_whose_inductor_is_fed_at_a_second_supply_pin_is_not_reported(self):
+        # PVIN takes the battery and the inductor; VIN is the same battery behind an RC filter.
+        nets = {"PVIN": [("U1", "7", "PVIN", "power_in"), ("L1", "1", "~", "passive"), ("J1", "1", "Pin_1", "passive")],
+                "LX": [("U1", "1", "SW", "input"), ("L1", "2", "~", "passive")],
+                "VIN_FILT": [("U1", "2", "VIN", "power_in")],
+                "+5V": [("U1", "4", "VOUT", "power_out"), ("U1", "3", "EN", "input")]}
+        comps = [ic("U1", "BOOST"), {"reference": "L1", "type": "inductor", "value": "2.2uH"},
+                 {"reference": "J1", "type": "connector", "value": "BATT"}]
+        self.assertEqual(_cycles(comps, nets, [{"ref": "U1", "topology": "switching", "inductor": "L1", "sw_net": "LX",
+                                                "input_rail": "VIN_FILT", "output_rail": "+5V"}]), [])
+
+    def test_boost_is_not_reported(self):
+        self.assertEqual(self._switcher(("+BATT", "LX"), "+BATT", "+5V", "+5V", vout_net="+5V"), [])
+
+    def test_boost_on_a_sheet_that_shows_nothing_else_on_its_input_is_not_reported(self):
+        self.assertEqual(self._switcher(("VIN_A", "LX"), "VIN_A", "VOUT_A", "VOUT_A", vout_net="VOUT_A"), [])
+
+    def test_boost_whose_input_rail_was_not_found_is_not_reported(self):
+        nets = {"+5V": [("U1", "2", "OUT", "output"), ("U1", "1", "CE", "input")],
+                "LX": [("U1", "5", "LX", "input"), ("L1", "1", "~", "passive")],
+                "VBAT": [("L1", "2", "~", "passive")]}
+        comps = [ic("U1", "NCP1402SN50"), {"reference": "L1", "type": "inductor", "value": "47uH"}]
+        self.assertEqual(_cycles(comps, nets, [{"ref": "U1", "topology": "switching", "inductor": "L1",
+                                                "sw_net": "LX", "output_rail": "+5V"}]), [])
+
+    def test_ldo_with_input_and_output_on_one_net_is_not_a_cycle(self):
+        self.assertEqual(self._ldo(input_rail="+3V3"), [])
+
+    def test_ldo_without_a_known_input_is_not_reported(self):
+        self.assertEqual(self._ldo(input_rail=None), [])
+
+    def test_power_path_charger_is_not_reported(self):
+        # MCP73871: CE switches the charging; OUT follows IN or the battery either way.
+        self.assertEqual(self._ldo(topology="ic_with_internal_regulator"), [])
+
+    def _detected(self, pins, parts=()):
+        """(topology the detector gives U1, circular records) for U1 with *pins* (name, net)."""
+        nets, u1 = {}, []
+        for num, (name, net) in enumerate(pins, 1):
+            nets.setdefault(net, []).append(("U1", str(num), name, "passive"))
+            u1.append({"number": str(num), "name": name, "type": "passive"})
+        for ref, _, _, ends in parts:
+            for num, net in zip("12", ends):
+                nets.setdefault(net, []).append((ref, num, "~", "passive"))
+        comps = [{**ic("U1", "CHARGER"), "description": "Power-path battery charger", "pins": u1}]
+        comps += [{"reference": r, "type": kind, "value": value,
+                   "pins": [{"number": n, "name": "~", "type": "passive"} for n in "12"]}
+                  for r, kind, value, _ in parts]
+        ctx = ctx_of(comps, nets, {"VBUS", "GND"})
+        regs = detect_power_regulators(ctx, [])
+        got = [f["components"] for f in rule(vd.validate_power_sequencing(ctx, regs), "PS-001")
+               if f["summary"].startswith("Circular")]
+        return [r.get("topology") for r in regs], got
+
+    def test_switching_power_path_charger_is_not_reported(self):
+        # CE sits on SYS, the inductor's output end; SYS follows the input or the battery either way.
+        pins = [("VIN", "VBUS"), ("SW", "LX"), ("SYS", "VSYS"), ("CE", "VSYS"), ("BAT", "VBAT"), ("GND", "GND"),
+                *((n, f"N_{n}") for n in ("STAT", "TS", "ILIM", "ISET", "SDA", "SCL", "INT", "PSEL", "OTG", "QON"))]
+        self.assertEqual(self._detected(pins, [("L1", "inductor", "1uH", ("LX", "VSYS"))]),
+                         (["ic_with_internal_regulator"], []))
+
+    def test_small_linear_charger_read_as_an_ldo_is_still_reported(self):
+        # Known limit: nothing in the record tells this charger from an LDO.
+        pins = [("VIN", "VBUS"), ("OUT", "VSYS"), ("CE", "VSYS"), ("BAT", "VBAT"), ("GND", "GND"),
+                ("PROG", "N_PROG"), ("STAT", "N_STAT")]
+        self.assertEqual(self._detected(pins), (["LDO"], [["U1"]]))
+
+    def test_a_self_enabled_boost_does_not_hide_a_cycle_of_two_others(self):
+        nets = {"+5V": [("U1", "2", "OUT", "output"), ("U1", "1", "CE", "input")],
+                "RAIL_A": [("U2", "2", "VOUT", "output"), ("U3", "3", "EN", "input")],
+                "RAIL_B": [("U3", "2", "VOUT", "output"), ("U2", "3", "EN", "input")]}
+        regs = [{"ref": "U1", "topology": "switching", "output_rail": "+5V"}] + _regs(("U2", "RAIL_A"), ("U3", "RAIL_B"))
+        self.assertEqual(_cycles([ic(r, "REG") for r in ("U1", "U2", "U3")], nets, regs), [["U2", "U3"]])
 
 
 if __name__ == "__main__":

@@ -2084,6 +2084,44 @@ _SEQUENCING_SENSITIVE_KEYWORDS = (
 )
 
 
+def _inductor_between_own_pins(ctx: AnalysisContext, ref: str, rails: set[str]) -> bool:
+    """True when an inductor runs between two nets that only *ref* drives: neither is a supply or
+    one of *rails*, and they hold nothing but inductors, *ref* and capacitors that do not go to
+    ground (bootstrap)."""
+    def switch_node(net: str) -> bool:
+        for p in ctx.nets.get(net, {}).get('pins', []):
+            kind = ctx.comp_lookup.get(p['component'], {}).get('type')
+            if p['component'] == ref or kind == 'inductor':
+                continue
+            if kind != 'capacitor' or any(ctx.is_ground(n) for n in ctx.get_two_pin_nets(p['component'])):
+                return False
+        return True
+    own = {net for net, _ in ctx.ref_pins.get(ref, {}).values()
+           if net and net not in rails and not ctx.is_ground(net) and not ctx.is_power_net(net)}
+    inductors = {p['component'] for net in own for p in ctx.nets.get(net, {}).get('pins', [])
+                 if ctx.comp_lookup.get(p['component'], {}).get('type') == 'inductor'}
+    return any(a != b and {a, b} <= own and switch_node(a) and switch_node(b)
+               for a, b in map(ctx.get_two_pin_nets, inductors))
+
+
+def _waits_on_own_output(ctx: AnalysisContext, reg: dict) -> bool:
+    """True when *reg*, enabled from its own output, can never start: its input is another rail
+    and nothing passes from there to the output while the part is off.  So for an LDO, a buck
+    (its inductor ends on the output) and a buck-boost (its inductor runs between two of its own
+    switch pins).  A boost is not judged: it starts when its input reaches the output through the
+    inductor and the rectifier, and does not when it disconnects its output in shutdown, which
+    the schematic does not show.  Nor are other parts, and an input rail that is unknown or is
+    the output itself."""
+    vin, out = reg.get('input_rail'), reg.get('output_rail')
+    if not vin or vin == out:
+        return False
+    if reg.get('topology') != 'switching':
+        return reg.get('topology') == 'LDO'
+    inductor = reg.get('inductor')
+    return (bool(inductor and out in ctx.get_two_pin_nets(inductor))
+            or _inductor_between_own_pins(ctx, reg.get('ref', ''), {vin, out}))
+
+
 def validate_power_sequencing(
     ctx: AnalysisContext,
     power_regulators: list[dict],
@@ -2111,6 +2149,8 @@ def validate_power_sequencing(
         if en_net in reg_by_output:
             enabler = reg_by_output[en_net]
             enabler_ref = enabler.get('ref', enabler.get('reference', ''))
+            if enabler_ref == ref and not _waits_on_own_output(ctx, reg):
+                continue
             enable_edges.append((enabler_ref, ref))
 
     adj: dict[str, list[str]] = {}
