@@ -180,6 +180,8 @@ class AnalysisContext:
             ``build_analysis_context`` from the power-symbol scan.
         ref_pins: Per-component pin map.  ``{ref: {pin_number: (net_name, net_record)}}``.
             Derived from *pin_net* for quick per-component pin enumeration.
+        standalone_sheet: True for a sub-sheet read without the rest of its project (a KiCad 5
+            one when it is read with its root's symbol cache); set by the schematic pipeline.
         no_connects: List of no-connect markers from the schematic.
         nq: ``NetlistQueries`` object for multi-hop net tracing.  Detectors
             require a context built by ``build_analysis_context``, which always
@@ -224,6 +226,7 @@ class AnalysisContext:
     ground_name_rails: frozenset = field(default_factory=frozenset, repr=False)
     ground_evidence: frozenset = field(default_factory=frozenset, repr=False)
     ref_pins: dict[str, dict[str, PinNetEntry]] = field(default_factory=dict)
+    standalone_sheet: bool = False
     no_connects: list[dict] = field(default_factory=list)
     source: str = "unknown"
     nq: 'NetlistQueries | None' = field(default=None, repr=False)

@@ -6751,6 +6751,10 @@ _DC_FEED_PART_TYPES = frozenset({"diode", "transistor", "inductor", "ferrite_bea
                                  "switch", "jumper", "connector", "battery"})
 
 
+# A part's ground pin or exposed pad
+_GROUND_PIN_NAME = re.compile(r"[ADPS]?(?:GND|VSS)[AD]?_?\d*|EP|E?PAD")
+
+
 def audit_power_pin_dc_paths(ctx: AnalysisContext,
                              solder_jumpers: list[dict] | None = None,
                              bridge_facts=None,
@@ -6770,11 +6774,14 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     within 2 hops, emit PP-001 at severity=error (info on module-internal LDO rails).
     A regulator's output net is a rail even when it has no power name. A resistor above
     1 Ω and up to 1 kΩ whose other end is a rail feeds the pin; the walk does not cross it.
-    A net with a source of its own is a rail whatever its name: a power_out pin, an IC or
-    diode output that is not a supply-named or strap pin, a regulator output, or a PWR_FLAG
-    beside a part, pin or label that can bring DC in (``_DC_FEED_PART_TYPES``; not the part
-    the walk reached that net through). A switch with another pin on a rail or a supply
-    connector feeds the pin; the walk does not cross it.
+    A net with a source of its own is a rail whatever its name: a power symbol other than
+    ground, a power_out pin, an IC or diode output that is not a supply-named or strap pin, a
+    regulator output, or a PWR_FLAG beside a part, pin or label that can bring DC in
+    (``_DC_FEED_PART_TYPES``; not the part the walk reached that net through). A switch with
+    another pin on a rail or a supply connector feeds the pin; the walk does not cross it.
+    In a sub-sheet read alone, a global or hierarchical label counts as a rail: the supply may
+    be on a sheet that was not read. A ground pin (``_GROUND_PIN_NAME``) is satisfied by a path
+    to ground.
     A net known as a rail only from its pins (a supply pin and a capacitor to ground)
     counts as reached unless it is AC-coupled: only IC pins and capacitors sit on it,
     a two-pin capacitor joins it to another rail, and it shows no source of its own
@@ -6820,6 +6827,18 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                        or _output_drives_net(ctx, p)
                        for p in info.get("pins", [])))
 
+    def _has_power_symbol(net: str) -> bool:
+        return any((p.get("component") or "").startswith("#") and not p["component"].startswith("#FLG")
+                   for p in nets.get(net, {}).get("pins", []))
+
+    def _leaves_sheet(net: str) -> bool:
+        # A hierarchical label named /<sheet path>/NAME is the port of a sheet below this one,
+        # found or not: no supply enters by it from the sheets that were not read.
+        return ctx.standalone_sheet and any(
+            lbl.get("type") == "global_label"
+            or (lbl.get("type") == "hierarchical_label" and not lbl["name"].startswith("/"))
+            for lbl in nets.get(net, {}).get("labels") or [])
+
     def _ac_coupled(net: str) -> bool:
         # Only IC pins and capacitors on the net, and a two-pin capacitor from it
         # to another (non-ground) rail: the supply reaches the pin through a cap.
@@ -6840,7 +6859,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     def _is_dc_rail(net: str, via: str = "") -> bool:
         if ctx.is_ground(net):
             return False
-        if _has_source(net, via):
+        if _has_source(net, via) or _has_power_symbol(net) or _leaves_sheet(net):
             return True
         if not ctx.is_power_net(net):
             return False
@@ -6955,6 +6974,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             visited: set[str] = {net_name}
             # A power_in pin directly on a DC rail is already fed.
             reached_rail = _is_dc_rail(net_name)
+            ground_pin = bool(_GROUND_PIN_NAME.fullmatch(pin_name.upper()))
             # Track whether any capacitor blocked the walk — only emit PP-001
             # when a cap-only path exists (not just "no source declared").
             # That distinguishes the AC-coupling bug from missing-PWR_FLAG
@@ -6985,7 +7005,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                                 continue
                             visited.add(other_net)
                             next_frontier.add(other_net)
-                            if _is_dc_rail(other_net, cref) or other_net in nets_with_connector:
+                            if (_is_dc_rail(other_net, cref) or other_net in nets_with_connector
+                                    or (ground_pin and ctx.is_ground(other_net))):
                                 reached_rail = True
                 frontier = next_frontier
                 if not frontier:

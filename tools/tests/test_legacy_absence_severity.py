@@ -40,10 +40,11 @@ CACHE = ("EESchema-LIBRARY Version 2.4\n#encoding utf-8\n"
          + "#End Library\n")
 
 
-def _part(symbol, ref, x, *nets):
-    """A part at (x, 2000) with a label on each pin."""
+def _part(symbol, ref, x, *nets, kind="GLabel"):
+    """A part at (x, 2000) with a label on each pin: global, or *kind* (GLabel, HLabel, Label)."""
     ts = f"5F{x:06d}"
-    labels = "".join(f"Text GLabel {x} {2000 + 200 * i} 0    50   Input ~ 0\n{net}\n"
+    shape = "" if kind == "Label" else "Input "
+    labels = "".join(f"Text {kind} {x} {2000 + 200 * i} 0    50   {shape}~ 0\n{net}\n"
                      for i, net in enumerate(nets))
     return (f"$Comp\nL {symbol} {ref}\nU 1 1 {ts}\nP {x} 2000\n"
             f'F 0 "{ref}" H {x} 2000 50  0000 C CNN\nF 1 "{symbol}" H {x} 2000 50  0000 C CNN\n'
@@ -51,6 +52,9 @@ def _part(symbol, ref, x, *nets):
 
 
 PP001 = _part("CHIP", "U1", 1000, "CORE", "GND") + _part("CAP", "C1", 2000, "CORE", "+5V")
+# The same wiring with a local label on CORE, or with a hierarchical one
+PP001_LOCAL, PP001_HIER = (_part("CHIP", "U1", 1000, "CORE", "GND", kind=k) + _part("CAP", "C1", 2000, "CORE", "+5V", kind=k)
+                           for k in ("Label", "HLabel"))
 RS002 = (_part("CHIP", "U3", 3000, "+3V3", "GND") + _part("SOURCE", "U2", 4000, "VBUS", "GND")
          + _part("SolderJumper_2_Open", "JP1", 5000, "+3V3", "VBUS"))
 RS001 = _part("CHIP", "U4", 7000, "+1V8", "GND")
@@ -239,8 +243,18 @@ class SubSheetReadAlone(unittest.TestCase):
             finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=None)
         return result
 
-    def _project(self, target, body=PP001 + RS002, extra=()):
+    def _project(self, target, body=PP001_LOCAL + RS002, extra=()):
         return self._read(target, extra, root=_sheet("child.sch"), child=body)
+
+    def test_a_supply_that_enters_by_a_label_is_not_reported(self):
+        # CORE leaves the sheet by a global or hierarchical label: its supply may be on a sheet that was not read.
+        for body in (PP001, PP001_HIER):
+            child, root = self._project("child", body), self._project("root", body)
+            self.assertEqual([f["severity"] for f in root["findings"] if f["rule_id"] == "PP-001"], ["error"])
+            self.assertEqual([f for f in child["findings"] if f["rule_id"] == "PP-001"], [])
+
+    def test_a_supply_net_without_such_a_label_is_still_a_warning(self):
+        self.assertEqual(_only(self._project("child", PP001_LOCAL), "PP-001")["severity"], "warning")
 
     def test_sub_sheet_of_a_found_project_reports_warnings(self):
         child, root = self._project("child"), self._project("root")
@@ -293,13 +307,13 @@ class SubSheetReadAlone(unittest.TestCase):
 
     def test_both_reasons_in_one_sentence(self):
         for rule_id in ("PP-001", "RS-002"):
-            text = _only(self._project("child", PP001 + RS002 + UNREAD), rule_id)["description"]
+            text = _only(self._project("child", PP001_LOCAL + RS002 + UNREAD), rule_id)["description"]
             self.assertEqual(text.count("Reported as a warning"), 1)
             self.assertTrue(text.endswith(f"{NOTE[:-1]}; {self.ALONE}."), text)
 
     def test_a_second_pass_adds_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
-            self._files(tmp, root=_sheet("child.sch"), child=PP001 + RS002 + PR001)
+            self._files(tmp, root=_sheet("child.sch"), child=PP001_LOCAL + RS002 + PR001)
             path = os.path.join(tmp, "child.sch")
             result = analyze_schematic(path)
             _qualify_absence_findings(result, path)
@@ -326,7 +340,7 @@ class SubSheetReadAlone(unittest.TestCase):
             self.assertNotIn("Reported as a warning", found["description"])
 
     def test_sheet_of_two_projects_reports_warnings(self):
-        result = self._read("child", root_a=_sheet("child.sch"), root_b=_sheet("child.sch"), child=PP001 + RS002)
+        result = self._read("child", root_a=_sheet("child.sch"), root_b=_sheet("child.sch"), child=PP001_LOCAL + RS002)
         self.assertEqual([_only(result, r)["severity"] for r in ("PP-001", "RS-002")], ["warning"] * 2)
 
     def test_only_the_absence_rules_are_lowered(self):
@@ -414,7 +428,8 @@ class KiCad6File(unittest.TestCase):
     def test_kicad6_file_untouched(self):
         self._check(sub_sheet=False)
 
-    def test_kicad6_sub_sheet_untouched(self):
+    def test_kicad6_sub_sheet_read_alone(self):
+        # CORE leaves the sheet by a global label: its supply may be on a sheet that was not read.
         self._check(sub_sheet=True)
 
     def _check(self, sub_sheet):
@@ -457,7 +472,9 @@ class KiCad6File(unittest.TestCase):
             finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=None)
         self.assertNotIn("legacy_analysis_quality", result)
         self.assertEqual([c.get("pins") or [] for c in result["components"] if c["reference"] == "X1"], [[]])
-        for rule_id in ("PP-001", "RS-002"):
+        rules = [r for r in ("PP-001", "RS-002") if any(f["rule_id"] == r for f in result["findings"])]
+        self.assertEqual(rules, ["RS-002"] if sub_sheet else ["PP-001", "RS-002"])
+        for rule_id in rules:
             found = _only(result, rule_id)
             self.assertEqual(found["severity"], "error")
             self.assertNotIn(NOTE, found["description"])

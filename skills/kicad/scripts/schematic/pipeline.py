@@ -1032,6 +1032,12 @@ def _power_symbol_point(comp: dict, lib_symbols: dict) -> dict:
     return comp
 
 
+def _read_without_its_project(sheet: str, projects: list[Path]) -> bool:
+    """A legacy *sheet* belongs to a project whose root is another file (*projects* is
+    `_project_schematics`' answer for it)."""
+    return any(root != Path(sheet) for root in projects)
+
+
 def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
                              power_rails_config: dict | None = None) -> dict:
     """Parse a KiCad 5 legacy .sch file and return the same structure as analyze_schematic.
@@ -1240,6 +1246,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
         no_connects=all_no_connects, source=ANALYZER_SOURCE,
         cache_dir=_cache_dir, project_dir=str(Path(path).parent),
         power_rails_config=power_rails_config)
+    ctx.standalone_sheet = _read_without_its_project(root_path, projects)
 
     subcircuits = identify_subcircuits(ctx)
 
@@ -1601,9 +1608,10 @@ def analyze_schematic(path: str, project_root: str | None = None,
         no_connects=all_no_connects,
         source=ANALYZER_SOURCE, cache_dir=_cache_dir, project_dir=str(Path(path).parent),
         power_rails_config=power_rails_config)
+    ctx.standalone_sheet = hierarchy_warning is not None
 
     analyses = run_analyses(ctx, parsed, path, nets,
-                            standalone_sheet=hierarchy_warning is not None)
+                            standalone_sheet=ctx.standalone_sheet)
     result = assemble_result(ctx, parsed, nets, bom, analyses, path=path,
                              sheets_parsed=sheets_parsed,
                              hierarchy_warning=hierarchy_warning,
@@ -1632,8 +1640,8 @@ def _incomplete_legacy_read(result: dict, schematic_path: str) -> tuple[bool, bo
     coverage = (result.get("legacy_analysis_quality") or {}).get("pin_source_coverage")
     if coverage is None:
         return False, False
-    sheet = Path(schematic_path).resolve()
-    return bool(coverage.get("unresolved")), any(root != sheet for root in _project_schematics(str(sheet)))
+    sheet = str(Path(schematic_path).resolve())
+    return bool(coverage.get("unresolved")), _read_without_its_project(sheet, _project_schematics(sheet))
 
 
 def _qualify_absence_findings(result: dict, schematic_path: str) -> None:

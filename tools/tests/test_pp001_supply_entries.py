@@ -5,7 +5,7 @@ from kicad_types import build_analysis_context
 from signal_detectors import audit_power_pin_dc_paths
 
 
-def _pp001(components, nets, flagged=(), labels=None, **kw):
+def _pp001(components, nets, flagged=(), labels=None, standalone_sheet=False, **kw):
     # A pin is (ref, number, type) or (ref, number, type, name); *flagged* nets carry a PWR_FLAG.
     full = {n: {"name": n, "point_count": 0, "no_connect": False, "has_pwr_flag": n in flagged,
                 "labels": (labels or {}).get(n, []),
@@ -13,6 +13,7 @@ def _pp001(components, nets, flagged=(), labels=None, **kw):
                               pin_type=p[2]) for p in pins]}
             for n, pins in nets.items()}
     ctx = build_analysis_context(components, full, {}, known_power_rails={"+5V"})
+    ctx.standalone_sheet = standalone_sheet
     return [f for f in audit_power_pin_dc_paths(ctx, **kw) if f["rule_id"] == "PP-001"]
 
 
@@ -234,6 +235,133 @@ class PowerSwitchSupply(unittest.TestCase):
         nets["__unnamed_10"].append(("C1", "1", "passive"))
         nets["GND"].append(("C1", "2", "passive"))
         self.assertEqual(len(_pp001([U, C, self.C2, self.SW], nets)), 1)
+
+
+U2 = {"reference": "U2", "type": "ic", "value": "74HC74"}
+FB = {"reference": "FB1", "type": "ferrite_bead", "value": "600R"}
+# A logic input on a net keeps it from being a rail by its pins alone.
+LOGIC = ("U2", "2", "input", "D")
+
+
+class PowerSymbolRail(unittest.TestCase):
+    """A net with a power symbol is a rail even when its name is not read as one."""
+
+    PARTS = [U, C, U2, FB]
+
+    def _nets(self, *symbol):
+        return {"VSOLAR": [("U1", "1", "power_in", "VIN"), ("C1", "1", "passive"), LOGIC, *symbol],
+                "GND": [("C1", "2", "passive")]}
+
+    def test_a_power_symbol_on_the_pin_net_feeds_it(self):
+        self.assertEqual(_pp001(self.PARTS, self._nets(("#PWR01", "1", "power_in", "VSOLAR"))), [])
+
+    def test_a_power_symbol_behind_a_ferrite_feeds_the_pin(self):
+        nets = {"VSOLAR": [("FB1", "1", "passive"), ("#PWR01", "1", "power_in", "VSOLAR")],
+                "N_U1": [("U1", "1", "power_in", "VIN"), ("FB1", "2", "passive"), ("C1", "1", "passive"), LOGIC],
+                "GND": [("C1", "2", "passive")]}
+        self.assertEqual(_pp001(self.PARTS, nets), [])
+        nets["VSOLAR"].pop()
+        self.assertEqual(len(_pp001(self.PARTS, nets)), 1)
+
+    def test_the_same_net_without_a_symbol_or_with_a_flag_alone_is_not_fed(self):
+        self.assertEqual(len(_pp001(self.PARTS, self._nets())), 1)
+        self.assertEqual(len(_pp001(self.PARTS, self._nets(("#FLG01", "1", "power_in", "pwr")))), 1)
+
+    def test_a_ground_symbol_does_not_feed_a_supply_pin(self):
+        nets = {"N_U1": [("U1", "1", "power_in", "VIN"), ("FB1", "2", "passive"), ("C1", "1", "passive"), LOGIC],
+                "GND": [("FB1", "1", "passive"), ("C1", "2", "passive"), ("#PWR02", "1", "power_in", "GND")]}
+        self.assertEqual(len(_pp001(self.PARTS, nets)), 1)
+
+
+class SupplyLabelOnASheetReadAlone(unittest.TestCase):
+    """The supply may come through a global or hierarchical label from a sheet that was not read."""
+
+    PARTS = [U, C, U2, FB]
+    DIRECT = {"CORE": [("U1", "1", "power_in", "VDD"), ("C1", "1", "passive"), LOGIC],
+              "GND": [("C1", "2", "passive")]}
+    BEHIND_FERRITE = {"CORE": [("FB1", "1", "passive")],
+                      "N_U1": [("U1", "1", "power_in", "VDD"), ("FB1", "2", "passive"), ("C1", "1", "passive"), LOGIC],
+                      "GND": [("C1", "2", "passive")]}
+
+    def _count(self, nets, kind, *, alone, on="CORE"):
+        return len(_pp001(self.PARTS, nets, labels={on: [{"name": on, "type": kind}]}, standalone_sheet=alone))
+
+    def test_a_label_that_leaves_the_sheet_feeds_the_pin(self):
+        for nets in (self.DIRECT, self.BEHIND_FERRITE):
+            for kind in ("hierarchical_label", "global_label"):
+                self.assertEqual(self._count(nets, kind, alone=True), 0, kind)
+
+    def test_the_same_label_on_a_whole_design_keeps_the_error(self):
+        for nets in (self.DIRECT, self.BEHIND_FERRITE):
+            for kind in ("hierarchical_label", "global_label"):
+                self.assertEqual(self._count(nets, kind, alone=False), 1, kind)
+
+    def test_the_port_of_a_child_sheet_that_was_read_keeps_the_error(self):
+        # A child's hierarchical label carries its sheet's path; both ends of it were read.
+        label = {"name": "/0e77ea5f-a8d9-4cb8-9c5e-0bb418b0c4fd/CORE", "type": "hierarchical_label"}
+        self.assertEqual(len(_pp001(self.PARTS, self.DIRECT, labels={"CORE": [label]}, standalone_sheet=True)), 1)
+        own = {"name": "CORE", "type": "hierarchical_label"}
+        self.assertEqual(_pp001(self.PARTS, self.DIRECT, labels={"CORE": [label, own]}, standalone_sheet=True), [])
+
+    def _behind(self, part, kind, *, alone):
+        """CORE, labelled, reaches the pin's net only through *part*."""
+        nets = {"CORE": [(part["reference"], "1", "passive")],
+                "N_U1": [("U1", "1", "power_in", "VDD"), (part["reference"], "2", "passive"), ("C1", "1", "passive"), LOGIC],
+                "GND": [("C1", "2", "passive")]}
+        return len(_pp001([U, C, U2, part], nets, labels={"CORE": [{"name": "CORE", "type": kind}]},
+                          standalone_sheet=alone))
+
+    def test_a_label_behind_a_filter_resistor_feeds_the_pin(self):
+        for kind in ("hierarchical_label", "global_label"):
+            r = {"reference": "R1", "type": "resistor", "value": "100"}
+            self.assertEqual(self._behind(r, kind, alone=True), 0, kind)
+            self.assertEqual(self._behind(r, kind, alone=False), 1, kind)
+            self.assertEqual(self._behind({**r, "value": "10k"}, kind, alone=True), 1, kind)
+
+    def test_a_label_behind_a_switch_feeds_the_pin(self):
+        for kind in ("hierarchical_label", "global_label"):
+            sw = {"reference": "SW1", "type": "switch", "value": "SW_SPST"}
+            self.assertEqual(self._behind(sw, kind, alone=True), 0, kind)
+            self.assertEqual(self._behind(sw, kind, alone=False), 1, kind)
+
+    def test_a_local_label_or_none_keeps_the_error(self):
+        self.assertEqual(self._count(self.DIRECT, "label", alone=True), 1)
+        self.assertEqual(len(_pp001(self.PARTS, self.DIRECT, standalone_sheet=True)), 1)
+
+    def test_a_ground_label_does_not_feed_a_supply_pin(self):
+        nets = {"N_U1": [("U1", "1", "power_in", "VDD"), ("FB1", "2", "passive"), ("C1", "1", "passive"), LOGIC],
+                "GND": [("FB1", "1", "passive"), ("C1", "2", "passive")]}
+        self.assertEqual(self._count(nets, "global_label", alone=True, on="GND"), 1)
+
+    def test_a_label_behind_a_capacitor_keeps_the_error(self):
+        nets = {"CORE": [("C1", "2", "passive")],
+                "N_U1": [("U1", "1", "power_in", "VDD"), ("C1", "1", "passive")]}
+        self.assertEqual(self._count(nets, "global_label", alone=True), 1)
+
+
+class GroundPinPath(unittest.TestCase):
+    """A ground pin needs a path to ground, not to a supply."""
+
+    PARTS = [U, C, U2, FB]
+
+    def _through_ferrite(self, pin_name, far="GND"):
+        nets = {"N_U1": [("U1", "4", "power_in", pin_name), ("FB1", "2", "passive"), ("C1", "1", "passive"), LOGIC],
+                "GND": [("C1", "2", "passive")]}
+        nets.setdefault(far, []).append(("FB1", "1", "passive"))
+        return len(_pp001(self.PARTS, nets))
+
+    def test_a_ground_pin_reaches_ground_through_a_ferrite(self):
+        for name in ("GND", "AGND", "PGND", "DGND", "VSS", "VSSA", "GND_1", "GND2", "EP", "PAD", "EPAD"):
+            self.assertEqual(self._through_ferrite(name), 0, name)
+
+    def test_a_supply_pin_that_reaches_only_ground_keeps_the_error(self):
+        for name in ("VDD", "VCC", "VIN", "V+", "VEE", ""):
+            self.assertEqual(self._through_ferrite(name), 1, name)
+
+    def test_a_ground_pin_that_does_not_reach_ground_keeps_the_error(self):
+        self.assertEqual(self._through_ferrite("GND", far="N_X"), 1)
+        ac = {"N_U1": [("U1", "4", "power_in", "GND"), ("C1", "1", "passive")], "GND": [("C1", "2", "passive")]}
+        self.assertEqual(len(_pp001(self.PARTS, ac)), 1)
 
 
 if __name__ == "__main__":
