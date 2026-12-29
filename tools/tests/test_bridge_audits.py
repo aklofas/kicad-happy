@@ -91,8 +91,8 @@ class OpenJumperBesideASupplyEntry(unittest.TestCase):
         found = self._audit(_conn("J1", "Connector_Generic:Conn_01x02"), ("passive", "Pin_1"))
         self.assertSupplyEntry(found)
         self.assertTrue(found[0]["description"].endswith(
-            " An open solder jumper also reaches a source (+3V3 via JP1); if the connector or battery "
-            "on this net does not supply it, the jumper must be closed."))
+            " An open solder jumper also reaches a source (+3V3 via JP1); if nothing else supplies this net, "
+            "the jumper must be closed."))
 
     def test_two_open_jumpers_ask_for_one_of_them(self):
         # a voltage-select pair: closing both would short +1V8 to +3V3
@@ -111,8 +111,8 @@ class OpenJumperBesideASupplyEntry(unittest.TestCase):
         (found,) = [x for x in f if x["nets"][0] == "VCC"]
         self.assertEqual(found["rule_id"], "RS-001")
         self.assertTrue(found["description"].endswith(
-            " An open solder jumper also reaches a source (+1V8 via JP4, +3V3 via JP5); if the connector or "
-            "battery on this net does not supply it, one of these jumpers must be closed."), found["description"])
+            " Open solder jumpers also reach a source (+1V8 via JP4, +3V3 via JP5); if nothing else supplies "
+            "this net, one of these jumpers must be closed."), found["description"])
 
     def test_open_jumper_beside_a_battery_is_rs001(self):
         self.assertSupplyEntry(self._audit(_conn("BT1", "Device:Battery_Cell", kind="battery"), ("passive", "+")))
@@ -144,6 +144,144 @@ class OpenJumperBesideASupplyEntry(unittest.TestCase):
     def test_open_jumper_with_no_supply_entry_keeps_rs002(self):
         self.assertOpenJumperError(self._audit({"reference": "C1", "type": "capacitor", "value": "100n"},
                                                ("passive", "1")))
+
+    def test_an_unfitted_connector_or_battery_is_no_supply_entry(self):
+        for entry in (_conn("J1", "Connector_Generic:Conn_01x02"), _conn("BT1", "Device:Battery_Cell", kind="battery")):
+            self.assertOpenJumperError(self._audit({**entry, "dnp": True}, ("passive", "Pin_1")))
+
+
+def _part(ref, kind, value="", **more):
+    return {"reference": ref, "type": kind, "value": value, **more}
+
+
+class OpenJumperBesideAFeed(unittest.TestCase):
+    """JP1 is open between VCC, which powers U1, and +3V3, which U2 drives; another part or a sheet
+    entry on VCC may feed it."""
+
+    def _audit(self, comps=(), nets=None, vcc=(), flagged=(), labels=(), alone=False, regulators=None,
+               transistors=None, jumpers=()):
+        comps = [U, _part("U2", "ic", "AMS1117-3.3"), _part("JP1", "jumper", "SolderJumper_2_Open"), *comps]
+        ctx = _ctx(comps, {"VCC": [("U1", "1", "power_in"), ("JP1", "1", "passive"), *vcc],
+                           "+3V3": [("U2", "2", "power_out"), ("JP1", "2", "passive")], **(nets or {})})
+        ctx.standalone_sheet = alone
+        for net in flagged:
+            ctx.nets[net]["has_pwr_flag"] = True
+        ctx.nets["VCC"]["labels"] = list(labels)
+        f = audit_rail_sources(ctx, power_regulators=regulators, transistor_circuits=transistors, solder_jumpers=[
+            {"reference": "JP1", "default_state": "open", "nets": ["VCC", "+3V3"]}, *jumpers])
+        (found,) = [x for x in f if x["nets"][0] == "VCC"]
+        if found["rule_id"] == "RS-001":
+            self.assertEqual(found["severity"], "warning")
+            self.assertIn("(+3V3 via JP1)", found["description"])
+        return found["rule_id"]
+
+    def _series(self, part, far=(("J1", "1", "passive", "Pin_1"),), more=(), nets=None, **kw):
+        """*part* joins VCC to the net VIN_RAW, which holds *far*."""
+        ref = part["reference"]
+        return self._audit([part, _conn("J1", "Connector_Generic:Conn_01x02"), *more],
+                           {"VIN_RAW": [(ref, "2", "passive"), *far], **(nets or {})}, [(ref, "1", "passive")], **kw)
+
+    def test_a_series_part_from_a_connector(self):
+        for part, rule in ((_part("F1", "fuse", "1A"), "RS-001"), (_part("FB1", "ferrite_bead", "600R"), "RS-001"),
+                           (_part("L1", "inductor", "10u"), "RS-001"), (_part("R1", "resistor", "0R"), "RS-001"),
+                           (_part("R1", "resistor", "1"), "RS-001"), (_part("R1", "resistor", "10"), "RS-002"),
+                           (_part("R1", "resistor", "DNP"), "RS-002"), (_part("C1", "capacitor", "100n"), "RS-002"),
+                           (_part("F1", "fuse", "1A", dnp=True), "RS-002")):
+            self.assertEqual(self._series(part), rule, part)
+
+    def test_a_series_part_from_a_sourced_net(self):
+        source = [("U3", "2", "power_out")]
+        self.assertEqual(self._series(_part("F1", "fuse"), source, [_part("U3", "ic")]), "RS-001")
+        self.assertEqual(self._series(_part("F1", "fuse"), (), flagged=["VIN_RAW"]), "RS-001")
+        self.assertEqual(self._audit([_part("F1", "fuse"), _part("NT1", "net_tie"), _part("U3", "ic")], {
+            "VIN_RAW": [("F1", "2", "passive"), ("NT1", "1", "passive")],
+            "VIN_TIED": [("NT1", "2", "passive"), ("U3", "2", "power_out")]}, [("F1", "1", "passive")]), "RS-001")
+
+    def test_a_series_part_from_a_net_with_no_supply(self):
+        self.assertEqual(self._series(_part("F1", "fuse"), [("U3", "2", "power_in")], [_part("U3", "ic")]), "RS-002")
+        # a logic output is no supply, and neither is a power symbol in a whole design
+        self.assertEqual(self._series(_part("R1", "resistor", "0R"), [("U3", "2", "output")], [_part("U3", "ic")]), "RS-002")
+        self.assertEqual(self._series(_part("F1", "fuse"), [("#PWR01", "1", "power_in")]), "RS-002")
+
+    def test_a_series_part_from_an_unfitted_connector_or_a_debug_reference(self):
+        far = [("J2", "1", "passive", "VTref")]
+        self.assertEqual(self._series(_part("F1", "fuse"), far, [_conn("J2", "Connector:Conn_ARM_JTAG_SWD_10")]), "RS-002")
+        self.assertEqual(self._series(_part("F1", "fuse"), far, [
+            {**_conn("J2", "Connector_Generic:Conn_01x02"), "dnp": True}]), "RS-002")
+
+    def test_a_part_on_more_than_two_nets_joins_none_of_them(self):
+        # element 1 of the array leads from VCC to a dead net, element 2 to a signal on the connector
+        array = {"N_DEAD": [("RN1", "8", "passive")], "SIG": [("RN1", "2", "passive"), ("U1", "5", "input")]}
+        self.assertEqual(self._series(_part("RN1", "resistor", "0R"), [("J1", "1", "passive", "Pin_1")], nets=array), "RS-002")
+        # a memory chip typed as a fuse by its reference
+        ram = {"D0": [("F16", "9", "bidirectional", "D0")]}
+        self.assertEqual(self._series(_part("F16", "fuse", "MB8464A"), nets=ram), "RS-002")
+
+    def test_a_part_to_ground_is_no_feed_though_a_connector_is_on_ground(self):
+        ground = {"GND": [("J1", "2", "passive", "Pin_2"), ("Q1", "2", "passive", "S"), ("L1", "2", "passive")]}
+        for part, pin in ((_part("Q1", "transistor"), ("Q1", "3", "passive", "D")),
+                          (_part("L1", "inductor", "10u"), ("L1", "1", "passive"))):
+            self.assertEqual(self._audit([part, _conn("J1", "Connector_Generic:Conn_01x02")], ground, [pin]), "RS-002", part)
+
+    def test_the_inductor_of_a_converter_that_the_rail_feeds(self):
+        far = [("U3", "2", "power_out", "SW")]
+        boost = {"ref": "U3", "sw_net": "VIN_RAW", "output_rail": "VBOOST"}
+        self.assertEqual(self._series(_part("L1", "inductor", "10u"), far, [_part("U3", "ic")], regulators=[boost]), "RS-002")
+
+    def test_a_closed_jumper_from_a_connector(self):
+        for state, nets, rule in (("bridged", ["VCC", "VIN_RAW"], "RS-001"), ("unknown", ["VCC", "VIN_RAW"], "RS-002"),
+                                  ("bridged", ["VCC", "VIN_RAW", "VAUX"], "RS-002")):
+            self.assertEqual(self._series(_part("JP2", "jumper"), jumpers=[
+                {"reference": "JP2", "default_state": state, "nets": nets}]), rule, (state, nets))
+
+    def _transistor(self, vcc_pin, far_pin, far=(("J1", "1", "passive", "Pin_1"),), more=(), nets=None, **kw):
+        q1 = _part("Q1", "transistor", "Q", **kw.pop("part", {}))
+        return self._audit([q1, _conn("J1", "Connector_Generic:Conn_01x02"), *more],
+                           {"VIN_RAW": [("Q1", "2", "passive", far_pin), *far],
+                            "Q1_CTRL": [("Q1", "1", "input", "G")], **(nets or {})},
+                           [("Q1", "3", "passive", vcc_pin)], **kw)
+
+    def test_a_transistor_channel_from_a_connector(self):
+        for vcc_pin, far_pin, rule in (("D", "S", "RS-001"), ("S", "D", "RS-001"), ("C", "E", "RS-001"),
+                                       ("D", "G", "RS-002"), ("B", "E", "RS-002")):
+            self.assertEqual(self._transistor(vcc_pin, far_pin), rule, (vcc_pin, far_pin))
+        self.assertEqual(self._transistor("D", "S", part={"dnp": True}), "RS-002")
+
+    def test_a_half_bridge_output_is_no_feed(self):
+        self.assertEqual(self._transistor(
+            "D", "S", [("J1", "1", "passive", "Pin_1"), ("Q2", "3", "passive", "D")], [_part("Q2", "transistor")],
+            {"GND": [("Q2", "2", "passive", "S")]}), "RS-002")
+
+    def test_the_output_of_a_high_side_switch_is_no_feed(self):
+        # Q1's gate is driven by U1: VCC on the source is the switch's input, VCC on the drain its output
+        for vcc_pin, far_pin, source, drain, rule in (("S", "D", "VCC", "VIN_RAW", "RS-002"),
+                                                      ("D", "S", "VIN_RAW", "VCC", "RS-001")):
+            circuit = {"reference": "Q1", "type": "mosfet", "is_pchannel": True, "source_net": source,
+                       "drain_net": drain, "gate_net": "Q1_CTRL"}
+            self.assertEqual(self._transistor(vcc_pin, far_pin, transistors=[circuit]), rule, vcc_pin)
+
+    def test_a_power_symbol_is_an_entry_only_in_a_sheet_read_alone(self):
+        for ref in ("#PWR01", "PWR1"):
+            for more, alone, rule in (({}, True, "RS-001"), ({}, False, "RS-002"),
+                                      ({"_power_scope": "local"}, True, "RS-002")):
+                self.assertEqual(self._audit([_part(ref, "power_symbol", "VCC", **more)], alone=alone,
+                                             vcc=[(ref, "1", "power_in")]), rule, (ref, more, alone))
+
+    def test_a_label_that_leaves_a_sheet_read_alone_is_an_entry(self):
+        for kind, name, alone, rule in (("global_label", "VCC", True, "RS-001"),
+                                        ("hierarchical_label", "VCC", True, "RS-001"),
+                                        ("hierarchical_label", "/child/VCC", True, "RS-002"),
+                                        ("label", "VCC", True, "RS-002"), ("global_label", "VCC", False, "RS-002"),
+                                        ("hierarchical_label", "VCC", False, "RS-002")):
+            self.assertEqual(self._audit(labels=[{"name": name, "type": kind}], alone=alone), rule, (kind, name, alone))
+
+
+class PowerSymbolIsNoLoad(unittest.TestCase):
+    def test_a_power_symbol_without_a_hash_reference(self):
+        for ref in ("#PWR01", "PWR1"):
+            (found,) = audit_rail_sources(_ctx([_part(ref, "power_symbol", "VCC")], {"VCC": [(ref, "1", "power_in")]}))
+            self.assertEqual((found["rule_id"], found["confidence"]), ("RS-001", "heuristic"), ref)
+            self.assertIn("carries only power-symbol pins (no part's power input)", found["description"])
 
 
 class PowerPinPaths(unittest.TestCase):

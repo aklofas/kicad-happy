@@ -6050,6 +6050,18 @@ def _debug_target_reference(comp: dict, pin_name: str) -> bool:
         _DEBUG_SYMBOL.search(f"{comp.get('lib_id') or ''} {comp.get('value') or ''}"))
 
 
+def _leaves_sheet(ctx: AnalysisContext, net: str) -> bool:
+    """*net* leaves a sub-sheet that was read alone, by a global label or the sheet's own
+    hierarchical label.
+
+    A hierarchical label named /<sheet path>/NAME is the port of a sheet below this one, not
+    an entry from above; it does not count, also when that sheet's file is missing."""
+    return ctx.standalone_sheet and any(
+        lbl.get("type") == "global_label"
+        or (lbl.get("type") == "hierarchical_label" and not lbl["name"].startswith("/"))
+        for lbl in ctx.nets.get(net, {}).get("labels") or [])
+
+
 def _pchannel_switch_pins(ctx: AnalysisContext, transistor_circuits: list[dict]) -> list[tuple[str, str]]:
     """(source net, drain net) of each P-channel MOSFET high-side switch: its drain rail is
     fed from its source rail.
@@ -6116,7 +6128,9 @@ def audit_rail_sources(ctx: AnalysisContext,
     aware trace: a bridged-by-default jumper joins two nets electrically;
     if the other side has a source, the audited rail is sourced via the
     jumper (INFO). A rail reached only through an *open* jumper is an
-    error — the board won't power up until the user closes the jumper.
+    error — the board won't power up until the user closes the jumper —
+    unless a supply may enter the rail another way (``_supply_enters``,
+    ``_fed_through``): then it is RS-001, which names the jumper.
 
     Rule tiers:
       RS-001  rail has no source path at all                    severity=warning
@@ -6130,6 +6144,7 @@ def audit_rail_sources(ctx: AnalysisContext,
     # Regulator output nets (from the regulator detector) are sources
     # even when the regulator symbol uses power_in on its OUT pin.
     reg_output_nets: set[str] = set()
+    switch_nodes = {reg["sw_net"] for reg in (power_regulators or []) if reg.get("sw_net")}
     for reg in (power_regulators or []):
         out = reg.get("output_rail") or reg.get("vout_net")
         if out:
@@ -6140,9 +6155,10 @@ def audit_rail_sources(ctx: AnalysisContext,
 
     # Build a quick map of net → list of (neighbour, state, jumper_ref) tuples
     # for solder jumpers that straddle the net.
+    ref_pins = build_ref_pins(nets)
     if bridge_facts is None:
         bridge_facts = build_bridge_facts(
-            ctx.components or [], build_ref_pins(nets), solder_jumpers)
+            ctx.components or [], ref_pins, solder_jumpers)
     jumper_bridges: dict[str, list[tuple[str, str, str]]] = {}
     for fact in bridge_facts.jumpers:
         state = fact.default_state
@@ -6276,6 +6292,63 @@ def audit_rail_sources(ctx: AnalysisContext,
                                                     p.get("pin_name") or "")
                    for p in net_info.get("pins", []))
 
+    def _part(pin: dict) -> dict:
+        return ctx.comp_lookup.get(pin.get("component")) or {}
+
+    def _power_symbol_pin(pin: dict) -> bool:
+        return (pin.get("component") or "").startswith("#") or _part(pin).get("type") == "power_symbol"
+
+    def _supply_enters(members: tuple[str, ...], rail: tuple[str, ...]) -> bool:
+        # A fitted connector or battery on *members*, the rail's own nets or those behind a part on
+        # it. In a sub-sheet read alone also a power symbol (not one of KiCad's local ones) or a label
+        # that leaves the sheet: the source may be on a sheet that was not read. A debug probe's
+        # target-reference pin is not an entry on a rail that powers on-board parts: there it only
+        # senses the rail.
+        pins = [p for n in members for p in nets.get(n, {}).get("pins", [])]
+        loaded = any(p.get("pin_type") == "power_in" and not _power_symbol_pin(p)
+                     and _part(p).get("type") not in ("connector", "battery")
+                     for n in rail for p in nets.get(n, {}).get("pins", []))
+        if any(_part(p).get("type") in ("connector", "battery") and is_fitted(_part(p))
+               and not (loaded and _debug_target_reference(_part(p), p.get("pin_name") or "")) for p in pins):
+            return True
+        return ctx.standalone_sheet and (
+            any(_power_symbol_pin(p) and _part(p).get("_power_scope") != "local" for p in pins)
+            or any(_leaves_sheet(ctx, n) for n in members))
+
+    def _fed_through(ref: str, conductor: tuple[str, ...]) -> bool:
+        # A fitted fuse, ferrite, inductor, resistor of up to 1 ohm, closed jumper or transistor
+        # channel from a sourced net or one where a supply enters. A fuse, resistor or jumper on more
+        # than two nets (an array, a mistyped part) does not say which of them it joins. A converter's
+        # switch node feeds nothing here: the rail feeds its inductor.
+        comp = ctx.comp_lookup.get(ref) or {}
+        if not is_fitted(comp):
+            return False
+        fact = bridge_facts.by_ref.get(ref)
+        if comp.get("type") == "transistor":
+            far = {n for m in conductor for n in _transistor_channel_nets(ctx, ref, m, ref_pins)
+                   if not _switched_load(m, n)}
+        elif fact is not None and (fact.kind in ("inductor", "ferrite_bead")
+                                   or (len(fact.nets) == 2 and (
+                                       fact.kind == "fuse"
+                                       or (fact.kind == "jumper" and fact.default_state == "bridged")
+                                       or (fact.kind == "resistor" and fact.resistance is not None
+                                           and fact.resistance <= 1.0)))):
+            far = set(fact.nets)
+        else:
+            return False
+        behind = [conductor_of(ties, n) for n in far - set(conductor) - switch_nodes if not ctx.is_ground(n)]
+        return any(_supply_enters(members, conductor)
+                   or any(_has_direct_source(nets.get(n, {}), n, output_pins=False) for n in members)
+                   for members in behind)
+
+    def _switched_load(rail: str, net: str) -> bool:
+        # *net*, behind a transistor on *rail*, takes its current from the rail: the output of a
+        # P-channel high-side switch, or a node that a transistor also joins to ground (a half bridge).
+        if (rail, net) in switch_pins and (net, rail) not in switch_pins:
+            return True
+        return any(ctx.is_ground(n) for ref in {p.get("component") or "" for p in nets.get(net, {}).get("pins", [])}
+                   for n in _transistor_channel_nets(ctx, ref, net, ref_pins))
+
     for net_name, net_info in nets.items():
         if not _power_rail(net_name, net_info):
             continue
@@ -6345,21 +6418,13 @@ def audit_rail_sources(ctx: AnalysisContext,
             })
             continue
 
-        # A connector or battery on the rail is a supply entry, so an open jumper is only an
-        # alternative source (RS-001 names it). A debug probe's target-reference pin is not an
-        # entry on a rail that powers on-board parts: there it only senses the rail.
+        # A supply that enters on the rail, or behind a series part or transistor on it, makes an
+        # open jumper only an alternative source (RS-001 names it).
         cleared_open: list[tuple[str, str]] = []
-        if open_sources:
-            rail_pins = [(p, ctx.comp_lookup.get(p.get("component")) or {})
-                         for n in conductor for p in nets.get(n, {}).get("pins", [])]
-            loaded = any(p.get("pin_type") == "power_in"
-                         and not (p.get("component") or "").startswith("#")
-                         and comp.get("type") not in ("connector", "battery")
-                         for p, comp in rail_pins)
-            if any(comp.get("type") in ("connector", "battery")
-                   and not (loaded and _debug_target_reference(comp, p.get("pin_name") or ""))
-                   for p, comp in rail_pins):
-                cleared_open, open_sources = open_sources, []
+        if open_sources and (_supply_enters(conductor, conductor) or any(
+                _fed_through(p.get("component") or "", conductor)
+                for n in conductor for p in nets.get(n, {}).get("pins", []))):
+            cleared_open, open_sources = open_sources, []
 
         if open_sources:
             neighbours = ", ".join(f"{n} via {j}" for n, j in open_sources)
@@ -6405,8 +6470,7 @@ def audit_rail_sources(ctx: AnalysisContext,
         # A power symbol's hidden pin is not a load, and a bootstrap pin is
         # fed by its own capacitor, not the rail.
         part_power_in = [p for p in net_info.get("pins", [])
-                         if p.get("pin_type") == "power_in"
-                         and not p.get("component", "").startswith("#")]
+                         if p.get("pin_type") == "power_in" and not _power_symbol_pin(p)]
         if any(not _is_bootstrap_supply_pin(ctx, p.get("component") or "", net_name,
                                             p.get("pin_name") or "")
                for p in part_power_in):
@@ -6436,9 +6500,11 @@ def audit_rail_sources(ctx: AnalysisContext,
                             "no power_out pin, no PWR_FLAG, no regulator "
                             "output mapping, and no bridged solder jumper "
                             "path to a sourced net."
-                            + (" An open solder jumper also reaches a source ("
+                            + ((" Open solder jumpers also reach a source ("
+                                if len({j for _, j in cleared_open}) > 1
+                                else " An open solder jumper also reaches a source (")
                                + ", ".join(f"{n} via {j}" for n, j in cleared_open)
-                               + "); if the connector or battery on this net does not supply it, "
+                               + "); if nothing else supplies this net, "
                                + ("one of these jumpers" if len({j for _, j in cleared_open}) > 1
                                   else "the jumper")
                                + " must be closed." if cleared_open else "")),
@@ -7069,14 +7135,6 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
         return any((p.get("component") or "").startswith("#") and not p["component"].startswith("#FLG")
                    for p in nets.get(net, {}).get("pins", []))
 
-    def _leaves_sheet(net: str) -> bool:
-        # A hierarchical label named /<sheet path>/NAME is the port of a sheet below this one, not
-        # an entry from above; it does not count, also when that sheet's file is missing.
-        return ctx.standalone_sheet and any(
-            lbl.get("type") == "global_label"
-            or (lbl.get("type") == "hierarchical_label" and not lbl["name"].startswith("/"))
-            for lbl in nets.get(net, {}).get("labels") or [])
-
     def _ac_coupled(net: str) -> bool:
         # Only IC pins and capacitors on the net, and a two-pin capacitor from it
         # to another (non-ground) rail: the supply reaches the pin through a cap.
@@ -7097,7 +7155,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     def _is_dc_rail(net: str, via: str = "") -> bool:
         if ctx.is_ground(net):
             return False
-        if _has_source(net, via) or _has_power_symbol(net) or _leaves_sheet(net):
+        if _has_source(net, via) or _has_power_symbol(net) or _leaves_sheet(ctx, net):
             return True
         if not ctx.is_power_net(net):
             return False

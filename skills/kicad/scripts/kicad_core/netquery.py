@@ -95,10 +95,12 @@ def build_bridge_facts(components: list[dict],
                        solder_jumpers: list[dict] | None) -> BridgeFacts:
     """Build the shared DC-bridge facts for the RS and PP audits.
 
-    Acceptance stays with each audit: RS accepts two-net jumpers in state
-    bridged/open and net ties; PP accepts inductors, ferrite beads, fuses,
-    resistors <= 1 Ω, bridged jumpers and net ties; a fitted resistor above 1 Ω and up
-    to 1 kΩ whose other end is a rail also feeds a pin, without the walk crossing it.
+    Acceptance stays with each audit: RS takes a source across two-net jumpers in state
+    bridged/open and net ties, and beside an open jumper also reads inductors, ferrite
+    beads, and two-net fuses, resistors <= 1 Ω and bridged jumpers as possible feeds; PP
+    accepts inductors, ferrite beads, fuses, resistors <= 1 Ω, bridged jumpers and net
+    ties; a fitted resistor above 1 Ω and up to 1 kΩ whose other end is a rail
+    also feeds a pin, without the walk crossing it.
     This function only records facts.
     A net tie keeps its nets apart in names, as KiCad does, but is one conductor.
     """

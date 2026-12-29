@@ -55,8 +55,9 @@ PP001 = _part("CHIP", "U1", 1000, "CORE", "GND") + _part("CAP", "C1", 2000, "COR
 # The same wiring with a local label on CORE, or with a hierarchical one
 PP001_LOCAL, PP001_HIER = (_part("CHIP", "U1", 1000, "CORE", "GND", kind=k) + _part("CAP", "C1", 2000, "CORE", "+5V", kind=k)
                            for k in ("Label", "HLabel"))
-RS002 = (_part("CHIP", "U3", 3000, "+3V3", "GND") + _part("SOURCE", "U2", 4000, "VBUS", "GND")
-         + _part("SolderJumper_2_Open", "JP1", 5000, "+3V3", "VBUS"))
+RS002, RS002_LOCAL, RS002_HIER = (
+    _part("CHIP", "U3", 3000, "+3V3", "GND", kind=k) + _part("SOURCE", "U2", 4000, "VBUS", "GND", kind=k)
+    + _part("SolderJumper_2_Open", "JP1", 5000, "+3V3", "VBUS", kind=k) for k in ("GLabel", "Label", "HLabel"))
 RS001 = _part("CHIP", "U4", 7000, "+1V8", "GND")
 PR001 = _part("PCA9555", "U5", 8000, "SDA", "SCL")
 PULLUPS = _part("RES", "R1", 9000, "+3V3", "SDA") + _part("RES", "R2", 9500, "+3V3", "SCL")
@@ -243,7 +244,7 @@ class SubSheetReadAlone(unittest.TestCase):
             finalize_for_cli(result, {}, schematic_path=path, lifecycle=False, stage=None)
         return result
 
-    def _project(self, target, body=PP001_LOCAL + RS002, extra=()):
+    def _project(self, target, body=PP001_LOCAL + RS002_LOCAL, extra=()):
         return self._read(target, extra, root=_sheet("child.sch"), child=body)
 
     def test_a_supply_that_enters_by_a_label_is_not_reported(self):
@@ -252,6 +253,16 @@ class SubSheetReadAlone(unittest.TestCase):
             child, root = self._project("child", body), self._project("root", body)
             self.assertEqual([f["severity"] for f in root["findings"] if f["rule_id"] == "PP-001"], ["error"])
             self.assertEqual([f for f in child["findings"] if f["rule_id"] == "PP-001"], [])
+
+    def test_a_rail_that_enters_by_a_label_beside_an_open_jumper_is_rs001(self):
+        for body in (RS002, RS002_HIER):
+            root = _only(self._project("root", body), "RS-002")
+            self.assertEqual((root["severity"], root["confidence"]), ("error", "deterministic"))
+            child = self._project("child", body)["findings"]
+            self.assertEqual([f for f in child if f["rule_id"] == "RS-002"], [])
+            (rail,) = [f for f in child if f["rule_id"] == "RS-001" and f["nets"][0].endswith("+3V3")]
+            self.assertEqual((rail["severity"], _confidences(rail)), ("warning", ("heuristic",) * 2))
+            self.assertIn("via JP1); if nothing else supplies this net, the jumper must be closed.", rail["description"])
 
     def test_a_supply_net_without_such_a_label_is_still_a_warning(self):
         self.assertEqual(_only(self._project("child", PP001_LOCAL), "PP-001")["severity"], "warning")
@@ -307,13 +318,13 @@ class SubSheetReadAlone(unittest.TestCase):
 
     def test_both_reasons_in_one_sentence(self):
         for rule_id in ("PP-001", "RS-002"):
-            text = _only(self._project("child", PP001_LOCAL + RS002 + UNREAD), rule_id)["description"]
+            text = _only(self._project("child", PP001_LOCAL + RS002_LOCAL + UNREAD), rule_id)["description"]
             self.assertEqual(text.count("Reported as a warning"), 1)
             self.assertTrue(text.endswith(f"{NOTE[:-1]}; {self.ALONE}."), text)
 
     def test_a_second_pass_adds_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
-            self._files(tmp, root=_sheet("child.sch"), child=PP001_LOCAL + RS002 + PR001)
+            self._files(tmp, root=_sheet("child.sch"), child=PP001_LOCAL + RS002_LOCAL + PR001)
             path = os.path.join(tmp, "child.sch")
             result = analyze_schematic(path)
             _qualify_absence_findings(result, path)
@@ -340,7 +351,7 @@ class SubSheetReadAlone(unittest.TestCase):
             self.assertNotIn("Reported as a warning", found["description"])
 
     def test_sheet_of_two_projects_reports_warnings(self):
-        result = self._read("child", root_a=_sheet("child.sch"), root_b=_sheet("child.sch"), child=PP001_LOCAL + RS002)
+        result = self._read("child", root_a=_sheet("child.sch"), root_b=_sheet("child.sch"), child=PP001_LOCAL + RS002_LOCAL)
         self.assertEqual([_only(result, r)["severity"] for r in ("PP-001", "RS-002")], ["warning"] * 2)
 
     def test_only_the_absence_rules_are_lowered(self):
