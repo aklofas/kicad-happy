@@ -6591,6 +6591,71 @@ _INTERNAL_REG_PART_PINS = (
     (re.compile(r"CY8C40"), frozenset({"VCCD"})),
     # ATM90E32AS Atmel-46003B, §3.1 p.10: "The regulated 1.8V power is connected to the VDD18 pin"
     (re.compile(r"ATM90E32"), frozenset({"VDD18"})),
+    # MFRC522 Rev. 3.9, pin table p.7: VMID "internal reference voltage"
+    (re.compile(r"RC522"), frozenset({"VMID"})),
+    # DRV8320 / 8323 SLVSDJ3D, pin tables p.5-9: DVDD "3.3V internal regulator output"
+    (re.compile(r"DRV832[03]"), frozenset({"DVDD"})),
+    # DRV8350 / 8353 SLVSDY6A, pin tables p.3-6: DVDD "5-V internal regulator output", VGLS "11-V ..."
+    (re.compile(r"DRV835[03]"), frozenset({"DVDD", "VGLS"})),
+    # DRV8301 SLOS719F, DRV8302 SLES267C, pin tables p.4: AVDD, DVDD "This is an output", GVDD
+    # "Internal gate driver voltage regulator"
+    (re.compile(r"DRV830[12]"), frozenset({"AVDD", "DVDD", "GVDD"})),
+    # DRV8305 SLVSCX2B p.25: "two internal regulators, DVDD and AVDD ... may not be supplied externally"
+    (re.compile(r"DRV8305"), frozenset({"AVDD", "DVDD"})),
+    # DRV8316C SLVSH07 p.4, MCT8316Z SLVSF18B p.5: AVDD "3.3-V internal regulator output"
+    (re.compile(r"(?:DRV|MCT)8316"), frozenset({"AVDD"})),
+    # MCF8329A SLLSFQ7, pin table p.3-4: AVDD, DVDD regulator outputs, GVDD "Gate driver power supply output"
+    (re.compile(r"MCF8329"), frozenset({"AVDD", "DVDD", "GVDD"})),
+    # DRV8833 SLVSAR1E p.3, HR8833 (Heroic) p.3: VINT "Internal supply", "Bypass to GND"
+    (re.compile(r"(?:DRV|HR)8833"), frozenset({"VINT"})),
+    # DRV8873 SLVSET1 p.3: DVDD "5-V internal digital-supply regulator"
+    # DRV8424 / 8425 SLOSE59C p.31, DRV8426 SLOSE55C p.28: DVDD is the output of the integrated regulator
+    (re.compile(r"DRV8873|DRV842[4-6]"), frozenset({"DVDD"})),
+    # TAS2780 SLOSE75B p.3, TLV320ADC3140 SBAS993B p.5: DREG digital core regulator output
+    (re.compile(r"TAS2780|TLV320ADC3140"), frozenset({"DREG"})),
+    # PCM5100A / 5101A / 5102A SLAS859C p.5: LDOO "Internal logic supply rail terminal for decoupling",
+    # VNEG "Negative charge pump rail terminal for decoupling" (LDOO can also take an external 1.8 V)
+    (re.compile(r"PCM510[0-2]"), frozenset({"LDOO", "VNEG"})),
+    # PCM1803A SLES142B p.3: VREF1, VREF2 "decoupling capacitor"
+    (re.compile(r"PCM1803"), frozenset({"VREF1", "VREF2"})),
+    # PCM1804 SLES022C p.4: voltage reference outputs and common-mode voltages
+    (re.compile(r"PCM1804"), frozenset({"VREFL", "VREFR", "VCOML", "VCOMR"})),
+    # PCM2906C SBFS037 p.6: internal supplies, note 5 "Connect a decoupling capacitor to GND"
+    (re.compile(r"PCM2906C"), frozenset({"VCCCI", "VCCP1I", "VCCP2I", "VCCXI", "VDDI", "VCOM"})),
+    # BQ79616 SLUSF21A p.3: AVDD, DVDD "regulated output", CVDD "5-V daisy chain communication and I/Os
+    # power supply", which "supports an additional 10-mA external load", NEG5V "Negative 5-V charge pump",
+    # REFHP "Precision reference output", TSREF "5-V bias voltage for NTC thermistor"
+    (re.compile(r"BQ79616"), frozenset({"AVDD", "DVDD", "CVDD", "NEG5V", "REFHP", "TSREF"})),
+    # VCC is the output of the internal bias regulator: LM5158 SNVSBZ7 p.4, LM76005 SNVSBK5A p.4,
+    # LM5118 SNVS566J p.4, TPS55289 SLVSGA9A p.4, TPS552892 SLVSH28A p.4 (on the last two EXTVCC at
+    # logic low selects an external 5 V instead; EXTVCC is not read here)
+    (re.compile(r"LM5158|LM76005|LM5118|TPS55289"), frozenset({"VCC"})),
+    # TPS65400 SLVSCQ9E p.4: VDDA, VDDD "output of internal regulator"
+    (re.compile(r"TPS65400"), frozenset({"VDDA", "VDDD"})),
+    # TPS63700 SLVS530D p.3: VREF "Reference voltage output"
+    (re.compile(r"TPS63700"), frozenset({"VREF"})),
+    # TUSB1210 SLLSE09J p.5: VDD15 "1.5 V internal LDO output" (VDD18 is an input)
+    (re.compile(r"TUSB1210"), frozenset({"VDD15"})),
+    # MSPM0G350x SLASEX6C p.18: VCORE "Regulated core power supply output"; MSPM0Gx51x SLASFA2C
+    # p.43: "VCORE capacitor connection"
+    (re.compile(r"M0G(?:350[5-7]|[13]51[89])"), frozenset({"VCORE"})),
+    # ES9023 v0.72 p.3: NEG "Negative Power Supply (Internally Generated)"
+    (re.compile(r"ES9023"), frozenset({"NEG"})),
+    # PAM8403 DS36439 Rev. 2 p.2: VREF "Internal analog reference, connect a bypass capacitor"
+    (re.compile(r"PAM8403"), frozenset({"VREF"})),
+    # NAU7802 Rev. 2.6 p.6: VBG "Reference Voltage Output and Bypass"
+    (re.compile(r"NAU7802"), frozenset({"VBG"})),
+)
+
+# Pins that are no regulator output and still take no external supply on these parts, with what the
+# data sheet says the pin is.
+_PART_FED_PINS = (
+    # TPS63700 SLVS530D p.3: "Compensation pin for control, connect a 4.7 nF capacitor between this pin and GND"
+    (re.compile(r"TPS63700"), "COMP", "the compensation pin of its control loop, which takes a capacitor to ground"),
+    # BQ25620 / 25622 SLUSEG2D p.6: the internal reverse block MOSFET is "connected between VBUS and PMID";
+    # BQ25798 SLUSDV2C p.4: "An input current sensing circuit is connected between VBUS and PMID"
+    (re.compile(r"BQ2562[02]|BQ25798"), "PMID",
+     "the charger input VBUS after an internal FET or current sense, which takes capacitors to ground"),
 )
 
 
@@ -6602,6 +6667,13 @@ def _is_internal_regulator_pin(pin_name: str, part: str = "") -> bool:
         return True
     part = (part or "").upper()
     return any(rx.search(part) and names & pins for rx, pins in _INTERNAL_REG_PART_PINS)
+
+
+def _part_fed_pin(pin_name: str, part: str) -> str:
+    """What the data sheet says a pin of ``_PART_FED_PINS`` is, "" for any other pin; *part* as in
+    ``_is_internal_regulator_pin``."""
+    names = {p.strip() for p in (pin_name or "").upper().split("/")}
+    return next((what for rx, pin, what in _PART_FED_PINS if pin in names and rx.search(part.upper())), "")
 
 
 def _is_bootstrap_pin_name(pin_name: str) -> bool:
@@ -6714,6 +6786,66 @@ def _is_bootstrap_supply_pin(ctx: AnalysisContext, ref: str, net: str, pin_name:
                                       for q in ctx.nets.get(n, {}).get("pins", [])
                                       if q.get("component") == ref)
     return False
+
+
+# A charge pump's pins, by name; each name counts only with the capacitors that _is_charge_pump_pin asks for.
+#   flying capacitor: CP1 / CP2 DRV8818 SLVSAX9G p.3, CPH / CPL DRV8323 SLVSDJ3D p.5, CP / CN ES9023
+#     v0.72 p.3, C1+ / C1- MAX232 SLLS047N p.3, C1P / C1N EastRising ER-OLED0.96-1 p.9
+#   reservoir: VCP DRV8818 p.3, DRV8323 p.6 ("Charge pump output", capacitor to VM), CP DRV8316C SLVSH07 p.4
+#   RS-232 driver reservoir: VS+ / VS- MAX232 p.3, V+ / V- MAX3232 SLLS410O p.3 ("charge pump output for
+#     storage capacitor only")
+_FLYING_CAP_PIN = re.compile(r"CP[12HL]|C[PN]|C[12][+\-PN]")
+_PUMP_RESERVOIR_PIN = re.compile(r"V?CP")
+_RS232_RESERVOIR_PIN = re.compile(r"VS?[+-]")
+_OLED_PANEL = re.compile(r"SSD1306|OLED")
+
+
+def _is_charge_pump_pin(ctx: AnalysisContext, ref: str, net: str, pin_name: str) -> bool:
+    """A power pin that the part's own charge pump makes or switches, not a rail. Only capacitors, test
+    points and this part sit on its net, and it is one of:
+
+    - a flying-capacitor pin whose capacitor goes to another such pin of the part;
+    - VCP or CP with its capacitor to a net other than ground, or beside a flying capacitor;
+    - V+ or V- of a part with two flying capacitors, an RS-232 driver (an inverter such as the
+      ICL7660 has one, and V+ is its supply);
+    - VCC of an OLED panel with both flying capacitors: "a stabilization capacitor ... when the
+      converter is used" and no flying capacitors when it is not (ER-OLED0.96-1 p.9);
+    - VGD of a DRV8818, "Low-side gate drive voltage", bypassed to ground (SLVSAX9G p.3)."""
+    if "?" in ref:  # an unannotated reference names several parts
+        return False
+
+    def _capacitor_far_nets(n):
+        """The far nets, ground left out, of the fitted capacitors on *n*; None when another part
+        sits on it."""
+        far = set()
+        for p in ctx.nets.get(n, {}).get("pins", []):
+            cref = p.get("component") or ""
+            other = ctx.comp_lookup.get(cref) or {}
+            if cref == ref or other.get("type") == "test_point" or cref.startswith("#FLG"):
+                continue
+            if other.get("type") != "capacitor":
+                return None
+            if is_fitted(other):
+                far.update(x for x in ctx.get_two_pin_nets(cref) if x and x != n and not ctx.is_ground(x))
+        return far
+
+    far_nets = _capacitor_far_nets(net)
+    if far_nets is None:
+        return False
+    name = (pin_name or "").upper()
+    flying_pins = {n for n in _part_nets(ctx, ref) for p in ctx.nets.get(n, {}).get("pins", [])
+                   if p.get("component") == ref and _FLYING_CAP_PIN.fullmatch((p.get("pin_name") or "").upper())}
+    flying = {n for n in flying_pins if (_capacitor_far_nets(n) or set()) & flying_pins}
+    if net in flying:
+        return True
+    if _PUMP_RESERVOIR_PIN.fullmatch(name):
+        return bool(far_nets or flying)
+    comp = ctx.comp_lookup.get(ref) or {}
+    text = " ".join(str(comp.get(k) or "") for k in ("value", "lib_id", "mpn")).upper()
+    if name == "VGD":
+        return "DRV8818" in text
+    return len(flying) >= 4 and bool(_RS232_RESERVOIR_PIN.fullmatch(name)
+                                     or (name == "VCC" and _OLED_PANEL.search(text)))
 
 
 def _is_bootstrap_node(ctx: AnalysisContext, net: str, switch_net: str) -> bool:
@@ -6854,6 +6986,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     In a sub-sheet read alone, a global or hierarchical label counts as a rail: the supply may
     be on a sheet that was not read. A ground pin (``_GROUND_PIN_NAME``) is satisfied by a path
     to ground.
+    A pin that the part's own charge pump makes or switches (``_is_charge_pump_pin``) is not
+    reported.
     A net known as a rail only from its pins (a supply pin and a capacitor to ground)
     counts as reached unless it is AC-coupled: only IC pins and capacitors sit on it,
     a two-pin capacitor joins it to another rail, and it shows no source of its own
@@ -7072,6 +7206,16 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                     (ref, net_name) in switch_nodes and _is_switch_pin_name(pin_name)):
                 continue
 
+            # An internal regulator's pin is told first: one that is a charge pump's too keeps its
+            # info record.
+            part = components.get(ref) or {}
+            part_text = " ".join(str(part.get(k) or "") for k in ("value", "lib_id", "mpn"))
+            _is_internal_rail = (_is_module_internal_rail(net_name)
+                                 or _is_internal_regulator_pin(pin_name, part_text))
+            part_fed = "" if _is_internal_rail else _part_fed_pin(pin_name, part_text)
+            if not _is_internal_rail and _is_charge_pump_pin(ctx, ref, net_name, pin_name):
+                continue
+
             # If a connector is on this net, external DC supply is plausible.
             # Suppress — the RS-001 rule handles "no declared source" separately.
             if net_name in nets_with_connector:
@@ -7087,7 +7231,6 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             visited: set[str] = {net_name}
             # A power_in pin directly on a DC rail is already fed.
             reached_rail = _is_dc_rail(net_name)
-            part = components.get(ref) or {}
             sign = ("ground" if _GROUND_PIN_NAME.fullmatch(pin_name.upper())
                     else "negative" if _NEGATIVE_SUPPLY_PIN.fullmatch(pin_name.upper())
                     or _NEGATIVE_REGULATOR.search(f"{part.get('value') or ''} {part.get('lib_id') or ''}".upper())
@@ -7148,16 +7291,14 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             # Module-internal LDO rails (VDDPLL_*, VDDA_INT_*, VDDCORE_*, etc.)
             # are driven by an INTERNAL regulator inside the IC — they don't
             # need an external DC source, only decoupling. Demote to info.
-            _part = components.get(ref) or {}
-            _is_internal_rail = (_is_module_internal_rail(net_name)
-                                 or _is_internal_regulator_pin(
-                                     pin_name, " ".join(str(_part.get(k) or "")
-                                                        for k in ("value", "lib_id", "mpn"))))
-            _severity = 'info' if _is_internal_rail else 'error'
+            _severity = 'info' if _is_internal_rail or part_fed else 'error'
             _summary_prefix = (
                 f"IC power pin {pin_label} on internal-LDO rail "
                 f"(net {net_name!r}) — decoupling-only is correct"
                 if _is_internal_rail else
+                f"IC power pin {pin_label} needs no external supply "
+                f"(net {net_name!r}): fed or set inside the part"
+                if part_fed else
                 f"IC power pin {pin_label} has no DC path to a "
                 f"power rail (net {net_name!r})"
             )
@@ -7176,6 +7317,10 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                     f"internal regulator; only external decoupling is "
                     f"required. No external DC source needed."
                     if _is_internal_rail else
+                    f"Pin {pin_label} is type=power_in on net {net_name!r}, "
+                    f"which no DC path joins to a power rail. By the part's "
+                    f"datasheet the pin is {part_fed}. No external DC source is expected."
+                    if part_fed else
                     f"Pin {pin_label} is type=power_in on net "
                     f"{net_name!r}. Graph walk (≤{MAX_HOPS} "
                     f"hops, rejecting capacitor edges, "
@@ -7196,6 +7341,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                     "datasheet-recommended) decoupling cap to GND is "
                     "present. Otherwise, route an external DC source."
                     if _is_internal_rail else
+                    "Check the capacitor on this pin against the datasheet."
+                    if part_fed else
                     "Verify the schematic for this pin: the DC route must "
                     "go through a conducting element (direct wire, 0Ω "
                     "resistor, inductor, ferrite bead, or bridged solder "
@@ -7206,6 +7353,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                     "section": "Power — DC Continuity",
                     "impact": ("Module-internal rail — decoupling-only is correct."
                                if _is_internal_rail else
+                               "Fed or set inside the part; no external supply expected."
+                               if part_fed else
                                "IC supply floats DC; board will not run."),
                     "standard_ref": "",
                 },

@@ -42,14 +42,35 @@ class InternalRegulatorPin(unittest.TestCase):
                           ("VDD33", "USB3320C-EZK"), ("VDD18", "USB2244"), ("VDD18PLL", "USB2244-AEZG-06"),
                           ("VDD18", "USB2517-JZX"), ("VDD18PLL", "USB2517"),
                           ("VDDM", "TPSI3050QDWZRQ1"), ("VCCD", "CY8C4013LQI-411"),
-                          ("VDD18", "ATM90E32AS")):
+                          ("VDD18", "ATM90E32AS"),
+                          ("VMID", "MFRC522"), ("DVDD", "DRV8323SRTAR"), ("DVDD", "DRV8353SRTAR"),
+                          ("VGLS", "DRV8353SRTAR"), ("AVDD", "DRV8301DCA"), ("DVDD", "DRV8302DCA"),
+                          ("GVDD", "DRV8302DCA"), ("AVDD", "DRV83053PHP"), ("DVDD", "DRV8305"),
+                          ("AVDD", "DRV8316CR"), ("AVDD", "MCT8316ZR"), ("AVDD", "MCF8329A1IREER"),
+                          ("DVDD", "MCF8329A1IREER"), ("GVDD", "MCF8329A1IREER"), ("VINT", "DRV8833PW"),
+                          ("VINT", "HR8833"), ("DVDD", "DRV8873HPWPR"), ("DVDD", "DRV8426RGER"),
+                          ("DREG", "TAS2780"), ("DREG", "TLV320ADC3140"), ("LDOO", "PCM5102APWR"),
+                          ("VNEG", "PCM5100APWR"), ("VREF1", "PCM1803ADB"), ("VREF2", "PCM1803ADB"),
+                          ("VREFR", "PCM1804DBR"), ("VCOML", "PCM1804DBR"), ("VCCCI", "PCM2906CDBR"),
+                          ("VDDI", "PCM2906CDBR"), ("AVDD", "BQ79616PAPRQ1"), ("NEG5V", "BQ79616PAPRQ1"),
+                          ("TSREF", "BQ79616PAPRQ1"), ("VCC", "LM5158QRTERQ1"), ("VCC", "LM76005RNPR"),
+                          ("VCC", "LM5118MH"), ("VCC", "TPS55289RYQR"), ("VCC", "TPS552892RYQR"),
+                          ("VDDA", "TPS65400RGZT"),
+                          ("VDDD", "TPS65400RGZT"), ("VREF", "TPS63700DRCR"),
+                          ("VDD15", "TUSB1210BRHBT"), ("VCORE", "XMSM0G3507SDGS28R"),
+                          ("VCORE", "XMSPM0G3519SPMR"), ("NEG", "ES9023"), ("VREF", "PAM8403DR"),
+                          ("VBG", "NAU7802")):
             with self.subTest(pin=pin, part=part):
                 self.assertTrue(_is_internal_regulator_pin(pin, part))
 
     def test_same_names_on_other_parts_stay_supply_inputs(self):
         # USB3320 VDD18 is an external 1.8 V supply input (DS00001792E Table 2-1, pin 28).
         for pin, part in (("VDDM", "SX1509B"), ("VDD18", "USB3320C-EZK"), ("VDD", "STM32F103C8T6"),
-                          ("V3", "CH343P"), ("VREF", "DAC8552"), ("VDD", "")):
+                          ("V3", "CH343P"), ("VREF", "DAC8552"), ("VDD", ""),
+                          ("VGLS", "DRV8323SRTAR"), ("AVDD", "STM32H743"), ("DVDD", "DRV8313PWP"),
+                          ("DVDD", "PCM5102APWR"), ("VCC", "LM5145"), ("VCC", "LM76003RNPR"),
+                          ("VCC", "PCM2906CDBR"), ("CVDD", "PCM5102APWR"), ("VDDG", "TPS65400RGZT"),
+                          ("VDD18", "TUSB1210BRHBT"), ("NEG", "TPS7A3001"), ("PMID", "BQ24195")):
             with self.subTest(pin=pin, part=part):
                 self.assertFalse(_is_internal_regulator_pin(pin, part))
 
@@ -65,6 +86,32 @@ class InternalRegulatorPin(unittest.TestCase):
             pin = {"CP2102N": "VDD", "U_USB": "V3", "ISO": "VDD1"}[kw["value"]]
             with self.subTest(**kw):
                 self.assertEqual([x["severity"] for x in _pp001(pin, **kw)], ["info"])
+
+    def test_a_pin_fed_or_set_inside_the_part_is_not_called_a_regulator_rail(self):
+        for pin, part, what in (("COMP", "TPS63700DRCR", "the compensation pin"),
+                                ("PMID", "BQ25622ERYKR", "the charger input VBUS"),
+                                ("PMID", "BQ25620", "the charger input VBUS"),
+                                ("PMID", "BQ25798RQMR", "the charger input VBUS")):
+            with self.subTest(pin=pin, part=part):
+                f, = _pp001(pin, value=part)
+                self.assertEqual(f["severity"], "info")
+                self.assertEqual(f["summary"], f"IC power pin U1.1 ({pin}) needs no external supply "
+                                               "(net '__unnamed_3'): fed or set inside the part")
+                self.assertIn(what, f["description"])
+                text = " ".join((f["summary"], f["description"], f["recommendation"],
+                                 f["report_context"]["impact"]))
+                for word in ("LDO", "internal regulator", "route an external"):
+                    self.assertNotIn(word, text)
+        for pin, part in (("COMP", "TPS63710"), ("PMID", "BQ24195")):
+            with self.subTest(pin=pin, part=part):
+                self.assertEqual([x["severity"] for x in _pp001(pin, value=part)], ["error"])
+
+    def test_the_text_of_an_internal_regulator_output(self):
+        f, = _pp001("VREF", value="TPS63700DRCR")
+        self.assertEqual(f["summary"], "IC power pin U1.1 (VREF) on internal-LDO rail (net '__unnamed_3') "
+                                       "\u2014 decoupling-only is correct")
+        self.assertIn("The IC supplies this rail from an internal regulator", f["description"])
+        self.assertEqual(f["report_context"]["impact"], "Module-internal rail \u2014 decoupling-only is correct.")
 
     def test_lan8720a_vddcr_is_an_internal_ldo_rail(self):
         f = _pp001("VDDCR", value="LAN8720A")
