@@ -1400,7 +1400,8 @@ def run_analyses(ctx: AnalysisContext, parsed: dict, path: str, nets: dict,
     # EN-pin-name presence.
     power_sequencing = analyze_power_sequencing(ctx, signal_analysis,
                                                 standalone_sheet=standalone_sheet)
-    sleep_current = analyze_sleep_current(ctx, signal_analysis, power_sequencing)
+    sleep_current = analyze_sleep_current(ctx, signal_analysis, power_sequencing,
+                                          standalone_sheet=standalone_sheet)
     voltage_derating = analyze_voltage_derating(ctx, signal_analysis,
                                                  project_dir=str(Path(path).parent))
     power_budget = analyze_power_budget(ctx, signal_analysis)

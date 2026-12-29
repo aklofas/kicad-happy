@@ -2,9 +2,11 @@
 
 An overbar (active-low) enable on ground is enabled by it and stays always on; any other
 enable's polarity is not known from its name. A VSS net that no regulator drives is ground
-like GND. An enable held only by pull-ups to a supply (a UVLO divider, a delay capacitor
-beside it) is always on too; a pull-down is not a pull-up. A sub-sheet read on its own keeps a
-labelled enable net controlled, since its driver can be on a sheet that was not read.
+like GND. An enable on the regulator's own input rail is always on, also when that rail has no
+supply name; one on its own output is not. An enable held only by pull-ups to a supply (a UVLO
+divider, a delay capacitor beside it) is always on too; a pull-down is not a pull-up. A sub-sheet
+read on its own keeps a labelled enable net controlled, since its driver can be on a sheet that
+was not read.
 """
 import sys, unittest
 from pathlib import Path
@@ -225,6 +227,33 @@ class ActiveLowEnableHeldByAPullUp(unittest.TestCase):
 
     def test_overbar_shutdown_pulled_up_is_always_on(self):
         self.assertEqual(self._dep("~{SHDN}")["en_source"], "always_on")
+
+
+class EnableOnTheRegulatorsOwnRails(unittest.TestCase):
+    """The input rail reads always on without a supply name; the output rail does not."""
+
+    def _dep(self, vin, en, parts):
+        ctx, regs = _pull_ctx({"U10": (vin, en)}, parts)
+        out = analyze_power_sequencing(ctx, {"power_regulators": regs})
+        return {d["regulator"]: d for d in out["dependencies"]}["U10"], out
+
+    def test_enable_on_the_input_rail_is_always_on(self):
+        dep, _ = self._dep("PV_IN+", "PV_IN+", {"C10": ("capacitor", "10u", "PV_IN+", "GND")})
+        self.assertEqual(dep["en_source"], "always_on")
+        self.assertEqual(dep["en_driven_by"], "PV_IN+")
+
+    def test_enable_alone_on_the_input_rail_is_not_floating(self):
+        dep, out = self._dep("__unnamed_10", "__unnamed_10", {})
+        self.assertEqual(dep["en_source"], "always_on")
+        self.assertNotIn("U10", [w["regulator"] for w in out.get("floating_en_warnings", [])])
+
+    def test_enable_on_the_own_output_is_not_always_on(self):
+        dep, _ = self._dep("+12V", "OUT_U10", {"C10": ("capacitor", "10u", "OUT_U10", "GND")})
+        self.assertEqual(dep["en_source"], "controlled")
+
+    def test_enable_on_another_regulators_input_is_not_always_on(self):
+        dep, _ = self._dep("+12V", "__unnamed_7", {})
+        self.assertEqual(dep["en_source"], "controlled")
 
 
 class SheetModeReachesTheEnableCheck(unittest.TestCase):

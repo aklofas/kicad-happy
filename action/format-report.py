@@ -1334,16 +1334,19 @@ def format_full_report(schematic_path, pcb_path, spice_path, emc_path,
             has_power = True
         a("### Sleep Current")
         a("")
-        a("| Rail | Component | Type | Current (µA) | Notes |")
-        a("|------|-----------|------|-------------|-------|")
+        a("| Rail | Component | Type | If conducting (µA) | In sleep (µA) | State in sleep |")
+        a("|------|-----------|------|--------------------|---------------|----------------|")
         for rail_name, rail_data in sleep.get("rails", {}).items():
             for path in rail_data.get("current_paths", []):
                 a(f"| {_md(rail_name)} | {_md(path.get('ref',''))} ({_md(path.get('value',''))}) "
-                  f"| {_md(path.get('type',''))} | {path.get('current_uA','')} | {_md(path.get('note',''))} |")
-        total = sleep.get("total_estimated_sleep_uA")
-        if isinstance(total, (int, float)):
-            a(f"")
-            a(f"**Total estimated sleep current: {total:.0f}µA**")
+                  f"| {_md(path.get('type',''))} | {path.get('current_uA','')} | {path.get('realistic_uA','')} "
+                  f"| {_md(path.get('likely_state',''))} |")
+        # The "In sleep" column adds up to the realistic total; the always-on one leaves out the pull-ups
+        total, always_on = sleep.get("realistic_total_uA"), sleep.get("total_estimated_sleep_uA")
+        if isinstance(total, (int, float)) and isinstance(always_on, (int, float)):
+            a("")
+            a(f"**Total in sleep: {total:.0f}µA** (always on: {always_on:.0f}µA; "
+              f"pull-ups, if their signals are driven low: {total - always_on:.0f}µA)")
         a("")
 
     # Inrush

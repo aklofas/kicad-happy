@@ -7,6 +7,9 @@ pull-down turns the part on). A charger's ~{CE} is its enable and its EN1 / EN2 
 current limit; a ~{CE} with nothing on it is held on by the charger's internal pull-down. A
 resistor to a negative supply does not pull an enable up.
 
+A charger with a battery pin that feeds its rail from the SYS or OUT pin keeps that rail on
+whatever drives its CE; a boost from the battery and a charger without such an output do not.
+
 CE#, CE_N, /CE, nCE, EN#, EN_N, /EN and nEN are active-low enables spelled without an overbar.
 The power tree leaves out unfitted regulators and load switches, and an unfitted part does not
 drive an enable.
@@ -179,6 +182,61 @@ class EnablePinInTheRegulatorRecord(unittest.TestCase):
         for name in ("EN", "ENABLE", "ON", "~{SHDN}", "SHDN", "~{EN}", "EN1", "EN_1"):
             with self.subTest(name=name):
                 self.assertEqual(record(name), plain)
+
+
+def _charger_dep(ce, out_pin, bat_pin="BAT", drive="U9", value="BQ25895RTWR", vin_pin="VBUS"):
+    """The dependency of charger U1 with its CE pin named *ce* on net CHG_CE; *drive* sits there too."""
+    pins = [(vin_pin, "+5V", "power_in"), ("GND", "GND", "power_in"), (out_pin, "OUT_U1", "power_out"),
+            (bat_pin, "CELL", "power_out"), (ce, "CHG_CE", "input")]
+    comps = [{"reference": "U1", "type": "ic", "value": value, "lib_id": "Battery_Management:" + value,
+              "footprint": "", "properties": {},
+              "pins": [{"number": str(i), "name": n} for i, (n, _, _) in enumerate(pins, 1)]}]
+    nets = {}
+    for i, (name, net, ptype) in enumerate(pins, 1):
+        nets.setdefault(net, []).append(dict(component="U1", pin_number=str(i), pin_name=name, pin_type=ptype))
+    if drive:
+        comps.append({"reference": drive, "type": "ic", "value": "MCU", "lib_id": "MCU:MCU", "footprint": "",
+                      "properties": {}, "pins": [{"number": "7", "name": "PA7"}]})
+        nets["CHG_CE"].append(dict(component=drive, pin_number="7", pin_name="PA7", pin_type="output"))
+    full = {n: {"name": n, "pins": ps, "point_count": 0, "no_connect": False, "has_pwr_flag": False,
+                "labels": []} for n, ps in nets.items()}
+    ctx = build_analysis_context(comps, full, {}, known_power_rails=_RAILS, source="test")
+    out = analyze_power_sequencing(ctx, {"power_regulators": [
+        {"ref": "U1", "value": value, "input_rail": "+5V", "output_rail": "OUT_U1"}]})
+    return out["dependencies"][0], out
+
+
+class ChargerWithAPowerPath(unittest.TestCase):
+    """CE stops the charging; the system output stays on."""
+
+    def test_ce_on_a_gpio_leaves_the_system_rail_always_on(self):
+        for ce, out_pin, bat_pin in (("~{CE}", "SYS", "BAT"), ("CE", "SYS", "BAT"), ("CE#", "OUT", "VBAT"),
+                                     ("nCE", "VSYS", "BAT")):
+            with self.subTest(ce=ce, out_pin=out_pin):
+                dep, _ = _charger_dep(ce, out_pin, bat_pin)
+                self.assertEqual((dep["en_source"], dep["en_driven_by"]), ("always_on", "CHG_CE"))
+
+    def test_open_ce_is_not_a_floating_enable(self):
+        dep, out = _charger_dep("CE", "SYS", drive=None)
+        self.assertEqual(dep["en_source"], "always_on")
+        self.assertNotIn("floating_en_warnings", out)
+
+    def test_charger_without_a_system_output_stays_controlled(self):
+        dep, _ = _charger_dep("~{CE}", "CHG_OUT", value="BQ25171DSGR")
+        self.assertEqual(dep["en_source"], "controlled")
+
+    def test_regulator_without_a_battery_pin_stays_controlled(self):
+        dep, _ = _charger_dep("CE", "OUT", bat_pin="NC", value="XC6220B331MR-G")
+        self.assertEqual(dep["en_source"], "controlled")
+
+    def test_boost_from_the_battery_pin_stays_controlled(self):
+        # BAT is the converter's only supply, so CE turns the output off
+        dep, _ = _charger_dep("CE", "VOUT", value="XC9141B50CMR-G", vin_pin="LX")
+        self.assertEqual(dep["en_source"], "controlled")
+
+    def test_plain_enable_of_a_part_with_a_battery_pin_stays_controlled(self):
+        dep, _ = _charger_dep("EN", "SYS")
+        self.assertEqual(dep["en_source"], "controlled")
 
 
 class ActiveLowSpellings(unittest.TestCase):

@@ -55,5 +55,36 @@ class ReportProjectionsTest(unittest.TestCase):
                 self.assertEqual(text, f.read(), name)
 
 
+class SleepTableTest(unittest.TestCase):
+    """The rows of the sleep table add up to the total under it, whatever state a path is in."""
+
+    PATHS = [("U1", "regulator_iq", 50.0, 0.0, "can be disabled via EN"),
+             ("U2", "regulator_iq", 55.0, 55.0, "always-on"),
+             ("R1", "pull_up", 330.0, 330.0, "worst-case (signal driven low)"),
+             ("R2", "pull_up", 70.0, 0.0, "rail disabled during sleep"),
+             ("R3/R4", "divider", 16.5, 16.5, "always conducting"),
+             ("R5", "resistor_to_gnd", 33.0, 33.0, "always conducting"),
+             ("D1", "led_indicator", 1300.0, 0.0, "GPIO off during sleep"),
+             ("D2", "led_indicator", 900.0, 900.0, "always conducting"),
+             ("R6", "rc_filter", 0.0, 0.0, "no DC path (shunt cap only)")]
+
+    def test_rows_add_up_to_the_total(self):
+        sleep = {"rails": {"+3V3": {"current_paths": [
+                     {"ref": r, "value": "X", "type": t, "current_uA": c, "realistic_uA": s, "likely_state": st,
+                      "note": "n"} for r, t, c, s, st in self.PATHS]}},
+                 "total_estimated_sleep_uA": 1004.5, "conditional_pull_up_uA": 400.0, "realistic_total_uA": 1334.5}
+        with tempfile.TemporaryDirectory() as tmp:
+            sch = os.path.join(tmp, "sch.json")
+            with open(sch, "w", encoding="utf-8") as f:
+                json.dump({**SCHEMATIC, "sleep_current_audit": sleep}, f)
+            lines = FR.format_full_report(sch, None, None, None, "commercial").splitlines()
+        rows = [[c.strip() for c in ln.strip("|").split("|")] for ln in lines if ln.startswith("| +3V3 |")]
+        self.assertEqual([(r[1], r[3], r[4], r[5]) for r in rows],
+                         [(f"{r} (X)", str(c), str(s), st) for r, _, c, s, st in self.PATHS])
+        self.assertEqual(sum(float(r[4]) for r in rows), 1334.5)
+        self.assertIn(f"**Total in sleep: {1334.5:.0f}µA** (always on: {1004.5:.0f}µA; "
+                      "pull-ups, if their signals are driven low: 330µA)", lines)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -344,9 +344,59 @@ def _battery_rail_voltage(ctx: AnalysisContext, rail: str) -> float:
     return found.pop() if len(found) == 1 else _LI_ION_NOMINAL_V
 
 
+def _enable_pin_numbers(comp: dict) -> list[str]:
+    return [pin.get("number") for pin in comp.get("pins", [])
+            if pin.get("name", "").upper() in ("EN", "ENABLE", "ON/OFF", "ON", "SHDN", "CE")]
+
+
+# Parts that hold a net at a level but do not change it
+_HOLDING_TYPES = frozenset({"resistor", "resistor_network", "capacitor", "inductor", "ferrite_bead", "fuse", "net_tie",
+                            "diode", "led", "varistor", "thermistor", "battery", "test_point", "fiducial",
+                            "mounting_hole"})
+# Of those, the two-pin parts that pass a level on from their far net
+_PASSING_TYPES = frozenset({"resistor", "inductor", "ferrite_bead", "fuse", "net_tie", "diode", "led"})
+# An IC pin that reads an enable or takes a supply; it drives nothing unless its type is an output's
+_READING_PIN = re.compile(r"N?(?:EN|ENABLE|ON|CE|SHDN)\d*(?:#|_N|/\w+)?|[ADP]?V(?:IN|CC|DD)\w*|IN\d*|VBAT\d*|VBUS\d*")
+_OUTPUT_PIN_TYPES = frozenset({"output", "bidirectional", "tri_state", "open_collector", "open_emitter", "power_out"})
+
+
+def _enable_can_switch(ctx: AnalysisContext, ref: str, net: str, supplies: set[str],
+                       standalone_sheet: bool, seen: frozenset = frozenset()) -> bool:
+    """True when something can change the level of *net*, the enable of *ref*: a pin of an IC or
+    transistor, a connector, a switch or a jumper, there or behind a resistor or diode to another
+    signal. Resistors to a supply or ground, clamp diodes, capacitors, test points, the part's own
+    pins and other parts' enable inputs only hold or read it. In a sub-sheet read alone, a
+    hierarchical or global label may bring a driver from a sheet that was not read."""
+    info = ctx.nets.get(net) or {}
+    if standalone_sheet and any(lb.get("type") in ("hierarchical_label", "global_label")
+                                for lb in info.get("labels") or []):
+        return True
+    seen = seen | {net}
+    for p in info.get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"]) or {}
+        if p["component"] == ref or p["component"].startswith("#") or not is_fitted(comp):
+            continue
+        ctype = comp.get("type")
+        if ctype in _PASSING_TYPES:
+            n1, n2 = ctx.get_two_pin_nets(p["component"])
+            far = n2 if n1 == net else n1
+            if (far and far not in seen and far not in supplies and not ctx.is_ground(far)
+                    and not ctx.is_power_net(far)
+                    and _enable_can_switch(ctx, ref, far, supplies, standalone_sheet, seen)):
+                return True
+        elif ctype not in _HOLDING_TYPES:
+            ptype = str(p.get("pin_type") or "").split("+")[0]
+            name = re.sub(r"[~{}]", "", p.get("pin_name") or "").upper()
+            if ctype != "ic" or ptype in _OUTPUT_PIN_TYPES or not (
+                    ptype == "power_in" or _READING_PIN.fullmatch(name)):
+                return True
+    return False
+
+
 def analyze_sleep_current(ctx: AnalysisContext,
                           signal_analysis: dict | None = None,
-                          power_sequencing: dict | None = None) -> dict:
+                          power_sequencing: dict | None = None,
+                          standalone_sheet: bool = False) -> dict:
     """Sleep/quiescent current audit.
 
     Finds all always-on current paths: resistive dividers between power and
@@ -598,6 +648,9 @@ def analyze_sleep_current(ctx: AnalysisContext,
                 if not (e.get("type") == "pull_up" and e.get("ref") in _led_series)
             ]
 
+    # The regulators whose enable pin the sequencing analysis read
+    sequenced_regs = {d["regulator"] for d in (power_sequencing or {}).get("dependencies", [])}
+
     # --- Regulator quiescent current estimates ---
     # Use detected regulators from signal analysis to estimate Iq per output rail.
     # These are rough estimates based on part family — actual values depend on
@@ -645,15 +698,8 @@ def analyze_sleep_current(ctx: AnalysisContext,
                     continue
 
             # Check if regulator has an EN pin that could disable it
-            has_en = False
-            for comp in components:
-                if comp["reference"] == reg["ref"]:
-                    for pin in comp.get("pins", []):
-                        pn_upper = pin.get("name", "").upper()
-                        if pn_upper in ("EN", "ENABLE", "ON/OFF", "ON", "SHDN", "CE"):
-                            has_en = True
-                            break
-                    break
+            has_en = reg["ref"] in sequenced_regs or bool(
+                _enable_pin_numbers(ctx.comp_lookup.get(reg["ref"]) or {}))
 
             rail_currents.setdefault(out_rail, []).append({
                 "ref": reg["ref"],
@@ -669,36 +715,43 @@ def analyze_sleep_current(ctx: AnalysisContext,
     if not rail_currents:
         return {}
 
-    # Build set of disableable rails. When power_sequencing (real EN
-    # connectivity from analyze_power_sequencing) is available, a rail is
-    # only disableable if its regulator's EN pin is actually driven by
-    # something (en_source == "controlled") — not merely because the part
-    # happens to have an EN-named pin. Falls back to the old EN-pin-NAME
-    # heuristic when power_sequencing wasn't supplied (back-compat).
-    _controlled_rails: set[str] = set()
-    _controlled_regs: set[str] = set()
+    # Build the set of disableable rails: those whose fitted regulators and load switches all have
+    # an enable that something can switch. One source that stays on keeps the rail on.
+    # power_sequencing names each enable net and leaves out those tied to a rail or ground
+    # (en_source other than "controlled"); without it the enable pins are found by name.
+    regulators = (signal_analysis or {}).get("power_regulators", [])
+    supplies = {n for reg in regulators for n in (reg.get("input_rail"), reg.get("output_rail")) if n}
+
+    def _can_switch(ref: str, net: str | None) -> bool:
+        return bool(net) and _enable_can_switch(ctx, ref, net, supplies, standalone_sheet)
+
+    _switched_regs: set[str] = set()
+    _switched_rails: set[str] = set()
+    _held_rails: set[str] = set()
     if power_sequencing:
         for d in power_sequencing.get("dependencies", []):
-            if d.get("en_source") == "controlled":
-                _controlled_rails.add(d.get("output_rail", ""))
-                _controlled_regs.add(d.get("regulator", ""))
-
-    if power_sequencing:
-        _disableable_rails: set[str] = _controlled_rails
-    else:
-        _disableable_rails = set()
-        if signal_analysis:
-            for reg in signal_analysis.get("power_regulators", []):
-                out_rail = reg.get("output_rail", "")
-                if not out_rail:
-                    continue
-                for comp in components:
-                    if comp["reference"] == reg.get("ref", ""):
-                        for pin in comp.get("pins", []):
-                            if pin.get("name", "").upper() in (
-                                    "EN", "ENABLE", "ON/OFF", "ON", "SHDN", "CE"):
-                                _disableable_rails.add(out_rail)
-                        break
+            if d.get("en_source") == "controlled" and _can_switch(d["regulator"], d.get("en_net")):
+                _switched_regs.add(d["regulator"])
+                _switched_rails.add(d.get("output_rail", ""))
+    for reg in regulators:
+        comp = ctx.comp_lookup.get(reg["ref"]) or {}
+        if not is_fitted(comp):
+            continue
+        if not power_sequencing:
+            en_nets = {pin_net.get((reg["ref"], num), (None, None))[0] for num in _enable_pin_numbers(comp)}
+            if any(_can_switch(reg["ref"], n) for n in en_nets
+                   if n and n not in supplies and not is_power_net(n) and not is_ground(n)):
+                _switched_regs.add(reg["ref"])
+        (_switched_rails if reg["ref"] in _switched_regs else _held_rails).add(reg.get("output_rail", ""))
+    # A load switch whose enable pin the power path did not name keeps the power tree's answer
+    switch_nets = {pp["ref"]: pp.get("enable_net") for pp in (signal_analysis or {}).get("power_path", [])}
+    for src in ((signal_analysis or {}).get("power_sequencing_validation") or {}).get("power_tree", []):
+        if src["source_type"] == "load_switch":
+            net = switch_nets.get(src["source"])
+            switched = (src["enable_type"] in ("gpio_controlled", "pg_daisy_chain")
+                        and (net is None or _can_switch(src["source"], net)))
+            (_switched_rails if switched else _held_rails).add(src["rail"])
+    _disableable_rails = _switched_rails - _held_rails
 
     # Add realistic state estimation to each entry
     for rail, entries in rail_currents.items():
@@ -707,8 +760,12 @@ def analyze_sleep_current(ctx: AnalysisContext,
             if etype == "pull_up":
                 # Check if signal net connects to a pin powered by the same
                 # rail (both ends at rail voltage → ~0µA)
-                e["likely_state"] = "worst-case (signal driven low)"
-                e["realistic_uA"] = e["current_uA"]
+                if rail in _disableable_rails:
+                    e["likely_state"] = "rail disabled during sleep"
+                    e["realistic_uA"] = 0.0
+                else:
+                    e["likely_state"] = "worst-case (signal driven low)"
+                    e["realistic_uA"] = e["current_uA"]
             elif etype == "led_indicator":
                 # Only an LED whose far side is ground stays lit; one that returns
                 # through an IC pin, a transistor or a switch is driven off.
@@ -722,15 +779,8 @@ def analyze_sleep_current(ctx: AnalysisContext,
                     e["likely_state"] = "always conducting"
                     e["realistic_uA"] = e["current_uA"]
             elif etype == "regulator_iq":
-                # with real EN connectivity available, only a
-                # regulator whose EN is actually driven (en_source ==
-                # "controlled") counts as disableable — having an
-                # EN-named pin isn't enough on its own.
-                if power_sequencing:
-                    can_disable = e["ref"] in _controlled_regs
-                else:
-                    can_disable = bool(e.get("has_enable_pin"))
-                if can_disable:
+                # Having an EN pin isn't enough: something must be able to switch it.
+                if e["ref"] in _switched_regs:
                     e["likely_state"] = "can be disabled via EN"
                     e["realistic_uA"] = 0.0
                 else:
@@ -762,7 +812,9 @@ def analyze_sleep_current(ctx: AnalysisContext,
     conditional_uA = 0.0
     realistic_uA = 0.0
     for rail, entries in rail_currents.items():
-        rail_always = sum(e["current_uA"] for e in entries if e["type"] != "pull_up")
+        rail_total = sum(e["current_uA"] for e in entries)
+        # Only what still conducts in sleep: not a GPIO-driven LED or a load on a disabled rail
+        rail_always = sum(e["realistic_uA"] for e in entries if e["type"] != "pull_up")
         rail_cond = sum(e["current_uA"] for e in entries if e["type"] == "pull_up")
         rail_realistic = sum(e.get("realistic_uA", e["current_uA"]) for e in entries)
         always_on_uA += rail_always
@@ -770,7 +822,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
         realistic_uA += rail_realistic
         result_rails[rail] = {
             "current_paths": entries,
-            "total_uA": round(rail_always + rail_cond, 2),
+            "total_uA": round(rail_total, 2),
             "always_on_uA": round(rail_always, 2),
             "conditional_uA": round(rail_cond, 2),
             "realistic_uA": round(rail_realistic, 2),
@@ -2087,6 +2139,20 @@ def analyze_power_budget(ctx: AnalysisContext,
     return result
 
 
+def _is_active_low_ce(pin_name: str) -> bool:
+    """A charger's enable where ground turns the charging on."""
+    return pin_name == "~{CE}" or ("CE" in pin_name and pin_name in ACTIVE_LOW_ENABLE_NAMES)
+
+
+def _ce_only_stops_charging(ic_pins: dict[str, tuple[str, str]], out_rail: str) -> bool:
+    """True for a charger with a power path: a battery pin, a supply pin beside it (a boost from the
+    battery has none) and *out_rail* on its system output, which stays on whatever CE does."""
+    return (any(re.fullmatch(r"V?BAT\d*", p) for p in ic_pins)
+            and any(re.fullmatch(r"V?(?:IN|BUS|AC)\d*", p) for p in ic_pins)
+            and any(re.fullmatch(r"V?SYS\d*|V?OUT\d*", p) and net == out_rail
+                    for p, (net, _) in ic_pins.items()))
+
+
 def analyze_power_sequencing(ctx: AnalysisContext,
                              signal_analysis: dict, standalone_sheet: bool = False) -> dict:
     """Power sequencing dependency analysis.
@@ -2139,7 +2205,7 @@ def analyze_power_sequencing(ctx: AnalysisContext,
             for pname, (net, pnum) in ic_pins.items():
                 # a charger's ~{CE} (or CE#, CE_N, /CE, nCE) with nothing on it is held on by its
                 # internal pull-down
-                if pname in ("~{CE}", *(n for n in ACTIVE_LOW_ENABLE_NAMES if "CE" in n)) and not any(
+                if _is_active_low_ce(pname) and not any(
                         p["component"] != ref and not p["component"].startswith("#")
                         and is_fitted(comp_lookup.get(p["component"]) or {})
                         for p in nets.get(net, {}).get("pins", [])):
@@ -2163,10 +2229,13 @@ def analyze_power_sequencing(ctx: AnalysisContext,
             }
 
             # Determine what drives EN
-            if is_ground(en_net):
+            if (en_pin_name == "CE" or _is_active_low_ce(en_pin_name)) and _ce_only_stops_charging(ic_pins, out_rail):
+                dep_entry["en_source"] = "always_on"
+                dep_entry["en_driven_by"] = en_net
+            elif is_ground(en_net):
                 dep_entry["en_source"] = "always_on" if active_low else "tied_to_ground"
                 dep_entry["en_driven_by"] = en_net
-            elif is_power_net(en_net):
+            elif is_power_net(en_net) or en_net == reg.get("input_rail"):
                 dep_entry["en_source"] = "always_on"
                 dep_entry["en_driven_by"] = en_net
             elif en_net in nets:
