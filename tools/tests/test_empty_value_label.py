@@ -22,7 +22,9 @@ def _power_path_summary(value, lib_id):
 def _pu001(value, lib_id):
     comp = ic("U2", value)
     comp["lib_id"] = lib_id
-    ctx = ctx_of([comp], {"SENSOR_IRQ": [("U2", "5", "INT", "bidirectional")]}, set())
+    header = {"reference": "J1", "type": "connector", "value": "Conn_01x02"}
+    ctx = ctx_of([comp, header], {"SENSOR_IRQ": [("U2", "5", "INT", "bidirectional"),
+                                                 ("J1", "1", "Pin_1", "passive")]}, set())
     return rule(vd.validate_pullups(ctx), "PU-001")
 
 

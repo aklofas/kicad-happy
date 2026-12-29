@@ -232,7 +232,47 @@ def _names_open_drain(pin_name: str, sibling_names=()) -> bool:
     return not any(upper[:-1] + letter in sibling_names for letter in 'ABC')
 
 
+_PULLUP_PIN_TAILS = tuple(sorted({n.upper().replace('_', '') for n in _PULLUP_PIN_NAMES}))
+# CE and MR end many other words (FORCE, SOURCE, TMR, VCOMR): after other text they count only as
+# a word of their own, with or without the active-low N.
+_SHORT_PULLUP_TAILS = frozenset(('CE', 'MR', 'NMR'))
+_SHORT_PULLUP_WORD = re.compile(r'(?:^|[^A-Z])N?(?:CE|MR)[-_]*$')
+# Other words that end like a pull-up pin: a current-sense input (ISEN, AISEN; not VBUSEN), a
+# supply (VCCINT, VCCPINT, VINT), a charge current or gate (ICHG, DCHG), a burst-mode select, a colour.
+_OTHER_WORD_TAIL = re.compile(
+    r'(?:(?<![A-Z])(?:[AB]?I|VI?)?SEN|(?<![A-Z])V(?:CC|DD)?_?P?INT(?:_?[12])?'
+    r'|(?<![A-Z])[IDPV]CHG|BURST|GREEN)[-_]*$')
+
+
+def _names_pullup_pin(pin_name: str) -> bool:
+    """*pin_name* is one of ``_PULLUP_PIN_NAMES`` or ends in one (``FPGA_RST``, ``PWREN``)."""
+    upper = pin_name.upper()
+    compact = upper.replace('-', '').replace('_', '')
+    if compact in _PULLUP_PIN_TAILS:
+        return True
+    if _OTHER_WORD_TAIL.search(upper):
+        return False
+    return (any(compact.endswith(t) for t in _PULLUP_PIN_TAILS if t not in _SHORT_PULLUP_TAILS)
+            or bool(_SHORT_PULLUP_WORD.search(upper)))
+
+
 _PULLUP_DRIVER_PIN_TYPES = frozenset(('output', 'open_collector', 'open_emitter'))
+
+# Control inputs that must not float, by the end of the pin name.
+_CONTROL_INPUT_PIN = re.compile(
+    r'(?:RESET|RST|XRES|EN|ENABLE|CE|SHDN|SHUTDOWN|MR|WDI|BOOT0|MODE|CFG|SEL)N?$')
+
+
+def _unreported_floating_input(ctx: AnalysisContext, pin_name: str, pin_type: str) -> bool:
+    """A control input alone on its net that no other check warns about. The single-pin net audit
+    warns by pin type; it does not run on a KiCad 5 schematic, where only the ERC list reports the
+    pin, when its type is an input."""
+    if pin_type in _PULLUP_DRIVER_PIN_TYPES or pin_type == 'tri_state':
+        return False
+    if not _CONTROL_INPUT_PIN.search(_compact_pin_name(pin_name)):
+        return False
+    warned_elsewhere = ('input', 'power_in') + (('bidirectional',) if ctx.reports_single_pin_nets else ())
+    return pin_type not in warned_elsewhere
 
 
 def _divider_top_arms(voltage_dividers) -> set[tuple[str, str]]:
@@ -318,11 +358,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
             pin_upper = pin_name.upper().replace('-', '').replace('_', '')
 
             # Check if this pin needs a pull-up
-            needs_pullup = False
-            for pn in _PULLUP_PIN_NAMES:
-                if pn.replace('-', '').replace('_', '') == pin_upper or pin_upper.endswith(pn.replace('-', '').replace('_', '')):
-                    needs_pullup = True
-                    break
+            needs_pullup = _names_pullup_pin(pin_name)
             if not needs_pullup and _names_open_drain(
                     pin_name, {(p.get('name') or '').upper() for p in ic.get('pins', [])}):
                 needs_pullup = True
@@ -346,6 +382,16 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
             # A pin wired to its own part's power output is tied to that rail, not pulled.
             if any(q['component'] == ref and str(q.get('pin_type') or '').split('+')[0] == 'power_out'
                    for q in _net_info.get('pins', [])):
+                continue
+
+            pin_type = next((str(np.get('pin_type') or '').split('+')[0]
+                             for np in _net_info.get('pins', [])
+                             if np['component'] == ref and np['pin_number'] == pnum), '')
+            # Alone on its net the pin drives and reads nothing: an unused open-drain output
+            # needs no pull-up. A control input is kept where its pin type gets no warning from
+            # the single-pin net audit or the ERC list (``_unreported_floating_input``).
+            if (len(_net_info.get('pins', [])) <= 1
+                    and not _unreported_floating_input(ctx, pin_name, pin_type)):
                 continue
 
             checked_nets.add(net)
@@ -417,16 +463,14 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
                 else:
                     # Check pull-up value range. The top resistor of a divider into an input
                     # sets a threshold with the bottom one; it is not a pull-up to size.
-                    pin_type = next((str(np.get('pin_type') or '').split('+')[0]
-                                     for np in ctx.nets.get(net, {}).get('pins', [])
-                                     if np['component'] == ref and np['pin_number'] == pnum), '')
                     for pu in pullups:
                         if (net, pu['ref']) in divider_tops and pin_type not in _PULLUP_DRIVER_PIN_TYPES:
                             continue
                         # An unfitted pull-up still counts as drawn above; only a fitted one is sized.
                         if not is_fitted(ctx.comp_lookup.get(pu['ref']) or {}):
                             continue
-                        if pu['ohms'] is not None:
+                        # A 0 ohm link straps the pin to the rail; it is not a value to size.
+                        if pu['ohms']:
                             if pu['ohms'] < pu_min:
                                 findings.append(make_finding(
                                     detector='validate_pullups',
@@ -859,6 +903,8 @@ _TRISTATE_STAT_PARTS = re.compile(r'mcp73831(?![0-9])', re.IGNORECASE)
 def _is_tristate_status(ctx: AnalysisContext, ref: str, name: str) -> bool:
     comp = ctx.comp_lookup.get(ref, {})
     text = ' '.join(str(comp.get(k) or '') for k in ('value', 'mpn'))
+    if not re.search(r'[A-Za-z]{2,}\d{3,}', text):  # no part number: the symbol names the part
+        text += ' ' + symbol_name(comp.get('lib_id') or '')
     return name in _OD_STATUS_NAMES and bool(_TRISTATE_STAT_PARTS.search(text))
 
 

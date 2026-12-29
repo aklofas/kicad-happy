@@ -24,8 +24,14 @@ from tools.tests.test_validation_w4 import ctx_of, ic, rule, vd
 from tools.tests.test_vm001_endpoints import vm001
 
 
+# The far end of each net under test: a pin alone on its net is not a pull-up question.
+HEADER = {"reference": "J1", "type": "connector", "value": "Conn_01x02"}
+HEADER_PIN = ("J1", "1", "Pin_1", "passive")
+
+
 def _pu001(pin_name, net):
-    ctx = ctx_of([ic("U1", "MCU")], {net: [("U1", "5", pin_name, "bidirectional")]}, set())
+    ctx = ctx_of([ic("U1", "MCU"), dict(HEADER)],
+                 {net: [("U1", "5", pin_name, "bidirectional"), HEADER_PIN]}, set())
     return rule(vd.validate_pullups(ctx), "PU-001")
 
 
@@ -33,7 +39,7 @@ def _pu001_with_pins(pin_name, net, siblings):
     part = ic("U1", "MCU")
     part["pins"] = [{"number": str(i + 1), "name": n, "type": "output"}
                     for i, n in enumerate([pin_name, *siblings])]
-    ctx = ctx_of([part], {net: [("U1", "1", pin_name, "output")]}, set())
+    ctx = ctx_of([part, dict(HEADER)], {net: [("U1", "1", pin_name, "output"), HEADER_PIN]}, set())
     return rule(vd.validate_pullups(ctx), "PU-001")
 
 

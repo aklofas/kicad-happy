@@ -65,8 +65,8 @@ class LedResistor(unittest.TestCase):
 
 def _pu001(r1=None, ic_value="TPS3808", ic_fit=None):
     """PU-001 records on U1's open-collector INT pin; *r1* = (value, fit) puts R1 from it to +3V3."""
-    comps = [_part("U1", "ic", ic_value, ic_fit)]
-    wiring = {"IRQ": [("U1", "1", "INT", "open_collector")], "+3V3": [("U1", "2", "VDD", "power_in")],
+    comps = [_part("U1", "ic", ic_value, ic_fit), _part("J1", "connector", "Conn_01x02")]
+    wiring = {"IRQ": [("U1", "1", "INT", "open_collector"), ("J1", "1", "Pin_1", P)], "+3V3": [("U1", "2", "VDD", "power_in")],
               "GND": [("U1", "3", "GND", "power_in")]}
     if r1:
         comps.append(_part("R1", "resistor", r1[0], r1[1]))
@@ -79,8 +79,9 @@ def _pu001(r1=None, ic_value="TPS3808", ic_fit=None):
 def _i2c(sda, scl=(("R9", "4.7k", None),)):
     """PU-001 and PR-001 records for a PCA9555 whose SDA / SCL lines carry the pull-ups
     (ref, value, fit) given, each to +3V3."""
-    comps = [_part("U1", "ic", "PCA9555")]
-    wiring = {"SDA": [("U1", "1", "SDA", "bidirectional")], "SCL": [("U1", "2", "SCL", "input")],
+    comps = [_part("U1", "ic", "PCA9555"), _part("J1", "connector", "Conn_01x02")]
+    wiring = {"SDA": [("U1", "1", "SDA", "bidirectional"), ("J1", "1", "Pin_1", P)],
+              "SCL": [("U1", "2", "SCL", "input"), ("J1", "2", "Pin_2", P)],
               "+3V3": [("U1", "3", "VDD", "power_in")], "GND": [("U1", "4", "VSS", "power_in")]}
     for line, pullups in (("SDA", sda), ("SCL", scl)):
         for ref, value, fit in pullups:

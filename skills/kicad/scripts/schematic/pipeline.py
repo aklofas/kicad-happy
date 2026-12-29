@@ -1247,6 +1247,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
         cache_dir=_cache_dir, project_dir=str(Path(path).parent),
         power_rails_config=power_rails_config)
     ctx.standalone_sheet = _read_without_its_project(root_path, projects)
+    ctx.reports_single_pin_nets = False
 
     subcircuits = identify_subcircuits(ctx)
 
