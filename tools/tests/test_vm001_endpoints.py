@@ -255,10 +255,16 @@ class OpenDrainStatus(unittest.TestCase):
         self.assertEqual(f["severity"], "error")
 
     def test_fault_flag_typed_input_with_a_pull_up_keeps_its_supply_level(self):
-        ctx = board("+12V", [("3", "nFAULT", "input", "SIG")], sig_extra=[("R1", "1", "~", "passive")],
-                    parts=[res("R1")], extra_nets={"+3V3": [("R1", "2", "~", "passive")]},
-                    value="DRV8873")
-        self.assertEqual(len(vm001(ctx)), 1)
+        # Typed input it is a reader at its own supply, not an open-drain output at the pull-up's.
+        comps = [ic("U1", "DRV8873"), ic("U2", "MCU5V"), res("R1")]
+        for pin_type, reported in (("input", 1), ("output", 0)):
+            with self.subTest(pin_type=pin_type):
+                nets = {"+3V3": [("U1", "1", "VCC", "power_in"), ("R1", "2", "~", "passive")],
+                        "+5V": [("U2", "1", "VDD", "power_in")],
+                        "GND": [("U1", "2", "GND", "power_in"), ("U2", "2", "GND", "power_in")],
+                        "SIG": [("U1", "3", "nFAULT", pin_type), ("U2", "3", "PA0", "output"),
+                                ("R1", "1", "~", "passive")]}
+                self.assertEqual(len(vm001(ctx_of(comps, nets, {"+5V", "+3V3", "GND"}))), reported)
 
     def test_charger_standby_pin_is_open_drain(self):
         ctx = board("+5V", [("3", "~{STDBY}", "output", "SIG")], sig_extra=[("R1", "1", "~", "passive")],
@@ -337,7 +343,7 @@ class DetectedRegulators(unittest.TestCase):
     REG = [("5", "VOUT", "power_out", "+3V3"), ("3", "CE", "input", "SIG"), ("4", "VIN", "power_in", "+12V")]
 
     def test_enable_of_a_detected_regulator_is_a_compatible_endpoint(self):
-        ctx = board("+12V", [("3", "CE", "input", "SIG")], value="XC6220B331MR")
+        ctx = board("+1V8", [("3", "CE", "input", "SIG")], value="XC6220B331MR")
         self.assertEqual(len(vm001(ctx)), 1)            # not known as a regulator: checked
         ctx.regulator_refs = frozenset({"U1"})
         self.assertEqual(vm001(ctx), [])
@@ -640,8 +646,8 @@ class SupplyEnableAndBankReaders(unittest.TestCase):
 
     def test_signed_input_named_like_a_supply_is_a_signal_endpoint(self):
         amplifier = ("U2", "AMP1", "legacy:AMP1",
-                     [("1", "VDD", "input", "+5V"), ("2", "GND", "input", "GND"), ("3", "VIN+", "input", "SIG")])
-        self.assert_one_error(vm001(parts_ctx([stm32(), amplifier])), "5.0V / 3.3V")
+                     [("1", "VDD", "input", "+1V8"), ("2", "GND", "input", "GND"), ("3", "VIN+", "input", "SIG")])
+        self.assert_one_error(vm001(parts_ctx([stm32(), amplifier])), "3.3V / 1.8V")
 
     def test_supply_pin_of_an_untyped_symbol_is_still_no_endpoint(self):
         part = ("U2", "PART1", "legacy:PART1",

@@ -330,10 +330,10 @@ class LoadSwitchEnable(unittest.TestCase):
         self.assertEqual(f["severity"], "error")
 
 
-def _gpio_into_en(value, description="", en_pin="EN"):
-    """A 3.3 V MCU output drives *en_pin* of U2 (*value*, supplied from +5V)."""
-    comps = [ic("U1", "MCU3V3"), dict(ic("U2", value), description=description)]
-    nets = {"+3V3": [("U1", "1", "VDD", "power_in")], "+5V": [("U2", "1", "VIN", "power_in")],
+def _gpio_into_en(value, description="", en_pin="EN", gpio_rail="+3V3", vin_rail="+5V"):
+    """An MCU output at *gpio_rail* drives *en_pin* of U2 (*value*, supplied from *vin_rail*)."""
+    comps = [ic("U1", "MCU"), dict(ic("U2", value), description=description)]
+    nets = {gpio_rail: [("U1", "1", "VDD", "power_in")], vin_rail: [("U2", "1", "VIN", "power_in")],
             "GND": [("U1", "2", "GND", "power_in"), ("U2", "2", "GND", "power_in")],
             "SIG": [("U1", "3", "PA0", "output"), ("U2", "3", en_pin, "input")]}
     return vm001(ctx_of(comps, nets, {"+5V", "+3V3", "GND"}))
@@ -348,12 +348,18 @@ class LoadSwitchFamilyEnable(unittest.TestCase):
         for description in ("Current-limited load switch", "USB power distribution switch"):
             self.assertEqual(_gpio_into_en("XYZ123", description), [], description)
 
+    FROM_5V = {"gpio_rail": "+5V", "vin_rail": "+3V3"}
+
+    def test_5v_gpio_into_a_load_switch_enable_is_silent(self):
+        self.assertEqual(_gpio_into_en("SIP32510DT-T1-GE3", **self.FROM_5V), [])
+        self.assertEqual(_gpio_into_en("XYZ123", "Current-limited load switch", **self.FROM_5V), [])
+
     def test_gpio_into_an_mcu_enable_is_still_checked(self):
-        (f,) = _gpio_into_en("MCU5V")
+        (f,) = _gpio_into_en("MCU3V3", **self.FROM_5V)
         self.assertEqual(f["severity"], "error")
 
     def test_a_buck_describing_light_load_switching_is_not_a_load_switch(self):
-        (f,) = _gpio_into_en("XYZ2305", "Buck Regulator with HyperLight Load Switching Scheme")
+        (f,) = _gpio_into_en("XYZ2305", "Buck Regulator with HyperLight Load Switching Scheme", **self.FROM_5V)
         self.assertEqual(f["severity"], "error")
 
 

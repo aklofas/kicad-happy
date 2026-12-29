@@ -335,9 +335,9 @@ class SupplyNamedPins(unittest.TestCase):
 
     def test_typed_part_keeps_its_supply_named_pin_off_a_rail(self):
         # A symbol that types a power pin is read by type: only power pins are skipped.
-        ctx = ctx_of({"U1": ("A5V", [("1", "VCC", "power_in", "+5V"), ("2", "VBAT", "input", "SIG"),
-                                     ("9", "GND", "power_in", "GND")]),
-                      "U2": ("B3V3", [("1", "VDD", "power_in", "+3V3"), ("2", "OUT", "output", "SIG"),
+        ctx = ctx_of({"U1": ("A3V3", [("1", "VCC", "power_in", "+3V3"), ("2", "VBAT", "input", "SIG"),
+                                      ("9", "GND", "power_in", "GND")]),
+                      "U2": ("B5V", [("1", "VDD", "power_in", "+5V"), ("2", "OUT", "output", "SIG"),
                                       ("9", "GND", "power_in", "GND")])},
                      {"+5V", "+3V3", "GND"})
         self.assertEqual(len(vm001(ctx)), 1)

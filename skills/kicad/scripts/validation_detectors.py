@@ -36,7 +36,8 @@ except ImportError:
 
 from domain_detectors import _VREF_IC_KEYWORDS, is_single_supply_lvc
 from detector_helpers import (
-    CAN_TRANSCEIVER_KEYWORDS, can_other_termination, can_pin_pair, can_split_termination, get_components_by_type,
+    CAN_TRANSCEIVER_KEYWORDS, I2C_SCL_WORD, I2C_SDA_WORD, can_line, can_other_termination,
+    can_pin_pair, can_split_termination, get_components_by_type,
     get_pin_net, get_unique_ics, index_two_pin_components, is_addressable_led, is_fitted, is_led_rail,
     led_forward_voltage, led_string, match_ic_keywords, part_label, rail_behind_bridged_jumper,
     symbol_name,
@@ -893,6 +894,10 @@ def _is_usb_dp_dm(net_name: str, nets) -> bool:
 _OD_STATUS_NAMES = frozenset({'STAT', 'STAT1', 'STAT2', 'CHG', 'CHRG'})
 # A fault flag is open-drain only when its net has a pull-up: a push-pull one needs none.
 _OD_WITH_PULL_UP_NAMES = frozenset({'FAULT', 'FLT'})
+# Power multiplexers whose status output ST is open-drain: TI TPS2116, SLVSFG1A, pin functions,
+# "Open drain status pin"; TI TPS2120 / TPS2121, SLVSEA3F, recommended operating conditions, "Status Pin
+# Pull Up Resistance".
+_OD_ST_PARTS = re.compile(r'(?<![A-Z0-9])TPS(?:2116|212[01])(?![0-9])', re.IGNORECASE)
 
 
 # MCP73831 STAT is a tri-state logic output that drives high to VDD (Microchip MCP73831/2,
@@ -948,7 +953,8 @@ def _is_open_drain_endpoint(ctx: AnalysisContext, p: dict, net_name: str | None 
         return True
     if p['ref'] in ctx.charger_refs and (name in _PG_PIN_PATTERNS or name == 'STDBY'):
         return True
-    if name in _OD_WITH_PULL_UP_NAMES:
+    if name in _OD_WITH_PULL_UP_NAMES or (name == 'ST' and _OD_ST_PARTS.search(' '.join(
+            str(ctx.comp_lookup.get(p['ref'], {}).get(k) or '') for k in ('value', 'mpn')))):
         return (p.get('pin_type') != 'input' and net_name is not None
                 and _pull_up_voltage(ctx, net_name) is not None)
     return name in _PG_PIN_PATTERNS and _is_regulator_like(ctx, p['ref'])
@@ -1017,6 +1023,87 @@ _DRIVING_PIN_TYPES = frozenset({'output', 'bidirectional', 'tri_state', 'open_co
 
 # Serial data outputs of switch parts with a digital interface (ADG715, ADG1414, MAX14662).
 _SERIAL_OUT_PIN = re.compile(r'(?:SDO|DOUT|MISO|SDA)\d*$')
+
+
+# Pin names that tell the direction when the symbol does not: a pin typed passive or unspecified, or
+# a symbol that types every pin input. Matched on the name without punctuation (~{CS}, /CS, CS#).
+_INPUT_PIN_NAME = re.compile(
+    r'N?(?:CS|SS|CE|OE|OEN|WE|WR|RD|EN|RST|RESET|MR|LDAC|SYNC|CLR|STB|LE|LATCH|LAT|SLEEP)[NB]?\d*'
+    r'|(?:S|SR|R|SER|B|G)?C(?:L)?K(?:IN)?\d*|MOSI|SDI|S?DIN?|SI|S?DATAIN|CLOCKIN|INPUT|RXD?|DC|DIR|STEP|PWM\d*'
+    r'|(?:[HLAB]|PH|EN|CTL)?IN\d*[AB]?|LIN[ABCUVW123]?|HIN[ABCUVW123]?|IN[HL][ABC123]|HI|LI|SHDN|INH|GSCLK')
+_OUTPUT_PIN_NAME = re.compile(
+    r'S?DOUT\d*|SDO\d*|SO|MISO|TXD?\d*|TXO|DO|RO|\d?Q[A-H]?\d*|\d?Y\d*|N?DRDY|N?INT[AB]?\d*|N?IRQ|(?:V|[RT]\d?)?OUT\d*[AB]?')
+# An output-enable input, which some symbols type bidirectional like the data pins beside it.
+_OUTPUT_ENABLE_PIN = re.compile(r'\d?N?OE(?:N|\d)?|N?OE\d')
+# A port or data pin of a controller, a memory or a programmable part goes both ways.
+_PORT_PIN_NAME = re.compile(r'P[A-K]?\d.*|R[A-H]\d.*|(?:GP)?IO.*|GP\d.*|DQ?\d.*')
+
+_I2C_PIN = re.compile(r'(?<![A-Z])(?:SDA|SCL)(?![A-Z])')
+
+# Low-side driver arrays: COM is the common cathode of the output clamp diodes, on the load's supply,
+# and sets no logic level; the outputs only sink.
+#   ULN2002A / 2003A / 2004A, ULQ2003A / 2004A: TI SLRS027T, pin functions (COM "Common cathode node
+#     for flyback diodes") and overview ("open collector outputs"); ULN2003LV: TI SLRS059B, the same.
+#   ULN2801A-2804A: ST DocID1536 Rev 4, p. 1 and schematic diagrams; ULN2803C: TI SLRS076B.
+#   TPL7407L / TPL7407LA: TI SLRS066D / SLRS073A, description ("common-cathode clamp diodes").
+#   MC1413: onsemi MC1413/D Rev. 9, representative schematic (pin 9).
+_SINK_ARRAY = re.compile(r'(?<![A-Z0-9])(?:ULN(?:200[2-4]|280[1-4])|ULQ200[34]|TPL7407L|MC1413)', re.IGNORECASE)
+_SINK_ARRAY_OUTPUT = re.compile(r'O(?:UT)?\d+|\d+C|C\d+')
+
+
+def _is_sink_array(comp: dict) -> bool:
+    return bool(_SINK_ARRAY.search(' '.join(
+        [comp.get('value') or '', comp.get('mpn') or '', symbol_name(comp.get('lib_id') or '')])))
+
+
+def _can_controller_side(ctx: AnalysisContext, p: dict) -> str | None:
+    """'TXD' or 'RXD' for the controller-side pin of a CAN transceiver, else None. The transceiver
+    is known by its part number, or is a part of at most eight pins on both a CANH and a CANL line.
+    The latter can also be a serial-to-CAN board: there a TX typed as an output is one, and an RX
+    typed input is one if the symbol types some output (one that types every pin input tells nothing)."""
+    name = _compact_pin_name(p.get('pin'))
+    if name in ('TX', 'TXD'):
+        side = 'TXD'
+        contradicted = p.get('pin_type') in ('output', 'tri_state', 'open_collector', 'open_emitter')
+    elif name in ('RX', 'RXD'):
+        side = 'RXD'
+        contradicted = p.get('pin_type') == 'input' and p['ref'] in _refs_typing_outputs(ctx)
+    else:
+        return None
+    if match_ic_keywords(ctx.comp_lookup.get(p['ref'], {}), CAN_TRANSCEIVER_KEYWORDS):
+        return side
+    pins = ctx.ref_pins.get(p['ref'], {})
+    if len(pins) > 8 or contradicted:
+        return None
+    nets = [net for net, _ in pins.values() if net]
+    on_bus = any(can_line(net, 'H') for net in nets) and any(can_line(net, 'L') for net in nets)
+    return side if on_bus else None
+
+
+def _is_input_pin(ctx: AnalysisContext, p: dict) -> bool:
+    """An input by its type or, where the type does not tell, by its name."""
+    name, kind = _compact_pin_name(p.get('pin')), p.get('pin_type')
+    # A CAN transceiver's TXD takes the controller's transmit line; its RXD is the output.
+    if can_side := _can_controller_side(ctx, p):
+        return can_side == 'TXD'
+    if kind == 'input':
+        # An I2C line typed input can still carry a pull-up inside its module.
+        return not (_OUTPUT_PIN_NAME.fullmatch(name) or _PORT_PIN_NAME.fullmatch(name)
+                    or _I2C_PIN.search((p.get('pin') or '').upper()))
+    if _OUTPUT_ENABLE_PIN.fullmatch(name):
+        return kind in ('bidirectional', 'passive', 'unspecified')
+    return kind in ('passive', 'unspecified') and bool(_INPUT_PIN_NAME.fullmatch(name))
+
+
+def _is_output_only(ctx: AnalysisContext, p: dict) -> bool:
+    """An output that never reads its net: typed output, or named as one and typed tri-state,
+    passive or unspecified. A tri-state type alone does not tell: bus transceivers and memories
+    type their data pins so."""
+    name, kind = _compact_pin_name(p.get('pin')), p.get('pin_type')
+    if can_side := _can_controller_side(ctx, p):
+        return can_side == 'RXD'
+    return kind == 'output' or (kind in ('tri_state', 'passive', 'unspecified')
+                                and bool(_OUTPUT_PIN_NAME.fullmatch(name)))
 
 
 def _refs_typing_power_in(ctx: AnalysisContext) -> set[str]:
@@ -1270,6 +1357,9 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
                 # pins (~{SHDN}) are.
                 if _ref_or_ssr(ctx.comp_lookup.get(ref, {})) and not _en_name(p.get('pin_name')):
                     continue
+                sink_array = _is_sink_array(ctx.comp_lookup.get(ref, {}))
+                if sink_array and p.get('pin_type') != 'open_collector' and not _SINK_ARRAY_OUTPUT.fullmatch(compact):
+                    continue
                 domain, by_pin = ic_domains[ref]
                 # A pin of a unit with its own supply pins is at that unit's level.
                 levels, accepted = by_pin.get(p['pin_number'], domain)
@@ -1279,11 +1369,21 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
                     'ref': ref, 'pin': p.get('pin_name', ''),
                     'pin_number': p['pin_number'], 'voltage': levels[0],
                     'levels': levels, 'accepted': accepted,
-                    'pin_type': p.get('pin_type'),
+                    'pin_type': p.get('pin_type'), 'sinks': sink_array,
                 })
         # An open-drain output swings to its pull-up, not to its IC's supply; with no
         # pull-up on the net it drives nothing high.
-        od = [q for q in ic_pins_on_net if _is_open_drain_endpoint(ctx, q, net_name)]
+        od = [q for q in ic_pins_on_net if q['sinks'] or _is_open_drain_endpoint(ctx, q, net_name)]
+        # An I2C pin only pulls its line low: on a bus pulled up to a rail below its part's supply
+        # it is at that rail. Such a pin is named SDA or SCL and not typed output, or is typed
+        # bidirectional on a net named so.
+        named_i2c = bool(I2C_SDA_WORD.search(net_name.upper()) or I2C_SCL_WORD.search(net_name.upper()))
+        i2c_pins = [q for q in ic_pins_on_net if _I2C_PIN.search((q['pin'] or '').upper())]
+        if named_i2c or i2c_pins:
+            v_i2c = _pull_level(ctx, net_name)
+            if v_i2c is not None:
+                od += [q for q in ic_pins_on_net if q not in od and q['voltage'] > v_i2c
+                       and (q['pin_type'] == 'bidirectional' or (q in i2c_pins and q['pin_type'] != 'output'))]
         if od and len(ic_pins_on_net) >= 2:
             v_pu = _pull_level(ctx, net_name)
             for q in od:
@@ -1323,8 +1423,11 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
             v_min = min(voltages)
 
         # Only an endpoint that can drive, or a pull-up, sets the level the others see; a
-        # pull-up never raises it above the endpoints' own levels.
-        drivers = [p['voltage'] for p in ic_pins_on_net if not cannot_drive(p)]
+        # pull-up never raises it above the endpoints' own levels. An input drives nothing when
+        # another part on the net can; with inputs alone the driver is not known, and all count.
+        able = [p for p in ic_pins_on_net if not cannot_drive(p)]
+        sources = {p['ref'] for p in able if not _is_input_pin(ctx, p)}
+        drivers = [p['voltage'] for p in able if not (sources - {p['ref']} and _is_input_pin(ctx, p))]
         v_pu = _pull_up_voltage(ctx, net_name)
         if v_pu:
             drivers.append(min(v_pu, v_max))
@@ -1333,8 +1436,10 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
         v_max = max(drivers)
 
         # An open-drain output only pulls the net low: it is never the input that a
-        # higher domain overdrives.
-        readers = [p['voltage'] for p in ic_pins_on_net if p not in od]
+        # higher domain overdrives. A push-pull output reads nothing either, but a pull-up to a
+        # rail above its supply does reach its pin.
+        readers = [p['voltage'] for p in ic_pins_on_net if p not in od
+                   and (not _is_output_only(ctx, p) or cannot_drive(p) or (v_pu or 0) > p['voltage'])]
         if not readers or min(readers) >= v_max:
             # Nothing is overdriven, but an input in a higher domain is under-driven when the
             # drive is below its family's VIH. On an analog switch only the control inputs
