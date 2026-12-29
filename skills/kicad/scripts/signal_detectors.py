@@ -5871,6 +5871,36 @@ def detect_shorted_two_pin_components(ctx: AnalysisContext) -> list[dict]:
     return collapsed
 
 
+def _either_or_zero_ohm_links(ctx: AnalysisContext, ref_pins: dict[str, list[tuple[str, str]]]) -> set[str]:
+    """The fitted 0 ohm parts of a choice: on a net that is not ground itself, one leads to ground and
+    another to a net that is not ground. Both fitted would ground that other net (short it, when it is a
+    supply under whatever name), so the drawing does not say which of them conducts. The links on a
+    ground net (a strap to ground beside a GND-AGND link) are no such choice, nor are two that lead to
+    nets that are not ground."""
+    to_ground: dict[str, set[str]] = {}
+    to_other: dict[str, set[str]] = {}
+    for comp in ctx.components:
+        ref = comp.get("reference")
+        pins = set(ref_pins.get(ref, []))
+        nets = {net for _, net in pins}
+        if len(nets) != 2 or not is_fitted(comp):
+            continue
+        if comp.get("type") == "jumper":
+            names = (comp.get("value") or "", comp.get("lib_id") or "", comp.get("footprint") or "", len(pins))
+            zero_ohm = (classify_jumper_default_state(*names) == "bridged"
+                        and classify_jumper_default_state(*names, fitted=False) != "bridged")
+        else:
+            zero_ohm = comp.get("type") == "resistor" and ctx.parsed_values.get(ref) == 0
+        if not zero_ohm:
+            continue
+        for net in nets:
+            if ctx.is_ground(net):
+                continue
+            far = next(n for n in nets if n != net)
+            (to_ground if ctx.is_ground(far) else to_other).setdefault(net, set()).add(ref)
+    return {ref for net in to_ground.keys() & to_other.keys() for ref in to_ground[net] | to_other[net]}
+
+
 def detect_solder_jumpers(ctx: AnalysisContext) -> list[dict]:
     """Enumerate every solder jumper in the design and report its default state.
 
@@ -5902,6 +5932,7 @@ def detect_solder_jumpers(ctx: AnalysisContext) -> list[dict]:
             if ref:
                 ref_pins.setdefault(ref, []).append((str(pnum), net_name))
 
+    either_or = _either_or_zero_ohm_links(ctx, ref_pins)
     for comp in ctx.components:
         if comp.get("type") != "jumper" and comp.get("category") != "jumper":
             continue
@@ -5915,7 +5946,8 @@ def detect_solder_jumpers(ctx: AnalysisContext) -> list[dict]:
         # but carry multiple bridge variants (Bridged12, Bridged23). We
         # report them but don't attempt per-pin state inference here.
         pins = sorted(set(ref_pins.get(ref, [])))
-        state = classify_jumper_default_state(value, lib_id, footprint, len(pins))
+        state = classify_jumper_default_state(value, lib_id, footprint, len(pins),
+                                              fitted=is_fitted(comp) and ref not in either_or)
         net_list = []
         for pnum, net in pins:
             if net and net not in net_list:

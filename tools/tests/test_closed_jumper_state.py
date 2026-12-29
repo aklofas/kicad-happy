@@ -1,6 +1,6 @@
 # tools/tests/test_closed_jumper_state.py
-"""A two-pin solder jumper whose name says it is closed, and a shorting link, conduct as built.
-A selector, a removable jumper and a name that also says open keep their state."""
+"""A two-pin solder jumper whose name says it is closed, a shorting link, and a fitted 0 ohm part on
+chip resistor pads conduct as built. An unfitted 0 ohm part, a selector, a removable jumper and a name that also says open keep their state."""
 import sys
 import unittest
 from pathlib import Path
@@ -10,11 +10,14 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 from kicad_core.classify import classify_component, classify_jumper_default_state  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
-from signal_detectors import audit_power_pin_dc_paths, detect_solder_jumpers  # noqa: E402
+from signal_detectors import audit_power_pin_dc_paths, audit_rail_sources, detect_solder_jumpers  # noqa: E402
 
 
-def _supply(ref, lib_id, value, footprint="", pads=2, dnp=False):
-    """+3V3 - jumper - the supply pin of U1, which has only a capacitor besides."""
+R_0402 = "Resistor_SMD:R_0402_1005Metric"
+
+
+def _board(ref, lib_id, value, footprint="", pads=2, dnp=False, flag=False):
+    """+3V3 - jumper - the supply pin of U1, which has only a capacitor besides. The jumper detections and the context."""
     comps = [{"reference": "U1", "type": "ic", "value": "MCU"},
              {"reference": "C1", "type": "capacitor", "value": "100n"},
              {"reference": ref, "type": classify_component(ref, lib_id, value, False, footprint),
@@ -23,12 +26,23 @@ def _supply(ref, lib_id, value, footprint="", pads=2, dnp=False):
             "N_U1": [("U1", "1", "power_in"), (ref, "2", "passive"), ("C1", "1", "passive")],
             "GND": [("C1", "2", "passive")] + [(ref, str(n), "passive") for n in range(3, pads + 1)]}
     full = {n: {"name": n, "pins": [dict(component=r, pin_number=p, pin_name="", pin_type=t) for r, p, t in pins],
-                "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": []}
+                "point_count": 0, "no_connect": False, "has_pwr_flag": flag and n == "+3V3", "labels": []}
             for n, pins in nets.items()}
     ctx = build_analysis_context(comps, full, {}, known_power_rails={"+3V3"})
-    jumpers = detect_solder_jumpers(ctx)
+    return detect_solder_jumpers(ctx), ctx
+
+
+def _supply(*args, **kw):
+    """The jumper's state, and the number of PP-001 on U1's pin."""
+    jumpers, ctx = _board(*args, **kw)
     dc = [f for f in audit_power_pin_dc_paths(ctx, solder_jumpers=jumpers) if f["rule_id"] == "PP-001"]
     return [j["default_state"] for j in jumpers], len(dc)
+
+
+def _rail(*args, **kw):
+    """The rail-source rules reported on the net of U1's pin, with a source declared on +3V3."""
+    jumpers, ctx = _board(*args, flag=True, **kw)
+    return [f["rule_id"] for f in audit_rail_sources(ctx, solder_jumpers=jumpers) if f["nets"][0] == "N_U1"]
 
 
 class ClosedJumperState(unittest.TestCase):
@@ -98,7 +112,87 @@ class ClosedJumperState(unittest.TestCase):
     def test_names_that_only_hold_the_word(self):
         self.check("unknown", ("", "MyLib:Jumper_Enclosed", ""), ("", "MyLib:Jumper_Shortcut", ""),
                    ("Closed for 3V3", "MyLib:Jumper", ""), ("short to reset", "MyLib:Jumper", ""),
-                   ("Jumper", "Closed_Parts:Jumper", "Closed_Parts:Jumper"), ("", "Jumper_NC_Small", ""))
+                   ("Jumper", "Closed_Parts:Jumper", "Closed_Parts:Jumper"))
+
+    def test_normally_closed_symbol(self):
+        solder = "Lib:SOLDER-JUMPER_1-WAY"
+        self.check("bridged", ("JP1", "Jumper_NC_Small", ""), ("JP1", "Device:Jumper_NC", "~"),
+                   ("JP1", "Device:Jumper_NC_Small", solder), ("JP1", "Board-rescue:Jumper_NC_Small-Device", ""),
+                   ("JP1", "MyLib:Link", "MyLib:R_0805_HandSolder_Jumper_NC"))
+        self.check("open", ("JP1", "Device:Jumper_NC_Small", "Jumper:SolderJumper-2_P1.3mm_Open_Pad1.0x1.5mm"))
+        self.check("unknown", ("JP1", "Device:Jumper_NC_Small", "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"),
+                   ("JP1", "Device:Jumper_NC_Small", "MyLib:JUMPER"), ("JP1", "Device:Jumper_NC_Small", R_0402),
+                   ("JP1", "Device:Jumper_NC_Dual", ""), ("JP1", "Device:Jumper_NO_Small", ""),
+                   ("Normally open", "Device:Jumper_NC_Small", ""), ("JP1", "MyLib:Jumper_NCT", ""),
+                   ("JP1", "MyLib:Jumper_NC_Smaller", ""), ("Jumper_NC", "MyLib:Jumper", ""))
+        self.assertEqual(_supply("JP1", "Device:Jumper_NC_Small", "JP1"), (["bridged"], 0))
+        self.assertEqual(_supply("JP1", "Device:Jumper_NC_Small", "JP1", pads=3)[0], ["unknown"])
+
+    def test_zero_ohm_part_on_chip_resistor_pads(self):
+        pads = ("Resistor_SMD:R_0402_1005Metric_Pad0.72x0.64mm_HandSolder", "Resistors_SMD:R_1206", "MyLib:R0603")
+        for value in ("0", "0R", "0r", "0R0", "0.0", "0 ohm", "0Ohms", "0\u03a9", "0\u2126", " 0R "):
+            self.check("bridged", *((value, lib_id, fp) for lib_id in ("Jumper:SolderJumper_2_Open", "Device:R", "Jumper_NC_Small")
+                                    for fp in pads))
+        for value in ("0R(NC)", "0/110ohm", "0x18", "0R1", "0.1", "0.01R", "10", "10R", "01", "0-7", "", "JP1"):
+            self.check("open", *((value, "Jumper:SolderJumper_2_Open", fp) for fp in pads))
+            self.check("unknown", *((value, "Device:R", fp) for fp in pads))
+
+    def test_zero_ohm_value_elsewhere_keeps_the_state(self):
+        self.check("open", ("0", "Jumper:SolderJumper_2_Open", "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm"),
+                   ("0", "Jumper:Jumper_2_Open", "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"),
+                   ("0R", "Jumper:SolderJumper_2_Open", ""), ("0R", "Jumper:SolderJumper_2_Open", "MyLib:CR_0402"),
+                   ("0R", "Jumper:SolderJumper_2_Open", "R_0402:Pads"))
+        self.assertEqual(_supply("JP1", "Jumper:SolderJumper_3_Open", "0R", "MyLib:R_0402_3way", pads=3)[0], ["open"])
+
+    def test_zero_ohm_part_conducts_only_when_fitted(self):
+        jumper = ("JP1", "Jumper:SolderJumper_2_Open", "0R", R_0402)
+        self.assertEqual(_supply(*jumper), (["bridged"], 0))
+        self.assertEqual(_supply(*jumper, dnp=True), (["open"], 1))
+        self.assertEqual(_rail(*jumper), ["RS-003"])
+        self.assertEqual(_rail(*jumper, dnp=True), ["RS-002"])
+
+    def _links(self, *links, on="MODE", lib_id="Device:R", fp="Resistor_SMD:R_1206_3216Metric", **marks):
+        """The state of each jumper in *links* = (ref, far net[, value]), all of them on the net *on*."""
+        comps, nets = [], {on: []}
+        for ref, far, *value in links:
+            value = value[0] if value else "0"
+            comps.append({"reference": ref, "type": classify_component(ref, lib_id, value, False, fp), "value": value,
+                          "lib_id": lib_id, "footprint": fp, "dnp": marks.get(ref) == "dnp"})
+            for net, pin in ((far, "1"), (on, "2")):
+                nets.setdefault(net, []).append(dict(component=ref, pin_number=pin, pin_name="", pin_type="passive"))
+        full = {n: {"name": n, "pins": pins, "point_count": 0, "no_connect": False, "has_pwr_flag": False, "labels": []}
+                for n, pins in nets.items()}
+        return {j["reference"]: j["default_state"]
+                for j in detect_solder_jumpers(build_analysis_context(comps, full, {}, known_power_rails={"+12V"}))}
+
+    def test_zero_ohm_choice_between_ground_and_another_net_is_not_closed(self):
+        pair = (("JP1", "+12V"), ("JP2", "GND"))
+        self.assertEqual(self._links(*pair), {"JP1": "unknown", "JP2": "unknown"})
+        self.assertEqual(self._links(*pair[::-1]), {"JP1": "unknown", "JP2": "unknown"})
+        self.assertEqual(self._links(*pair, lib_id="Jumper:SolderJumper_2_Open"), {"JP1": "open", "JP2": "open"})
+        self.assertEqual(self._links(pair[0], ("R1", "GND")), {"JP1": "unknown"})
+        self.assertEqual(self._links(("JP1", "SignalV+"), pair[1]), {"JP1": "unknown", "JP2": "unknown"})
+
+    def test_zero_ohm_link_that_is_no_such_choice_is_closed(self):
+        self.assertEqual(self._links(("JP1", "+12V")), {"JP1": "bridged"})
+        self.assertEqual(self._links(("JP1", "GND")), {"JP1": "bridged"})
+        self.assertEqual(self._links(("JP1", "GND"), ("JP2", "AGND")), {"JP1": "bridged", "JP2": "bridged"})
+        self.assertEqual(self._links(("JP1", "+12V"), ("JP2", "GND"), JP2="dnp"), {"JP1": "bridged", "JP2": "unknown"})
+        self.assertEqual(self._links(("JP1", "+12V"), ("JP2", "GND"), JP1="dnp"), {"JP1": "unknown", "JP2": "bridged"})
+        self.assertEqual(self._links(("JP1", "+12V"), ("R1", "GND", "10k")), {"JP1": "bridged"})
+        self.assertEqual(self._links(("JP1", "+12V"), ("JP2", "+5V")), {"JP1": "bridged", "JP2": "bridged"})
+        self.assertEqual(self._links(("JP1", "+12V"), ("JP2", "SIG")), {"JP1": "bridged", "JP2": "bridged"})
+
+    def test_zero_ohm_straps_beside_a_link_between_two_grounds_stay_closed(self):
+        self.assertEqual(self._links(("JP1", "ADDR0"), on="GND", lib_id="Jumper:SolderJumper_2_Open"), {"JP1": "bridged"})
+        self.assertEqual(self._links(("JP1", "ADDR0"), ("R1", "AGND"), on="GND", lib_id="Jumper:SolderJumper_2_Open"),
+                         {"JP1": "bridged"})
+        self.assertEqual(self._links(("JP1", "ADDR0"), ("JP2", "ADDR1"), ("JP3", "AGND"), on="GND"),
+                         {"JP1": "bridged", "JP2": "bridged", "JP3": "bridged"})
+
+    def test_unfitted_mark_leaves_the_other_values_alone(self):
+        for value, state in (("Closed", "bridged"), ("Open", "open")):
+            self.assertEqual(_supply("JP1", "MyLib:Jumper", value, "MyLib:SJ_2", dnp=True)[0], [state])
 
 
 if __name__ == "__main__":

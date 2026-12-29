@@ -334,6 +334,11 @@ class FeedbackPath(unittest.TestCase):
         self.assertEqual(self._switched("jumper", lib_id="Jumper:SolderJumper_2_Open"), [-1.0] * 4)
         self.assertEqual(self._switched("jumper", lib_id="Jumper:SolderJumper_2_Bridged"), [None, None, None, -1.0])
 
+    def test_fitted_zero_ohm_part_under_an_open_jumper_symbol_bridges(self):
+        part = dict(lib_id="Jumper:SolderJumper_2_Open", value="0R", footprint="Resistor_SMD:R_0402_1005Metric")
+        self.assertEqual(self._switched("jumper", **part), [None, None, None, -1.0])
+        self.assertEqual(self._switched("jumper", **part, dnp=True), [-1.0] * 4)
+
     def test_resistor_on_three_nets_is_a_trimmer(self):
         nets = dict(OUT=[("R1", "1")], N=[("R1", "2")])
         self.assertEqual(self._read(X=[("R1", "3")], **nets), ("inverting", None))
