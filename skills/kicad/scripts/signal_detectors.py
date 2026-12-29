@@ -6753,6 +6753,72 @@ _DC_FEED_PART_TYPES = frozenset({"diode", "transistor", "inductor", "ferrite_bea
 
 # A part's ground pin or exposed pad
 _GROUND_PIN_NAME = re.compile(r"[ADPS]?(?:GND|VSS)[AD]?_?\d*|EP|E?PAD")
+# A negative supply pin (V-, -VS, VCC-, VEE), and a negative regulator, whose input is called IN or VI
+_NEGATIVE_SUPPLY_PIN = re.compile(r"-.*|.*-|V-.*|[AD]?VEE\w*|V?NEG|VSN")
+_NEGATIVE_REGULATOR = re.compile(r"79[LM]?(?:05|06|08|09|12|15|18|24)(?!\d)|LM[123]37(?!\d)|LT3015|LT1964|TPS7A3[03]")
+# A gate driver's high-side return: a transistor brings it the switch node, not a supply
+_HIGH_SIDE_RETURN_PIN = re.compile(r"HS[A-C]?\d?")
+# A diode's end by its pin name, and the diode's number: A, ANODE, A1; K, C, CATHODE, K2
+_DIODE_END = re.compile(r"(?:(?P<A>AA?|ANODE)|(?P<K>KK?|C|[CK]ATHODE))_?(?P<number>\d?)[+-]?")
+# A rectifier bridge's + is a cathode, its - an anode and its AC pins are both. An unnamed pin
+# can be either: it counts opposite a named one.
+_BRIDGE_END = {"+": "K", "-": "A", "~": "AK", "~~": "AK", "AC": "AK", "AC1": "AK", "AC2": "AK", "": "AK"}
+# Common-cathode pairs whose symbol may have no pin names: pin 3 is the cathode of both (BAT54C,
+# BAV70, BAS40-05 and BAS70-05 data sheets)
+_COMMON_CATHODE_PAIR = re.compile(r"BAT54C|BAV70|BAS[47]0-05")
+_CHANNEL_END = re.compile(r"(D|DRAIN|S|SOURCE|C|COLLECTOR|E|EMITTER)_?(\d?)")
+
+
+def _named_pins(ctx: AnalysisContext, ref: str, ref_pins: dict[str, list[tuple[str, str, str]]],
+                ) -> list[tuple[str, str, str]]:
+    """(net, pin name in upper case, pin number) of each pin of *ref*, from ``build_ref_pins``:
+    parts that share a reference pool their pins."""
+    return [(net, (p.get("pin_name") or "").upper().strip(), str(p.get("pin_number") or ""))
+            for net in dict.fromkeys(n for _pn, n, _pt in ref_pins.get(ref, []))
+            for p in ctx.nets[net].get("pins", []) if p.get("component") == ref]
+
+
+def _diode_far_nets(ctx: AnalysisContext, ref: str, net: str, ref_pins: dict, *, into: bool) -> set[str]:
+    """The nets that a fitted diode or rectifier bridge *ref* joins to *net* with the current
+    flowing into *net* (*into*) or out of it. A zener counts against its arrow (a dropper).
+    Empty for a part of another type, a TVS (a clamp, never a feed), a diode whose end on
+    *net* has no anode or cathode name, and one with the built-in fallback symbol's pins."""
+    comp = ctx.comp_lookup.get(ref) or {}
+    if (comp.get("type") != "diode" or not is_fitted(comp) or is_tvs_diode(comp)
+            or comp.get("_pin_source") in ("builtin", "snapped_to_wire")):
+        return set()
+    pair = _COMMON_CATHODE_PAIR.search(str(comp.get("value") or "").upper())
+    ends = []
+    for pin_net, name, number in _named_pins(ctx, ref, ref_pins):
+        if not name and pair:
+            name = {"1": "A", "2": "A", "3": "K"}.get(number, "")
+        m = _DIODE_END.fullmatch(name)
+        ends.append((pin_net, "A" if m["A"] else "K", m["number"]) if m
+                    else (pin_net, _BRIDGE_END.get(name, ""), ""))
+    near, far = ("K", "A") if into != _is_clamp_diode(comp) else ("A", "K")
+    here = {number for pin_net, end, number in ends if pin_net == net and end == near}
+    return {pin_net for pin_net, end, number in ends if pin_net != net and far in end
+            and any(not number or not other or number == other for other in here)}
+
+
+def _transistor_channel_nets(ctx: AnalysisContext, ref: str, net: str, ref_pins: dict) -> set[str]:
+    """The nets that the channel of a fitted transistor *ref* joins to *net*: its source for a
+    drain on *net* and the reverse, its emitter for a collector and the reverse.
+
+    A transistor of several channels is read channel by channel (D1 with S1, C2 with E2; a pin
+    name without a number goes with every channel). The gate or base joins nothing. The
+    direction of the current is not judged: a reverse-polarity FET conducts from drain to
+    source, a load switch of the same type from source to drain. Whether the far net can feed
+    anything is the caller's question. Empty for a part of another type, an unfitted one, or
+    one whose pins on *net* have no channel name."""
+    comp = ctx.comp_lookup.get(ref) or {}
+    if comp.get("type") != "transistor" or not is_fitted(comp):
+        return set()
+    ends = [(pin_net, m[1][0], m[2]) for pin_net, name, _number in _named_pins(ctx, ref, ref_pins)
+            if (m := _CHANNEL_END.fullmatch(name))]
+    here = {(end, number) for pin_net, end, number in ends if pin_net == net}
+    return {pin_net for pin_net, end, number in ends if pin_net != net
+            and any(end != e and (not number or not other or number == other) for e, other in here)}
 
 
 def audit_power_pin_dc_paths(ctx: AnalysisContext,
@@ -6779,6 +6845,12 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
     regulator output, or a PWR_FLAG beside a part, pin or label that can bring DC in
     (``_DC_FEED_PART_TYPES``; not the part the walk reached that net through). A switch with
     another pin on a rail or a supply connector feeds the pin; the walk does not cross it.
+    So does a jumper of three or more pads not known to be open, and the channel of a
+    transistor (``_transistor_channel_nets``). A diode or rectifier bridge
+    (``_diode_far_nets``) feeds the pin from a rail, a supply connector or a transformer
+    winding, directly or one bridge further, when it conducts the right way: into the net for
+    a positive supply pin, out of it for a negative one or a ground pin. Neither a rail named
+    with the other sign nor the part's own output feeds a pin through a diode or transistor.
     In a sub-sheet read alone, a global or hierarchical label counts as a rail: the supply may
     be on a sheet that was not read. A ground pin (``_GROUND_PIN_NAME``) is satisfied by a path
     to ground.
@@ -6832,8 +6904,8 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                    for p in nets.get(net, {}).get("pins", []))
 
     def _leaves_sheet(net: str) -> bool:
-        # A hierarchical label named /<sheet path>/NAME is the port of a sheet below this one,
-        # found or not: no supply enters by it from the sheets that were not read.
+        # A hierarchical label named /<sheet path>/NAME is the port of a sheet below this one, not
+        # an entry from above; it does not count, also when that sheet's file is missing.
         return ctx.standalone_sheet and any(
             lbl.get("type") == "global_label"
             or (lbl.get("type") == "hierarchical_label" and not lbl["name"].startswith("/"))
@@ -6898,13 +6970,54 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                    for _pn, n, _pt in ref_pins.get(ref, []))
 
     def _switch_to_rail(ref: str, cur_net: str) -> bool:
-        # An on/off or selector switch with another pin on a rail or a supply connector.
+        # An on/off or selector switch, or a jumper of three or more pads not known to be open
+        # (a source selector), with another pin on a rail or a supply connector.
         c = components.get(ref) or {}
-        if c.get("type") != "switch" or not is_fitted(c):
+        fact = bridge_facts.by_ref.get(ref)
+        selector = (fact is not None and fact.kind == "jumper" and fact.default_state != "open"
+                    and len(ref_pins.get(ref, [])) > 2)
+        if not (c.get("type") == "switch" or selector) or not is_fitted(c):
             return False
         return any(n != cur_net and not ctx.is_ground(n)
                    and (_is_dc_rail(n, ref) or n in nets_with_connector)
                    for _pn, n, _pt in ref_pins.get(ref, []))
+
+    def _own_outputs(ref: str) -> set[str]:
+        return {reg.get("output_rail") for reg in (power_regulators or []) if reg.get("ref") == ref} | {
+            n for _pn, n, pt in ref_pins.get(ref, []) if pt.split("+")[0] in ("power_out", "output")}
+
+    def _supplies(net: str, via: str, pin_ref: str, sign: str) -> bool:
+        # *net*, behind the diode or transistor *via*, can feed a pin of *pin_ref*: a rail or a
+        # supply connector's net, not of the other polarity and not the part's own output.
+        if ctx.is_ground(net):
+            return sign == "ground"
+        if net in _own_outputs(pin_ref):
+            return False
+        if is_negative_rail_name(net, nets) if sign == "positive" else net_leaf(net).startswith("+"):
+            return False
+        return _is_dc_rail(net, via) or net in nets_with_connector
+
+    def _diode_from_rail(ref: str, cur_net: str, pin_ref: str, sign: str) -> bool:
+        # A diode or rectifier bridge from a supply, a transformer winding, or a net one bridge
+        # away from a supply. Current flows into the net for a positive supply pin, out of it for
+        # a negative one or a ground pin.
+        for far in _diode_far_nets(ctx, ref, cur_net, ref_pins, into=sign == "positive"):
+            if _supplies(far, ref, pin_ref, sign):
+                return True
+            if ctx.is_ground(far) or far in _own_outputs(pin_ref):
+                continue
+            for part in {p.get("component") or "" for p in nets[far]["pins"]} - {ref, pin_ref}:
+                c = components.get(part) or {}
+                if c.get("type") == "transformer" and is_fitted(c):
+                    return True
+                if _bridges_dc(part) and any(n not in (far, cur_net) and _supplies(n, part, pin_ref, sign)
+                                             for _pn, n, _pt in ref_pins.get(part, [])):
+                    return True
+        return False
+
+    def _transistor_to_rail(ref: str, cur_net: str, pin_ref: str, sign: str) -> bool:
+        # A reverse-polarity FET, a load switch or a pass transistor.
+        return any(_supplies(n, ref, pin_ref, sign) for n in _transistor_channel_nets(ctx, ref, cur_net, ref_pins))
 
     def _is_capacitor(ref: str) -> bool:
         c = components.get(ref) or {}
@@ -6974,7 +7087,13 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
             visited: set[str] = {net_name}
             # A power_in pin directly on a DC rail is already fed.
             reached_rail = _is_dc_rail(net_name)
-            ground_pin = bool(_GROUND_PIN_NAME.fullmatch(pin_name.upper()))
+            part = components.get(ref) or {}
+            sign = ("ground" if _GROUND_PIN_NAME.fullmatch(pin_name.upper())
+                    else "negative" if _NEGATIVE_SUPPLY_PIN.fullmatch(pin_name.upper())
+                    or _NEGATIVE_REGULATOR.search(f"{part.get('value') or ''} {part.get('lib_id') or ''}".upper())
+                    else "positive")
+            through_transistor = not (_is_switch_pin_name(pin_name)
+                                      or _HIGH_SIDE_RETURN_PIN.fullmatch(pin_name.upper()))
             # Track whether any capacitor blocked the walk — only emit PP-001
             # when a cap-only path exists (not just "no source declared").
             # That distinguishes the AC-coupling bug from missing-PWR_FLAG
@@ -6993,7 +7112,9 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                         if _is_capacitor(cref):
                             saw_capacitor_on_path = True
                             continue
-                        if _feeds_from_rail(cref, cur_net) or _switch_to_rail(cref, cur_net):
+                        if (_feeds_from_rail(cref, cur_net) or _switch_to_rail(cref, cur_net)
+                                or _diode_from_rail(cref, cur_net, ref, sign)
+                                or (through_transistor and _transistor_to_rail(cref, cur_net, ref, sign))):
                             reached_rail = True
                             continue
                         if not _bridges_dc(cref):
@@ -7006,7 +7127,7 @@ def audit_power_pin_dc_paths(ctx: AnalysisContext,
                             visited.add(other_net)
                             next_frontier.add(other_net)
                             if (_is_dc_rail(other_net, cref) or other_net in nets_with_connector
-                                    or (ground_pin and ctx.is_ground(other_net))):
+                                    or (sign == "ground" and ctx.is_ground(other_net))):
                                 reached_rail = True
                 frontier = next_frontier
                 if not frontier:
