@@ -561,8 +561,9 @@ def _only_this_part_drives(ctx: AnalysisContext, ref: str, net: str) -> bool:
 
 # In the name of a part that is no diode a keyword counts at the start of a word (JESD21, HIP4082,
 # DIP40 and ESP03 hold one inside), and these only in a narrower form: SP0256 is a speech chip,
-# IP485x are SD-card level translators, Toshiba TPD4207F drives motors, TVSOP is a package.
-_IC_NAME_FORMS = {"tvs": r"tvs(?!op)", "sp0": r"sp0[35]", "ip4": r"ip4(?!85)", "nup": r"nup\d",
+# IP485x are SD-card level translators, iP4 is a phone's connector, Toshiba TPD4207F drives motors,
+# TVSOP is a package.
+_IC_NAME_FORMS = {"tvs": r"tvs(?!op)", "sp0": r"sp0[35]", "ip4": r"ip4(?!85)\d", "nup": r"nup\d",
                   "tpd": r"tpd(?!\d{4})", "usbuf": r"usbuf\d", "smda": r"smda\d"}
 # Distinctive names also count behind a maker's prefix (SESRV05, PSM712, TPUSBLC6, TPESD0504).
 _PROTECTION_IC_NAME = re.compile(

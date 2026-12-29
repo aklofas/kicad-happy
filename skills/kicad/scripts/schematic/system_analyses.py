@@ -6,8 +6,8 @@ import re
 import sys
 from kicad_core.diagnostics import record
 from detector_helpers import (
-    can_line, can_pin_pair, is_addressable_led, is_fitted, is_protection_ic, is_tvs_diode, is_type_c_rd,
-    led_forward_voltage, part_label,
+    can_line, can_pin_pair, is_addressable_led, is_esd_array_ic, is_fitted, is_protection_ic, is_tvs_diode,
+    is_type_c_rd, led_forward_voltage, names_protection, part_label,
     type_c_cc_controller, type_c_rp,
 )
 from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, gpio_port_pins, is_active_low_enable, is_touch_pad
@@ -2911,6 +2911,28 @@ def _cc_sides(pin_names: set[str]) -> set[str]:
     return {side for side in map(_cc_side, pin_names) if side}
 
 
+# Series resistors on D+/D- are 22 to 33 ohm, up to 200 on some boards; from 1.5 kOhm up a
+# resistor there is a pull-up or pull-down.
+_USB_SERIES_R_MAX = 470
+
+
+# A USB 2.0 data pin by any of its names, separators and braces left out: D+, DP1, D-B, DA+, USBDN.
+_USB_DATA_PIN_NAME = re.compile(r"(?:USB)?D(?:[PMN][AB\d]?|[+-][AB\d]?|[AB\d][+-])")
+
+
+def _is_usb_data_pin(name: str) -> bool:
+    """*name*, in upper case, names a D+ or D- pin, alone or behind its pad ("A6/DP1")."""
+    return any(_USB_DATA_PIN_NAME.fullmatch(re.sub(r"[_{}]", "", part)) for part in name.split("/"))
+
+
+def _is_line_clamp(comp: dict) -> bool:
+    """A fitted ESD array or TVS diode. A part of no known type counts by its value."""
+    return is_fitted(comp) and (
+        is_esd_array_ic(comp)
+        or comp["type"] == "diode" and is_tvs_diode(comp)
+        or comp["type"] == "other" and names_protection(comp.get("value") or ""))
+
+
 def analyze_usb_compliance(ctx: AnalysisContext,
                            signal_analysis: dict) -> dict:
     """USB spec compliance checks.
@@ -3242,11 +3264,6 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 vbus_net = net_name
                 break
 
-        # Shared ESD-part keyword list: vbus_esd_protection credit
-        # + the usb_esd_ic check below.
-        esd_keywords = ("usblc", "prtr5v", "ip4", "sp0", "tpd", "esd", "pesd",
-                        "rclamp", "nup", "lesd")
-
         if vbus_net and vbus_net in nets:
             # ESD/TVS on VBUS
             has_esd = False
@@ -3265,17 +3282,11 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 pc = comp_lookup.get(p["component"])
                 if not pc:
                     continue
-                if pc["type"] == "diode":
-                    if is_tvs_diode(pc):
-                        has_esd = True
-                elif pc["type"] == "ic":
-                    # ESD arrays (USBLC6 etc.) protect VBUS through
-                    # their own VBUS pin — credit them even when the net is
-                    # unnamed (resolution is by connector pin, not net name).
-                    _combined = (pc.get("value", "") + " "
-                                 + pc.get("lib_id", "")).lower()
-                    if any(k in _combined for k in esd_keywords):
-                        has_esd = True
+                # ESD arrays (USBLC6 etc.) protect VBUS through
+                # their own VBUS pin — credit them even when the net is
+                # unnamed (resolution is by connector pin, not net name).
+                if _is_line_clamp(pc):
+                    has_esd = True
                 if pc["type"] == "capacitor":
                     has_decoupling = True
                     cap_val = component_value(pc, component_type="capacitor")
@@ -3328,19 +3339,24 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                     }
 
         # --- USB ESD protection ICs ---
-        esd_ic_found = False
-        for comp_c in components:
-            if comp_c["type"] not in ("ic", "diode"):
-                continue
-            combined_lower = (comp_c.get("value", "") + " " + comp_c.get("lib_id", "")).lower()
-            if any(k in combined_lower for k in esd_keywords):
-                # Check if it's connected to a USB data net
-                for pnum, (net_name, _) in ref_pins.get(comp_c["reference"], {}).items():
-                    if net_name in (dp_net, dm_net, vbus_net):
-                            esd_ic_found = True
-                            break
-                if esd_ic_found:
-                    break
+        # A clamp counts on D+/D- or behind their series resistors; one on VBUS alone leaves the
+        # data lines bare and counts only where the connector has no data net.
+        data_nets = {n for pn, n in conn_pin_nets.items() if _is_usb_data_pin(pn)}
+        guarded = data_nets or {vbus_net}
+        for data_net in data_nets:
+            for p in nets.get(data_net, {}).get("pins", []):
+                rc = comp_lookup.get(p["component"])
+                if not rc or rc["type"] != "resistor" or not is_fitted(rc):
+                    continue
+                r_val = component_value(rc, component_type="resistor")
+                if r_val is not None and r_val <= _USB_SERIES_R_MAX:
+                    guarded = guarded | {n for n in ctx.get_two_pin_nets(rc["reference"])
+                                         if n and not is_ground(n) and not ctx.is_power_net(n)}
+        # Another part may share the clamp's reference: a pin counts by number and name.
+        guarded_pins = {(p["component"], p["pin_number"], p["pin_name"])
+                        for n in guarded for p in nets.get(n, {}).get("pins", [])}
+        esd_ic_found = any((c["reference"], pin["number"], pin["name"]) in guarded_pins
+                           for c in filter(_is_line_clamp, components) for pin in c.get("pins") or [])
 
         conn_checks["checks"]["usb_esd_ic"] = "pass" if esd_ic_found else "info"
 

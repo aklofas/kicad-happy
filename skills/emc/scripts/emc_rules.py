@@ -47,7 +47,7 @@ from kicad_core.hotloop import triangle_loop_area
 from kicad_core.project import existing_source_dir
 from kicad_core.render import normalize_severity
 from kicad_core.sexp import unescape_string
-from detector_helpers import is_fitted
+from detector_helpers import is_fitted, names_protection
 from finding_schema import Det, get_findings
 from pcb.geometry import (_outline_shape_points, outline_edge_distance, outline_loops,
                           point_in_outline)
@@ -942,6 +942,13 @@ def check_decoupling_via_distance(pcb: Dict) -> List[Dict]:
 # Category 3: I/O Interface Filtering
 # ---------------------------------------------------------------------------
 
+def _is_rail_net(name: str) -> bool:
+    """A supply or ground, also behind the prefix a panel tool adds (Board_3-+3V3). "0" is the
+    ground of a schematic drawn for SPICE."""
+    name = re.sub(r'^Board_\d+-', '', name)
+    return name == '0' or _is_power_or_ground(name)
+
+
 def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> List[Dict]:
     """Check for filter components near external connectors."""
     # EQ-035: d = √(Δx²+Δy²) (filter-to-connector distance)
@@ -954,6 +961,11 @@ def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> Li
 
     # Find filter-like components (ferrites, CM chokes, ESD, TVS)
     filters = []
+    # Parts known as clamps only by their part number (SRV05-4, NUP2105, SMAJ24CA) count for the
+    # connectors whose signal nets they sit on: many clamp another port, or a supply. One on two
+    # nets counts only when the other net is a return too: a TVS from a connector's line to a
+    # switching node, or in series with the line, does not protect the connector.
+    clamps = []
     for fp in footprints:
         ref = fp.get('reference', '')
         raw_val = fp.get('value', '')
@@ -974,6 +986,8 @@ def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> Li
             is_filter = True
         if is_filter:
             filters.append(fp)
+        elif names_protection(val) and is_fitted(fp):
+            clamps.append((fp, set(_connector_net_names(fp))))
 
     # For each connector, check if there's a filter component nearby
     for conn in connectors:
@@ -982,8 +996,11 @@ def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> Li
         conn_ref = conn.get('reference', '')
         conn_val = conn.get('value', '')
 
+        conn_pads = set(_connector_net_names(conn))
+        signals = {n for n in conn_pads if not _is_rail_net(n)}
         has_nearby_filter = False
-        for filt in filters:
+        for filt in filters + [fp for fp, nets in clamps if nets & signals and (
+                len(nets) != 2 or all(n in conn_pads or _is_rail_net(n) for n in nets))]:
             fx = filt.get('x') or 0
             fy = filt.get('y') or 0
             dist = math.sqrt((cx - fx)**2 + (cy - fy)**2)
