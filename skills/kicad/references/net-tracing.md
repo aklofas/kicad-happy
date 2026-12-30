@@ -120,9 +120,9 @@ junction or a label is on the point. A sheet pin joins the bus ends on it to the
   project bus aliases, expanded recursively. `~{...}`/`_{...}`/`^{...}`
   markup around a bus distributes over each member; markup around a
   non-bus name (`~{OE}`) is not a bus.
-- **Member attachment.** A member net joins its bus via an unlabelled
-  bus-entry tap, or a same-sheet member label matching the bus's own
-  member naming.
+- **Member attachment.** A member net joins its bus by a same-sheet label
+  matching the bus's own member naming, with or without a bus entry. A bus
+  entry joins nothing itself: two wires that only cross at its tip stay apart.
 - **Global buses.** A global-label bus names global member nets: the same
   member under a global bus on any sheet is one net, and a global label or
   power symbol with the member's name (`D3`) joins it. A local label of that
@@ -157,8 +157,8 @@ junction or a label is on the point. A sheet pin joins the bus ends on it to the
   - `entry_off_bus` — a bus-entry tap touches no bus wire at either end.
   - `label_not_on_bus_wire` — a bus-name label on no bus wire that is not a bus (outranked,
     or a text variable in its name); noted only on a sheet that already has a bus.
-  - `unlabeled_entry_tap` — a bus-entry tap's net carries no label at all.
-  - `entry_tap_name_not_in_bus` — a bus-entry tap's net carries a label,
+  - `unlabeled_entry_tap` — a bus-entry tap's net carries no local label on its sheet.
+  - `entry_tap_name_not_in_bus` — a bus-entry tap's net carries a local label on its sheet,
     but its name doesn't match any member of the tapped bus (distinct
     from `unlabeled_entry_tap`: the tap has a label, just not a member one).
   - `bus_member_mismatch` — a matched sheet-pin/hier-label pair of group

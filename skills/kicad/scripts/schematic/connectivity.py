@@ -1245,15 +1245,13 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
 
     # Bus pass unions. A bus member is joined into the coordinate
     # union-find through a synthetic slot key ("bus", sheet, cluster, member).
-    # Three mechanisms feed the same slot:
+    # Two mechanisms feed the same slot:
     #   (A) by name — a wire labelled with a member name (Increment0) IS that
     #       member, bus entry or not (KiCad names bus members after labels);
-    #   (B) by bus entry — an entry-tapped wire, resolved by intersecting the
-    #       tapped net's local labels with the cluster member set (covers
-    #       unlabelled tapped wires that (A) can't reach);
     #   (C) across a sheet pin — the members of the parent's bus map onto the
     #       members of each child bus that carries the pin's name (vectors by
     #       position, groups by member name).
+    # A bus entry feeds none: (B) only reports entries whose wire names no member.
     if bus_active and (bus_graphs or off_wire_bus_items):
         # A bus needs no bus wire. KiCad types a subgraph by its driver (ResolveDrivers), so
         # a bus-named label, hierarchical label or sheet pin on a net wire, or on nothing, is
@@ -1494,59 +1492,46 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 if rep is not None:
                     union(rep, slot)
 
-        # (B1) Register every bus-entry tap point and union it with the wires
-        # it lands on. This must precede the root_names sweep so a tapped
-        # wire's labels are visible on the tap's net.
-        tap_points = []  # (sheet, tap_key, tap)
+        # (B) A bus entry joins nothing by itself: the member labels on its wire do, in (A).
+        # Two wires that only cross at an entry's tip are two nets in KiCad; wires that end
+        # there, or that a junction or a label joins there, are one net by now. Read before
+        # (C), which joins nets through their buses.
+        tap_points = []  # (sheet, the tip and a point of each wire under it, tap)
         for s in sorted(bus_graphs):
-            g = bus_graphs[s]
-            for tap in g.taps:
-                tk = add_point(tap["x"], tap["y"], {"source": "bus_tap"}, s)
-                for idx in wires_near(tap["x"], tap["y"], s):
-                    wk1, _wk2, wx1, wy1, wx2, wy2, _ws = wire_segments[idx]
-                    if _point_on_segment(tap["x"], tap["y"], wx1, wy1, wx2, wy2):
-                        union(tk, wk1)
-                tap_points.append((s, tk, tap))
+            for tap in bus_graphs[s].taps:
+                tk = key(tap["x"], tap["y"], s)
+                is_new = tk not in parent
+                add_point(tap["x"], tap["y"], {"source": "bus_tap"}, s)
+                under = [wire_segments[idx][0] for idx in wires_near(tap["x"], tap["y"], s)
+                         if _point_on_segment(tap["x"], tap["y"], *wire_segments[idx][2:6])]
+                if is_new and under:
+                    union(tk, under[0])  # a point of that wire's net, not a net of its own
+                tap_points.append((s, [tk, *under], tap))
 
-        # Local label names present on each union group, for tap member ID.
-        root_names: dict = {}
+        # Local label names of each net on each sheet: a label on another sheet says nothing
+        # about this sheet's bus.
+        label_names: dict = {}  # (sheet, net root) -> names
         for pk, infos in point_info.items():
             for i in infos:
                 if (i["source"] == "label"
                         and (i.get("label_type") or "label")
                         in ("label", "directive_label") and i.get("name")):
-                    root_names.setdefault(find(pk), set()).add(i["name"])
+                    label_names.setdefault((pk[0], find(pk)), set()).add(i["name"])
 
-        # (B2) Resolve each tap to its member slot(s) (after the root_names
-        # sweep). Normally the tapped wire carries exactly one member label.
-        # When several member wires of one bus are shorted together (e.g. all
-        # tied to GND), the tapped net carries every one of those labels — KiCad
-        # collapses those members to a single net, so we union the tap with each
-        # matched member slot (sorted for determinism). A tap whose net carries
-        # no label at all is genuinely unlabeled; a tap whose net DOES carry a
-        # label that just isn't one of this bus's member names is a distinct
-        # failure (the label misnamed/mistargeted, not absent) — kept separate
-        # so the reason says what was actually unresolved.
-        # Read every tap's names first: joining a tap to its slot below can
-        # re-root its net, and root_names is keyed by the roots before that.
-        tap_names = [root_names.get(find(tk), set()) for _s, tk, _tap in tap_points]
-        for (s, tk, tap), names in zip(tap_points, tap_names):
+        # A wire with no label is reported apart from one whose label is no member of the bus.
+        for s, points, tap in tap_points:
             g = bus_graphs[s]
             if g.net_named_only(tap["cluster"]) or g.net_driven(tap["cluster"]):
                 continue  # the wire is a net: it has no members for an entry to pick
-            mset = g.cluster_member_set(tap["cluster"])
-            if mset is not None:
-                # A sheet pin's member names are the child's: only a driving pin's count.
-                mset = (g.label_member_set(tap["cluster"])
-                        | pin_joined.get((s, tap["cluster"]), set()))
-            cand = (names & mset) if mset is not None else set(names)
-            if cand:
-                for member in sorted(cand):
-                    union(tk, bus_slot(s, tap["cluster"], member))
-            elif names:
-                g.note_unresolved("entry_tap_name_not_in_bus", sorted(names)[0])
-            else:
+            names = set().union(*(label_names.get((s, find(k)), ()) for k in points))
+            if not names:
                 g.note_unresolved("unlabeled_entry_tap", None)
+            elif g.cluster_member_set(tap["cluster"]) is not None:
+                # A sheet pin's member names are the child's: only a driving pin's count.
+                members = (g.label_member_set(tap["cluster"])
+                           | pin_joined.get((s, tap["cluster"]), set()))
+                if not names & members:
+                    g.note_unresolved("entry_tap_name_not_in_bus", sorted(names)[0])
 
         # (C) Sheet-pin port matching. Each port carries the bus that drives its cluster
         # (the members in the driver's order, its name, its rank among label kinds; rank 3

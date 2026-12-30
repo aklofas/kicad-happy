@@ -298,6 +298,25 @@ class BusShapeTest(unittest.TestCase):
                      "c.sch": glabel(9000, 1000, "G[0..1]") + stub("R2", 3000, 6000, "G1")})
         self.assertTrue(same(r, "R1.1", "R2.1"))
 
+    def test_wires_that_cross_at_the_tip_of_an_entry_stay_apart(self):
+        r = analyze({"t.sch": bus(1000, 1000, 6000, 1000) + label(1200, 1000, "D[0..1]")
+                     + entry(2000, 1000, 2100, 1100)
+                     + wire(2100, 1050, 2100, 1800) + label(2100, 1500, "D0") + part("R1", 2100, 2000)
+                     + wire(1900, 1100, 3000, 1100) + wire(3000, 1100, 3000, 1800) + part("R2", 3000, 2000)
+                     + stub("R3", 4000, 2000, "D0")})
+        self.assertTrue(same(r, "R1.1", "R3.1"))
+        self.assertFalse(same(r, "R1.1", "R2.1"))
+
+    def test_two_global_nets_on_one_member_are_one_net(self):
+        # labelConnect gives one net to a bus member and every label of its name, whatever
+        # else names their nets; KiCad 10 keeps two global nets apart
+        root = (sheet("5F0000A1", "cpu", "cpu.sch", [("D[0..1]", 6000, 1000)])
+                + bus(1000, 1000, 6000, 1000) + label(1200, 1000, "D[0..1]")
+                + stub("R1", 2000, 2000, "D0") + glabel(2000, 1700, "GA"))
+        child = (hlabel(1000, 1000, "D[0..1]") + bus(1000, 1000, 2000, 1000)
+                 + stub("R2", 1500, 2000, "D0") + glabel(1500, 1700, "GB"))
+        self.assertTrue(same(analyze({"t.sch": root, "cpu.sch": child}), "R1.1", "R2.1"))
+
 
 class BusLabelFormTest(unittest.TestCase):
     def test_which_text_is_a_bus_label(self):
