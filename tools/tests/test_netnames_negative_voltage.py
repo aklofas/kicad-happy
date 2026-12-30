@@ -203,10 +203,10 @@ def _part(ref, typ, value, lib_id, pin_names):
             "pins": [{"number": n, "name": nm} for n, nm in pin_names]}
 
 
-def _split_supply(twin=True, divider=True):
+def _split_supply(twin=True, divider=True, part="LM27761"):
     """An inverting charge pump (LM27761) from 5V5 onto 4V5_N, set by a feedback divider,
     beside a 4V5_P rail (the split supply's positive half) when *twin*."""
-    comps = [_part("U1", "ic", "LM27761", "power-azonenberg:LM27761",
+    comps = [_part("U1", "ic", part, "power-azonenberg:" + part,
                    [("1", "VIN"), ("2", "GND"), ("3", "CPOUT"), ("4", "VOUT"), ("5", "VFB"),
                     ("6", "EN"), ("7", "C1-"), ("8", "C1+")]),
              _part("R1", "resistor", "255K", "device:R", [("1", "~"), ("2", "~")]),
@@ -339,7 +339,8 @@ class SplitSupplyNegativeHalf(unittest.TestCase):
         self.assertEqual(_rails(ctx, regs)["4V5_N"], -4.5)
 
     def test_n_leaf_without_its_twin_stays_positive(self):
-        comps, nets, ctx = _split_supply(twin=False)
+        # a positive part: only the name could make the output negative
+        comps, nets, ctx = _split_supply(twin=False, part="LM317")
         [reg] = _regulators(ctx)
         self.assertNotIn("inverting", reg)
         self.assertGreater(reg["estimated_vout"], 0)

@@ -20,6 +20,7 @@ from kicad_core.parts import (
     is_instrumentation_amp,
     names_transconductance_amp,
     lookup_regulator_vref as _lookup_regulator_vref,
+    is_negative_output_part,
     fixed_vout_is_explicit,
     fixed_vout_is_table_code,
     is_78_switching_module,
@@ -2702,7 +2703,14 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
     # LT3015EQ-2.5): fed from a negative rail, such a part makes a negative one. A data-sheet code
     # names a positive part (L78L33, LM7805), wired there outside its data sheet: no estimate.
     in_rail = reg_info.get("input_rail")
-    if (fixed_source == "fixed_suffix" and fixed_vout is not None and fixed_vout > 0 and in_rail
+    # Negative regulators name their pins like positive ones: the part gives the sign, unless the
+    # output's own name says "+".
+    out_name = net_leaf(vout_pin[1] if vout_pin else reg_info.get("output_rail") or "")
+    negative_part = (not out_name.startswith("+")
+                     and is_negative_output_part(ic.get("value", ""), ic.get("lib_id", ""), ic.get("mpn") or ""))
+    if negative_part and fixed_source == "fixed_suffix" and fixed_vout is not None:
+        fixed_vout = -abs(fixed_vout)
+    elif (fixed_source == "fixed_suffix" and fixed_vout is not None and fixed_vout > 0 and in_rail
             and ((_parse_voltage_from_net_name(in_rail) or 0) < 0
                  or in_rail in negative_split_rails(ctx.nets))):
         fixed_vout = None if fixed_vout_is_table_code(
@@ -2828,6 +2836,10 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
         else:
             # read by _cross_reference_feedback_dividers, which removes it
             reg_info["_far_side_is_input"] = True
+
+    # the output rail is final here: a converter's can come from its inductor or divider
+    if negative_part and not net_leaf(reg_info.get("output_rail") or "").startswith("+"):
+        reg_info["inverting"] = True
 
     # Fixed-output LDOs are never inverting
     if reg_info.get("inverting") and reg_info.get("topology") == "LDO" and not fb_pin:

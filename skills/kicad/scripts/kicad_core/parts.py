@@ -439,6 +439,12 @@ _NEGATIVE_79XX_CODES: dict[str, frozenset[str]] = {
     "L": frozenset({"05", "08", "12", "15", "18", "24"}),
     "M": frozenset({"05", "08", "12", "15"}),
 }
+# Parts whose output is below ground, by the start of their name: 79xx regulators of the fixed voltage
+# codes (L7983 and L7987 are step-down converters), the LM137 / LM237 / LM337, LT3015, LT1964 and
+# TPS7A30 / TPS7A33 linear regulators, the TPS63700 inverting converter and the LM27761 inverter.
+_NEGATIVE_OUTPUT_PART = re.compile(
+    r"(?:LM|MC|[U\u039c]A|KA|NJM|AIP|L)?79[LM]?(?:05|06|08|09|12|15|18|24)(?!\d)"
+    r"|LM[123]37(?!\d)|LT3015|LT1964|TPS7A3[03]|TPS63700|LM27761")
 # RECOM R-78 modules: R-78<series><Vout>-<Iout> (R-78E5.0-0.5 is 5 V at 0.5 A). Model Numbering, p1 of
 # R-78xx-0.5 REV 6/2023, R-78xx-1.0 REV 5/2023, R-78B-1.5 REV 5/2020, R-78B-2.0 REV 5/2021,
 # R-78C-1.0 REV 3/2019, R-78CK-0.5 Rev 1-2025, R-78E-0.5 REV 9/2025, R-78E-1.0 REV 9/2024,
@@ -535,6 +541,15 @@ def _names_another_part(earlier: list[str], later: str) -> bool:
     return any(((part_number_core(c) and not is_label_like_value(c) and not _DESIGNATOR_VALUE.fullmatch(c))
                 or _BARE_7X_CODE.match(c)) and not later.startswith(c)
                for c in earlier)
+
+
+def is_negative_output_part(value: str, lib_id: str, mpn: str = "") -> bool:
+    """True when the value names a regulator or inverting converter whose output is negative, or the
+    symbol or MPN does under a value that names no other part."""
+    v = _strip_marks(value).upper()
+    return bool(_NEGATIVE_OUTPUT_PART.match(v)) or any(
+        _NEGATIVE_OUTPUT_PART.match(name) and not _names_another_part([v], name)
+        for name in (_strip_marks(lib_id).split(":")[-1].upper(), _strip_marks(mpn).upper()))
 
 
 def _stated_voltages(value: str) -> set[float]:

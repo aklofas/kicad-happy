@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
 
-from kicad_core.parts import lookup_regulator_vref  # noqa: E402
+from kicad_core.parts import is_negative_output_part, lookup_regulator_vref  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
 from schematic.system_analyses import analyze_inrush_current, analyze_power_budget  # noqa: E402
 from signal_detectors import _infer_rail_voltage, detect_power_regulators  # noqa: E402
@@ -120,8 +120,9 @@ class BoostDividerTop(unittest.TestCase):
 
 
 class InvertingOutputName(unittest.TestCase):
-    def _reg(self, out, twin=None):
-        parts = [("U1", "Regulator_Linear:LM337_TO220", "LM337",
+    def _reg(self, out, twin=None, value="LM317"):
+        # a positive part, so that only the net name can make the output negative
+        parts = [("U1", "Regulator_Linear:" + value + "_TO220", value,
                   {"1": ("ADJ", "ADJ"), "2": ("VI", "+12V"),
                    "3": ("VO", out)}),
                  ("C1", "Device:C", "10u", {"1": ("1", out), "2": ("2", "GND")})]
@@ -225,6 +226,68 @@ class InvertingWordInTheLibraryName(unittest.TestCase):
                     ("C1", "Device:C", "10u", {"1": ("1", "+3V3"), "2": ("2", "GND")})])
         reg = detect_power_regulators(ctx, [])[0]
         self.assertNotIn("inverting", reg)
+
+
+class NegativePartSign(unittest.TestCase):
+    """A negative regulator's output is negative on a net whose name does not say so."""
+
+    def _reg(self, value, lib_id=None, out="VOUT", mpn="", fb="ADJ"):
+        parts = [("U1", lib_id or "Regulator_Linear:" + value, value,
+                  {"1": (fb, "FB"), "2": ("VI", "VRAW"), "3": ("VO", out)}),
+                 ("C1", "Device:C", "10u", {"1": ("1", out), "2": ("2", "GND")})]
+        ctx = _ctx(parts)
+        ctx.comp_lookup["U1"]["mpn"] = mpn
+        vd = {"r_top": {"ref": "R1", "ohms": 3000.0, "value": "3k"},
+              "r_bottom": {"ref": "R2", "ohms": 1000.0, "value": "1k"},
+              "top_net": out, "mid_net": "FB", "bottom_net": "GND", "ratio": 0.25}
+        return detect_power_regulators(ctx, [vd])[0]
+
+    def test_negative_part_on_a_neutral_net_is_negative(self):
+        for value in ("LM337_TO220", "LM137", "LM237", "LT3015", "LT1964", "TPS7A3001DGNR",
+                      "TPS7A3301RGWR", "TPS63700", "LM27761"):
+            reg = self._reg(value)
+            self.assertTrue(reg.get("inverting"), value)
+            self.assertLess(reg["estimated_vout"], 0, value)
+
+    def test_symbol_names_the_part_under_a_label_or_bare_value(self):
+        lib = "Regulator_Linear:LM337_SOT223"
+        for value in ("-12V Reg", "U"):
+            self.assertLess(self._reg(value, lib)["estimated_vout"], 0, value)
+
+    def test_mpn_names_the_part_under_a_label_value(self):
+        reg = self._reg("Neg Reg", "power:VREG", mpn="LM337IMP")
+        self.assertLess(reg["estimated_vout"], 0)
+
+    def test_fixed_negative_part_is_negative_whatever_feeds_it(self):
+        reg = self._reg("LT3015EQ-2.5", fb="SENSE")
+        self.assertEqual(reg["estimated_vout"], -2.5)
+
+    def test_a_plus_name_keeps_the_output_positive(self):
+        reg = self._reg("LM337_TO220", out="+5V")
+        self.assertNotIn("inverting", reg)
+        self.assertGreater(reg["estimated_vout"], 0)
+        self.assertEqual(self._reg("LT3015EQ-2.5", out="+2V5", fb="SENSE")["estimated_vout"], 2.5)
+
+    def test_another_part_on_a_negative_symbol_stays_positive(self):
+        for value in ("LM338_TO220", "NCP1117", "LM317"):
+            reg = self._reg(value, "Regulator_Linear:LM337_SOT223", out="3V3")
+            self.assertNotIn("inverting", reg, value)
+            self.assertGreater(reg["estimated_vout"], 0, value)
+
+    def test_listed_79xx_codes(self):
+        for name in ("7905", "79L05", "79M12", "LM7906", "MC7908CT", "L7909CV", "LM79L15", "KA7918", "NJM7924",
+                     "UA7912"):
+            self.assertTrue(is_negative_output_part(name, ""), name)
+
+    def test_look_alikes_get_neither_sign_nor_voltage(self):
+        # unlisted codes, a step-down converter, logic, a connector, a longer part number
+        for name in ("L7983", "L7987", "LM7910", "7901", "SN74LV7905", "74HC7912", "TPS79318", "TPS7905",
+                     "43045-7905", "790512", "79121", "LM338", "LM2937", "TPS7A3701", "TPS7A4901"):
+            self.assertFalse(is_negative_output_part(name, "Lib:" + name), name)
+        for name in ("L7983", "TPS79318", "TPS7A4901"):
+            reg = self._reg(name, fb="FB")
+            self.assertNotIn("inverting", reg, name)
+            self.assertGreater(reg.get("estimated_vout", 1), 0, name)
 
 
 if __name__ == "__main__":
