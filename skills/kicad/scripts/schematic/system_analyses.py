@@ -7,7 +7,7 @@ import sys
 from kicad_core.diagnostics import record
 from detector_helpers import (
     can_line, can_pin_pair, is_addressable_led, is_esd_array_ic, is_fitted, is_protection_ic, is_tvs_diode,
-    is_type_c_rd, led_forward_voltage, names_protection, part_label,
+    is_type_c_rd, led_forward_voltage, names_protection, part_label, symbol_name,
     type_c_cc_controller, type_c_rp,
 )
 from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, gpio_port_pins, is_active_low_enable, is_touch_pad
@@ -37,6 +37,8 @@ from kicad_core.parts import (
     LED_VF_BY_COLOR,
     MLCC_ESL,
     MLCC_ESR,
+    is_load_switch_part,
+    names_load_switch,
 )
 from kicad_core.pdn import (
     cap_branch_z,
@@ -1841,7 +1843,8 @@ def _names_an_led(*texts: str) -> bool:
 
 
 def analyze_power_budget(ctx: AnalysisContext,
-                         signal_analysis: dict) -> dict:
+                         signal_analysis: dict,
+                         usb_compliance: dict | None = None) -> dict:
     """Power budget estimation per rail.
 
     Identifies each rail's regulator and max current, counts ICs per rail with
@@ -2070,6 +2073,14 @@ def analyze_power_budget(ctx: AnalysisContext,
                                   if multi and not addressable else 5),
                  "via": reachable_via[rail][0][0]})
 
+    # A USB host port supplies whatever is plugged into it.
+    for port in _usb_host_ports(ctx, signal_analysis, usb_compliance):
+        rail = fed_through.get(port["rail"], port["rail"])
+        if rail in candidate_rails and not is_ground(rail):
+            rail_other.setdefault(rail, []).append(
+                {"ref": port["ref"], "value": port["value"], "type": "connector",
+                 "estimated_mA": port["estimated_mA"]})
+
     if not rail_ics and not reg_by_rail and not rail_other:
         return {}
 
@@ -2107,8 +2118,8 @@ def analyze_power_budget(ctx: AnalysisContext,
                 rail_info["regulator"]["output_voltage"] = v_out
 
             # LDO thermal dissipation: uses the rail's total estimated load
-            # (ICs plus LEDs and other non-IC loads), so the dissipation
-            # covers every load on the rail.
+            # (ICs plus LEDs, USB host ports and other non-IC loads), so the
+            # dissipation covers every load on the rail.
             v_ldo_out = ctx.config_rail_voltage(rail)
             if v_ldo_out is None:
                 v_ldo_out = v_out
@@ -2126,9 +2137,11 @@ def analyze_power_budget(ctx: AnalysisContext,
                         "power_mW": round(power_w * 1000, 1),
                     }
                     if power_w > 0.5:
+                        most, ports = (("up to ", ", with every USB port at full load")
+                                       if any(o["type"] == "connector" for o in other) else ("~", ""))
                         observations.append(
-                            f"{rail}: LDO {reg['ref']} dissipates ~{power_w * 1000:.0f} mW "
-                            f"({v_drop:.1f}V drop x {total_load_mA} mA) — verify thermal rating"
+                            f"{rail}: LDO {reg['ref']} dissipates {most}{power_w * 1000:.0f} mW "
+                            f"({v_drop:.1f}V drop x {total_load_mA} mA{ports}) — verify thermal rating"
                         )
 
         rails_result[rail] = rail_info
@@ -2877,6 +2890,34 @@ _USB_DUAL_ROLE = re.compile(r"OTG|(?<![A-Z0-9])(?:MICRO|MINI)?[_-]?AB(?![A-Z0-9]
 _USB_DATA_PIN = re.compile(r"(?:USB_?)?D(?:[PMN]|\d?[+-]|_[PMN])_?\d?")
 # USB 2.0 Specification section 7.2.4.1: a device presents at most 10 uF at attach.
 _USB_DEVICE_VBUS_MAX_UF = 10.0
+_USB_VBUS_PINS = ("VBUS", "V+", "VCC", "VUSB")
+
+# A Type-A connector by value, footprint or symbol name, and the plugs among them.
+_USB_TYPE_A = re.compile(
+    r"(?<![A-Z0-9])(?:USB(?:[23](?:\.[0-2])?)?[_ -]?(?:TYPE)?[_ -]?A\d?|TYPE[-_ ]?A)(?![A-Z0-9])")
+# KiCad's CNC Tech 1001-011 and Molex 48037 Type-A footprints are plugs
+_USB_PLUG = re.compile(r"PLUG|(?<![A-Z])(?:USB_?)?MALE|1001-011|48037")
+_USB3_PIN = re.compile(r"(?:STDA_?)?SS_?[RT]X.*|[RT]X[12]?[+-].*")
+# USB 2.0 section 7.2.1: a high-power port supplies five unit loads of 100 mA; USB 3.x: six of 150 mA.
+_USB2_PORT_MA, _USB3_PORT_MA = 500, 900
+# USB power switches that is_load_switch_part does not list.
+_USB_SWITCH_NAME = re.compile(r"TPS204\d|TPS25[56]\d|AP22[68]\d\d|CH217")
+# Rated continuous output current of current-limited USB power switches (mA), by part-number prefix.
+_USB_SWITCH_RATED_MA = {
+    # TI SLVSAU6I, Device Comparison Table (C suffix); SLVS514Q, Recommended Operating Conditions (B suffix)
+    "TPS2041": 500, "TPS2051": 500, "TPS2061C": 1000, "TPS2065C": 1000,
+    "TPS2068C": 1500, "TPS2069C": 1500,
+    "AP2161": 1000, "AP2171": 1000,        # Diodes DS31564 Rev. 9-2, p. 1
+    "STMPS2141": 500, "STMPS2151": 500, "STMPS2161": 1000, "STMPS2171": 1000,  # ST DocID013793 Rev 7, Table 1
+}
+
+
+def _pin_nets_of(ctx: AnalysisContext, ref: str) -> list[tuple[str, str]]:
+    """(pin name in upper case, net) of each connected pin of *ref*."""
+    return [(p.get("pin_name", "").upper(), net)
+            for num, (net, _) in ctx.ref_pins.get(ref, {}).items() if net
+            for p in ctx.nets.get(net, {}).get("pins", [])
+            if p["component"] == ref and p["pin_number"] == num]
 
 
 def _connector_pin_names(ctx: AnalysisContext, ref: str) -> set[str]:
@@ -2890,6 +2931,249 @@ def _connector_pin_names(ctx: AnalysisContext, ref: str) -> set[str]:
             if p.get("component") == ref:
                 names.add(p.get("pin_name") or "")
     return names
+
+
+def _usb_name(comp: dict) -> str:
+    return " ".join(comp.get(k) or "" for k in ("value", "footprint", "lib_id")).upper()
+
+
+def _is_vbus_pin(name: str) -> bool:
+    """*name* is a USB connector's VBUS pin, alone or with its port or contact (VBUS2, VBUS_A4)."""
+    return re.sub(r"(?<=.)_?[AB]?\d+$", "", name.upper()) in _USB_VBUS_PINS
+
+
+def _is_type_a_receptacle(comp: dict) -> bool:
+    name = _usb_name(comp)
+    return bool(_USB_TYPE_A.search(name)) and not (
+        _USB_PLUG.search(name) and "FEMALE" not in name or _USB_DEVICE_PORT.search(name)
+        or _USB_DUAL_ROLE.search(name))
+
+
+def _usb_switch_input(ctx: AnalysisContext, net: str) -> tuple[str, dict] | None:
+    """(input net, part) of a power switch whose output is on *net*."""
+    for p in ctx.nets.get(net, {}).get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"])
+        if (not comp or comp["type"] != "ic" or not is_fitted(comp)
+                or not re.match(r"V?OUT", (p.get("pin_name") or "").upper())):
+            continue
+        symbol = symbol_name(comp.get("lib_id") or "")
+        texts = (comp.get("value") or "", symbol, comp.get("mpn") or "")
+        if not (is_load_switch_part(*texts) or names_load_switch(comp.get("description") or "")
+                or any(_USB_SWITCH_NAME.match(t.upper()) for t in texts)):
+            continue
+        for far, _ in ctx.ref_pins.get(comp["reference"], {}).values():
+            if far and far != net and not ctx.is_ground(far) and any(
+                    q["component"] == comp["reference"]
+                    and re.fullmatch(r"V?IN\d?", (q.get("pin_name") or "").upper())
+                    for q in ctx.nets.get(far, {}).get("pins", [])):
+                return far, comp
+    return None
+
+
+def _past_fuses(ctx: AnalysisContext, net: str) -> list[str]:
+    """The nets that a fitted fuse or ferrite bead joins to *net*."""
+    found = []
+    for p in ctx.nets.get(net, {}).get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"])
+        if comp and comp["type"] in ("fuse", "ferrite_bead") and is_fitted(comp):
+            n1, n2 = ctx.get_two_pin_nets(p["component"])
+            far = n2 if n1 == net else n1
+            if far and far != net and far not in found and not ctx.is_ground(far):
+                found.append(far)
+    return found
+
+
+def _has_type_c_rp(ctx: AnalysisContext, conn: dict) -> bool:
+    """A CC pin of *conn* is pulled up as on a port that supplies VBUS."""
+    pins = _pin_nets_of(ctx, conn["reference"])
+    vbus = {net for name, net in pins if _is_vbus_pin(name)}
+    for cc in {net for name, net in pins if _cc_side(name)}:
+        for p in ctx.nets[cc]["pins"]:
+            part, ohms = ctx.comp_lookup.get(p["component"]) or {}, ctx.parsed_values.get(p["component"])
+            if part.get("type") != "resistor" or not is_fitted(part) or not ohms:
+                continue
+            for far in ctx.get_two_pin_nets(p["component"]):
+                if (far and far != cc and (far in vbus or ctx.is_power_net(far) and not ctx.is_ground(far))
+                        and _is_type_c_rp(ohms, 5.0 if far in vbus else ctx.rail_voltage(far))):
+                    return True
+    return False
+
+
+def _usb_power_input(ctx: AnalysisContext, net: str, conn: dict | None = None) -> bool:
+    """*net* is on the VBUS of a USB connector, other than *conn*, that can power the board."""
+    for p in ctx.nets.get(net, {}).get("pins", []):
+        part = ctx.comp_lookup.get(p["component"]) or {}
+        name = _usb_name(part)
+        if (part.get("type") == "connector" and part is not conn and _is_vbus_pin(p.get("pin_name") or "")
+                and (_USB_DEVICE_PORT.search(name) or _TYPE_C_NAME.search(name))
+                and not _has_type_c_rp(ctx, part)):
+            return True
+    return False
+
+
+def _is_fed_from(ctx: AnalysisContext, reg_out: dict, net: str, source: str) -> bool:
+    """*source* supplies *net* through regulators, ICs (power_in to power_out pins), fuses and beads."""
+    fed = [source]
+    for near in fed:
+        onward = [out for out, inputs in reg_out.items() if near in inputs] + _past_fuses(ctx, near)
+        for p in ctx.nets.get(near, {}).get("pins", []):
+            if ((ctx.comp_lookup.get(p["component"]) or {}).get("type") == "ic"
+                    and str(p.get("pin_type") or "").startswith("power_in")):
+                onward.extend(far for far, _ in ctx.ref_pins[p["component"]].values() if far and any(
+                    q["component"] == p["component"] and str(q.get("pin_type") or "").startswith("power_out")
+                    for q in ctx.nets[far]["pins"]))
+        fed.extend(n for n in dict.fromkeys(onward) if n and n not in fed and not ctx.is_ground(n))
+    return net in fed
+
+
+def _usb_supply_side(ctx: AnalysisContext, reg_out: dict, net: str) -> list[str]:
+    """The nets that may supply *net* through a fuse, a ferrite bead or a series diode.
+
+    A diode counts from its cathode on *net* to its anode, when the anode net is a power net, a
+    regulator output or a USB power input, and *net* does not itself supply it.
+    """
+    found = _past_fuses(ctx, net)
+    for p in ctx.nets.get(net, {}).get("pins", []):
+        comp = ctx.comp_lookup.get(p["component"])
+        if (not comp or comp["type"] != "diode" or not is_fitted(comp)
+                or (p.get("pin_name") or "").upper() not in ("K", "C", "CATHODE")):
+            continue
+        for name, far in _pin_nets_of(ctx, p["component"]):
+            # the anode of a clamp diode is on ground or on a signal, that of a regulator's
+            # bypass diode on the output that *net* feeds
+            if (name.startswith("A") and far != net and far not in found and not ctx.is_ground(far)
+                    and (far in reg_out or ctx.is_power_net(far) or _usb_power_input(ctx, far))
+                    and not _is_fed_from(ctx, reg_out, far, net)):
+                found.append(far)
+    return found
+
+
+def _is_board_rail(ctx: AnalysisContext, net: str, conn: dict) -> bool:
+    """*net* is a supply rail of the board, not only the VBUS of its USB ports: it is named as a
+    plain supply, or an IC's supply pin or a USB power input is on it. An IC's VBUS pin may only
+    sense the port."""
+    return ctx.is_power_net(net) and bool(
+        re.fullmatch(r"\+?\d+V\d*|VCC|VDD", net.upper()) or _usb_power_input(ctx, net, conn)
+        or any(str(p.get("pin_type") or "").startswith("power_in") and part.get("type") == "ic"
+               and not _is_line_clamp(part) and "VBUS" not in (p.get("pin_name") or "").upper()
+               for p in ctx.nets[net]["pins"] for part in [ctx.comp_lookup.get(p["component"]) or {}]))
+
+
+def _usb_host_feed(ctx: AnalysisContext, reg_out: dict, conn: dict, vbus: str,
+                   is_source: bool) -> tuple[str, dict | None] | None:
+    """(rail, power switch or None) that supplies *vbus* of a Type-A receptacle or a Type-C source.
+
+    The walk starts on *vbus* and visits no net twice. On each net the first of these that
+    applies decides:
+
+    1. A power switch, the first on the way, has its output on the net: go on to its input net.
+    2. The net is a regulator output: the load lands there.
+    3. Fuses or beads lead to regulator outputs or, before any switch, to switch outputs: go on
+       to that net; with several of them, end.
+    4. The net is a rail: end. *vbus* itself must be a rail of the board (_is_board_rail), any
+       later net only a power net.
+    5. One net may supply it (_usb_supply_side): go on to that net; with none or several, end.
+
+    Where the walk ends, the load lands on the last power net it was on. Without one, the net
+    returned is no rail, and the power budget counts the port only if a fuse joins it to one.
+    A Type-A connector is also used as a power input. Without a switch or a regulator output on
+    the way it is a host port only when a regulator output or a USB power input is on the net
+    the load lands on, or on one that may supply that net directly or through others.
+    """
+    net, seen, switch = vbus, [vbus], None
+    while True:
+        # a switch before a regulator: the regulator detector can read a USB switch as an LDO
+        fed = None if switch else _usb_switch_input(ctx, net)
+        if fed and fed[0] not in seen:
+            net, switch = fed
+        elif net in reg_out:
+            return net, switch
+        else:
+            onward = [n for n in _past_fuses(ctx, net) if n not in seen
+                      and (n in reg_out or not switch and _usb_switch_input(ctx, n))]
+            if not onward and (_is_board_rail(ctx, net, conn) if net == vbus else ctx.is_power_net(net)):
+                break
+            onward = onward or [n for n in _usb_supply_side(ctx, reg_out, net) if n not in seen]
+            if len(onward) != 1:
+                break
+            net = onward[0]
+        seen.append(net)
+    net = next((n for n in reversed(seen) if ctx.is_power_net(n)), net)
+    if switch or is_source:
+        return net, switch
+    reached = [net]
+    for near in reached:
+        if near in reg_out or _usb_power_input(ctx, near, conn):
+            return net, None
+        reached.extend(n for n in _usb_supply_side(ctx, reg_out, near) if n not in reached)
+    return None
+
+
+def _usb_host_feeds(ctx: AnalysisContext, signal_analysis: dict, conn: dict,
+                    is_source: bool) -> list[tuple[str, str, dict | None]]:
+    """(VBUS net, supply rail, power switch or None) of each host port on connector *conn*: one
+    per VBUS pin of a stacked Type-A receptacle, one for a Type-C source (*is_source*)."""
+    if not is_source and not _is_type_a_receptacle(conn):
+        return []
+    pins = _pin_nets_of(ctx, conn["reference"])
+    # VBUS joined to the connector's own ground or data pins supplies nothing
+    shorted = {net for name, net in pins if "GND" in name or _is_usb_data_pin(name)}
+    vbus = [net for name, net in pins if _is_vbus_pin(name) and net not in shorted]
+    reg_out: dict[str, set] = {}
+    for reg in signal_analysis.get("power_regulators", []):
+        reg_out.setdefault(reg.get("output_rail"), set()).add(reg.get("input_rail"))
+    feeds = [(net, _usb_host_feed(ctx, reg_out, conn, net, is_source))
+             for net in (vbus[:1] if is_source else vbus)]
+    return [(net, *feed) for net, feed in feeds if feed]
+
+
+def _usb_switch_limit_mA(ctx: AnalysisContext, comp: dict) -> float | None:
+    """The rated or set output current of a power switch, or None when the part is not known."""
+    name = (comp.get("mpn") or comp.get("value") or "").upper()
+    for prefix, limit in _USB_SWITCH_RATED_MA.items():
+        if name.startswith(prefix):
+            return limit
+    # The limit set by a resistor R, up to the rated current. Diodes DS41186 Rev. 5-2:
+    # ILIMIT_Typ[mA] = 30321 / R[kOhm]^1.055, 2.1 A; Diodes DS41022 Rev. 7-2: ILIM[A] = 6800 / R[Ohm], 3 A.
+    by_power_law = name.startswith(("AP22652", "AP22653"))
+    if not by_power_law and not name.startswith("AP22615"):
+        return None
+    for pin, net in _pin_nets_of(ctx, comp["reference"]):
+        if pin not in ("ILIM", "ISET", "SET"):
+            continue
+        for p in ctx.nets[net]["pins"]:
+            part, ohms = ctx.comp_lookup.get(p["component"]) or {}, ctx.parsed_values.get(p["component"])
+            if part.get("type") == "resistor" and is_fitted(part) and ohms:
+                return (min(30321 / (ohms / 1000) ** 1.055, 2100) if by_power_law
+                        else min(6800 / ohms * 1000, 3000))
+    return None
+
+
+def _usb_host_ports(ctx: AnalysisContext, signal_analysis: dict,
+                    usb_compliance: dict | None) -> list[dict]:
+    """Each USB host connector's supply rail and the current its ports may draw from it."""
+    found = []
+    for checked in (usb_compliance or {}).get("connectors", []):
+        conn = ctx.comp_lookup.get(checked["connector"]) or {}
+        is_source = (checked.get("usb_c_cc_status") or {}).get("role") == "source"
+        if not conn or checked["is_type_c"] and not is_source:
+            continue
+        superspeed = any(_USB3_PIN.fullmatch(name) and not ctx.is_ground(net)
+                         and len(ctx.nets[net]["pins"]) > 1
+                         for name, net in _pin_nets_of(ctx, conn["reference"]))
+        for _, rail, switch in _usb_host_feeds(ctx, signal_analysis, conn, is_source):
+            found.append((conn, rail, switch, _USB3_PORT_MA if superspeed else _USB2_PORT_MA))
+    ports: dict[tuple, dict] = {}
+    for conn, rail, switch, each in found:
+        limit = _usb_switch_limit_mA(ctx, switch) if switch else None
+        if limit:
+            each = limit / sum(1 for f in found if f[2] is switch)
+        port = ports.setdefault((conn["reference"], rail), {
+            "ref": conn["reference"], "value": conn.get("value", ""), "rail": rail, "estimated_mA": 0})
+        port["estimated_mA"] += each
+    for port in ports.values():
+        port["estimated_mA"] = round(port["estimated_mA"])
+    return list(ports.values())
 
 
 def _cc_side(pin_name: str) -> str | None:
@@ -3018,7 +3302,7 @@ def analyze_usb_compliance(ctx: AnalysisContext,
             cc2_resistor = None
             cc_unread: dict[str, list[dict]] = {"CC1": [], "CC2": []}
             conn_vbus = next((n for pn, n in conn_pin_nets.items()
-                              if pn in ("VBUS", "V+", "VCC", "VUSB")), None)
+                              if pn in _USB_VBUS_PINS), None)
             # The net of the connector's own GND pins is its return even when not named one,
             # unless another of its pins (VBUS, a data line) shares that net.
             conn_gnd_nets = {n for pn, n in conn_pin_nets.items() if "GND" in pn}
@@ -3260,9 +3544,14 @@ def analyze_usb_compliance(ctx: AnalysisContext,
         # --- VBUS protection and decoupling ---
         vbus_net = None
         for pname, net_name in conn_pin_nets.items():
-            if pname in ("VBUS", "V+", "VCC", "VUSB"):
+            if pname in _USB_VBUS_PINS:
                 vbus_net = net_name
                 break
+        is_host = (role == "source" or not conn["is_type_c"]) and any(
+            net == vbus_net for net, _, _ in _usb_host_feeds(
+                ctx, signal_analysis, comp_lookup[ref], role == "source"))
+        # CC pull-ups say that a USB-C port supplies power, not that it is the data host
+        port_kind = "USB-C source port" if conn["is_type_c"] else "USB host port"
 
         if vbus_net and vbus_net in nets:
             # ESD/TVS on VBUS
@@ -3317,7 +3606,9 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                     conn_checks["vbus_capacitance_detail"] = {
                         "total_uf": round(total_uf, 2),
                         "recommended_min_uf": 1.0,
-                        "detail": (f"VBUS decoupling may be insufficient: {total_uf:.1f}\u00b5F total "
+                        "detail": (f"VBUS bulk may be insufficient for a {port_kind}: {total_uf:.1f}\u00b5F "
+                                   f"total (USB 2.0: 120\u00b5F low-ESR per host or hub)" if is_host else
+                                   f"VBUS decoupling may be insufficient: {total_uf:.1f}\u00b5F total "
                                    f"(recommended \u22651\u00b5F for USB 2.0, \u226510\u00b5F for USB 3.x)"),
                     }
                 elif (total_uf > _USB_DEVICE_VBUS_MAX_UF
@@ -3366,9 +3657,14 @@ def analyze_usb_compliance(ctx: AnalysisContext,
             "vbus_decoupling": (
                 "UC-001",
                 f"No decoupling capacitor on VBUS at {ref}",
-                f"USB connector {ref}: no capacitor found on the VBUS net. "
-                f"USB 2.0 recommends >=1uF bulk + 100nF local decoupling on VBUS.",
-                f"Add bulk (>=1uF) + 100nF decoupling on VBUS near {ref}.",
+                (f"{port_kind} {ref}: no capacitor found on the VBUS net. USB 2.0 asks a host "
+                 f"or hub for 120uF of low-ESR bulk on the VBUS of its downstream ports."
+                 if is_host else
+                 f"USB connector {ref}: no capacitor found on the VBUS net. "
+                 f"USB 2.0 recommends >=1uF bulk + 100nF local decoupling on VBUS."),
+                (f"Add low-ESR bulk (120uF per host or hub) + 100nF on VBUS near {ref}."
+                 if is_host else
+                 f"Add bulk (>=1uF) + 100nF decoupling on VBUS near {ref}."),
                 [vbus_net] if vbus_net else [],
             ),
             "vbus_esd_protection": (
@@ -3454,6 +3750,8 @@ def analyze_usb_compliance(ctx: AnalysisContext,
                 nets=[vbus_net] if vbus_net else [],
                 recommendation=(f"Limit VBUS capacitance at {ref} to <=10uF or add "
                                 f"inrush limiting (USB 2.0)." if _over else
+                                f"Add low-ESR bulk (120uF per host or hub) on VBUS at {ref} "
+                                f"(USB 2.0)." if is_host else
                                 f"Increase VBUS bulk capacitance at {ref} "
                                 f"to >=1uF (USB 2.0)."),
                 report_section="USB Compliance",

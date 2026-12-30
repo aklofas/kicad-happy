@@ -1404,11 +1404,11 @@ def run_analyses(ctx: AnalysisContext, parsed: dict, path: str, nets: dict,
                                           standalone_sheet=standalone_sheet)
     voltage_derating = analyze_voltage_derating(ctx, signal_analysis,
                                                  project_dir=str(Path(path).parent))
-    power_budget = analyze_power_budget(ctx, signal_analysis)
+    usb_compliance = analyze_usb_compliance(ctx, signal_analysis)
+    power_budget = analyze_power_budget(ctx, signal_analysis, usb_compliance)
     bom_optimization = analyze_bom_optimization(all_components)
     test_coverage = analyze_test_coverage(ctx)
     assembly_complexity = analyze_assembly_complexity(all_components)
-    usb_compliance = analyze_usb_compliance(ctx, signal_analysis)
     inrush_analysis = analyze_inrush_current(ctx, signal_analysis)
     protocol_compliance = analyze_protocol_compliance(all_components, nets, design_analysis, signal_analysis, pin_net,
                                                       ctx=ctx)

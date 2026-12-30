@@ -32,6 +32,7 @@ from kicad_core.netnames import (RAIL_SIGNAL_SUFFIXES, _VOLTAGE_SIGNAL_SUFFIXES,
                                  is_pin_guarded_signal, is_power_net_name, net_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map as _build_net_id_map
 from kicad_core.pairing import pair_by_path
+from kicad_core.pdn import on_board_load_mA
 from schematic.erc_pins import pin_kind
 from envelopes.cross_analysis import CrossAnalysisEnvelope
 from schema_codec import emit_schema
@@ -116,10 +117,10 @@ _IPC2152_1OZ_10C = {
 
 
 def _rail_load_a(schematic: dict, rail: str) -> float:
-    """The rail's power-budget load. The regulator detector's own output current is sized
-    from output capacitance, which says nothing about the load, so it is not used here."""
+    """The rail's power-budget load without its USB host ports. The regulator detector's own output
+    current is sized from output capacitance, which says nothing about the load, so it is not used here."""
     rails = (schematic.get('power_budget') or {}).get('rails') or {}
-    return ((rails.get(rail) or {}).get('estimated_load_mA') or 0) / 1000.0
+    return on_board_load_mA(rails.get(rail) or {}) / 1000.0
 
 
 def _reg_iin(reg: dict, schematic: dict) -> float:

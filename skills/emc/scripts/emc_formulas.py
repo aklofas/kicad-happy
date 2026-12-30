@@ -582,7 +582,7 @@ def round_to_e12(value: float) -> float:
 
 # Typical MLCC ESL (Henries) and ESR (Ohms) by package — imported from shared kicad_core
 from kicad_core.parts import MLCC_ESL, MLCC_ESR
-from kicad_core.pdn import cap_branch_z, parallel_impedance
+from kicad_core.pdn import cap_branch_z, on_board_load_mA, parallel_impedance
 
 
 def pdn_target_impedance(v_rail: float, ripple_pct: float = 5.0,
@@ -1025,10 +1025,10 @@ def build_power_tree(regulators: list, power_budget: dict,
                 'location': 'ic_decoupling',
             })
 
-        # Estimate total load current
+        # Estimate total load current, without what a USB host port may supply off the board
         total_load_mA = 0
         if isinstance(rail_data, dict):
-            total_load_mA = rail_data.get('estimated_load_mA', 0)
+            total_load_mA = on_board_load_mA(rail_data)
         if total_load_mA <= 0:
             total_load_mA = sum(ic.get('estimated_mA', 100) for ic in load_ics)
         if total_load_mA <= 0:

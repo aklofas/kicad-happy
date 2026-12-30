@@ -28,3 +28,14 @@ def parallel_impedance(branches: list[complex]) -> complex | None:
     if y == 0:
         return None
     return 1 / y
+
+
+def on_board_load_mA(rail: dict) -> float:
+    """A power-budget rail's load without its USB host ports (``type: connector``): a port's
+    figure is the most it may supply, not a steady load of the board."""
+    other = rail.get("other_loads") or []
+    if not any(load.get("type") == "connector" for load in other):
+        return rail.get("estimated_load_mA") or 0
+    # summed again, not subtracted, so that the figure equals the one a rail without the port has
+    return (sum(ic.get("estimated_mA") or 0 for ic in rail.get("ics") or [])
+            + sum(load.get("estimated_mA") or 0 for load in other if load.get("type") != "connector"))

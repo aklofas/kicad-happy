@@ -30,6 +30,7 @@ from envelopes.thermal import ThermalEnvelope  # noqa: E402
 from schema_codec import emit_schema
 from inputs_builder import build_inputs, build_upstream_artifact, build_compat
 from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_load, json_output
+from kicad_core.pdn import on_board_load_mA
 from kicad_core.render import summary_or_title, wrap_lines
 from capability_mode import get_capability_mode_ref, analysis_cache_dir
 from kicad_core.cli import (add_config_arg, add_only_deterministic_arg, add_output_arg, add_schema_arg,
@@ -238,14 +239,15 @@ def _estimate_all_power_dissipation(schematic: dict) -> tuple:
     regs_by_ref = {r.get("ref"): r for r in regulators if r.get("ref")}
 
     def _rail_load_a(rail: str, seen: frozenset, counted: set) -> float:
-        """The rail's power-budget load. A regulator fed from the rail is listed there at a flat
-        per-IC estimate; it draws its own output load instead (through its efficiency, for a
-        switcher). seen holds the rails already on the chain, so a loop is counted once; counted
-        holds the ICs already charged, so an IC on two rails of one tree is charged once."""
+        """The rail's power-budget load without its USB host ports. A regulator fed from the
+        rail is listed there at a flat per-IC estimate; it draws its own output load instead
+        (through its efficiency, for a switcher). seen holds the rails already on the chain, so a
+        loop is counted once; counted holds the ICs already charged, so an IC on two rails of one
+        tree is charged once."""
         rail_data = budget_rails.get(rail)
         if not isinstance(rail_data, dict):
             return 0.0
-        load_ma = rail_data.get("estimated_load_mA") or 0
+        load_ma = on_board_load_mA(rail_data)
         seen = seen | {rail}
         fresh = []
         for ic in rail_data.get("ics") or []:
@@ -285,7 +287,7 @@ def _estimate_all_power_dissipation(schematic: dict) -> tuple:
         if ((reg.get("topology") or "").lower() not in ("ldo", "linear", "switching")
                 or out_rail == reg.get("input_rail")):
             rail_data = budget_rails.get(out_rail)
-            return ((rail_data.get("estimated_load_mA") or 0) / 1000.0
+            return (on_board_load_mA(rail_data) / 1000.0
                     if isinstance(rail_data, dict) else 0.0)
         return _rail_load_a(out_rail, frozenset(), set())
 
