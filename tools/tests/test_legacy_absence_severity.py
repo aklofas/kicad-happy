@@ -2,7 +2,8 @@
 Either it holds parts with no pins, and such a part may be the missing source or path, or it is a
 sub-sheet read without its project, which may hold them.  RS-001 (rail has no declared source) is a
 warning on any schematic; in both cases it is also heuristic.  A missing I2C pull-up (PR-001) is a
-warning only on the sub-sheet read without its project.
+warning for that reason only on the sub-sheet read without its project, also when the bus is on a
+connector.
 
 Oracle: format-derived.  U1.1 (VDD) has only C1 on it, whose other end is the +5V rail (PP-001);
 +3V3 feeds U3 and reaches the source on VBUS only through the open jumper JP1 (RS-002).  +1V8 feeds U4
@@ -36,6 +37,7 @@ CACHE = ("EESchema-LIBRARY Version 2.4\n#encoding utf-8\n"
          + _def("PCA9555", "U", ("1", "SDA", "B"), ("2", "SCL", "I"))
          + _def("RES", "R", ("1", "~", "P"), ("2", "~", "P"))
          + _def("CAP", "C", ("1", "~", "P"), ("2", "~", "P"))
+         + _def("Conn_01x02", "J", ("1", "Pin_1", "P"), ("2", "Pin_2", "P"))
          + _def("SolderJumper_2_Open", "JP", ("1", "A", "P"), ("2", "B", "P"))
          + "#End Library\n")
 
@@ -61,6 +63,7 @@ RS002, RS002_LOCAL, RS002_HIER = (
 RS001 = _part("CHIP", "U4", 7000, "+1V8", "GND")
 PR001 = _part("PCA9555", "U5", 8000, "SDA", "SCL")
 PULLUPS = _part("RES", "R1", 9000, "+3V3", "SDA") + _part("RES", "R2", 9500, "+3V3", "SCL")
+ON_J1 = _part("Conn_01x02", "J1", 10000, "SDA", "SCL")
 UNREAD = _part("NOT_IN_ANY_LIBRARY", "X1", 6000)
 
 
@@ -307,6 +310,18 @@ class SubSheetReadAlone(unittest.TestCase):
         bodies = {"root": _sheet("child.sch") + PULLUPS, "child": PR001}
         self.assertEqual(self._pullup_findings("root", **bodies), {})
         self.assertEqual([f["severity"] for f in self._pullup_findings("child", **bodies).values()], ["warning"] * 2)
+
+    def test_missing_i2c_pullup_of_a_bus_on_a_connector(self):
+        """Read whole, the pull-ups may be on the other side of J1. Read alone, the rest of the project
+        is the reason given, and J1 is not."""
+        whole = self._pullup_findings("root", root=_sheet("child.sch"), child=PR001 + ON_J1)
+        alone = self._pullup_findings("child", root=_sheet("child.sch"), child=PR001 + ON_J1)
+        no_connector = self._pullup_findings("child", root=_sheet("child.sch"), child=PR001)
+        self.assertEqual(len(whole), 2)
+        for finding in whole.values():
+            self.assertEqual(finding["severity"], "warning")
+            self.assertIn("leaves the board at J1", finding["description"])
+        self.assertEqual(alone, no_connector)
 
     def test_missing_i2c_pullup_names_only_the_unread_project(self):
         """A part with no pins does not lower it, so it is not given as a reason."""

@@ -1248,6 +1248,7 @@ def analyze_legacy_schematic(path: str, analysis_dir: str | Path | None = None,
         power_rails_config=power_rails_config)
     ctx.standalone_sheet = _read_without_its_project(root_path, projects)
     ctx.reports_single_pin_nets = False
+    ctx.sheet_read_alone = ctx.standalone_sheet
 
     subcircuits = identify_subcircuits(ctx)
 
@@ -1627,7 +1628,8 @@ def analyze_schematic(path: str, project_root: str | None = None,
 
 # Rules that report something missing: a supply source, a DC path, a pull-up.  Only PP-001 and
 # RS-002 report errors today; the other two are listed so that the rule holds if they ever do.
-# PR-001's missing pull-up is handled apart: only a sheet read without its project lowers it.
+# PR-001's missing pull-up is handled apart: of the reasons here, only a sheet read without its
+# project lowers it (`validate_i2c_bus` leaves it an error there whatever connector is on the bus).
 _ABSENCE_RULES = frozenset({"PP-001", "RS-001", "RS-002", "PU-001"})
 _UNREAD_PARTS = ("this KiCad 5 schematic holds parts whose pins could not be read, and a part with no "
                  "pins may be the missing source or path")

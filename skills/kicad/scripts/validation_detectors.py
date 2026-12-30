@@ -569,6 +569,8 @@ _VOLTAGE_THRESHOLDS = {
 _NON_FPGA_IO_SUPPLY_PIN = re.compile(
     r'[A-Z]*IOV(?:DD|CC)\d*|[A-Z]*V(?:DD|CC)IO\w*|V(?:DD|CC)Q\d*|VIO\d*|VL|VLOGIC|VDRIVE|OVDD|DRVDD')
 _IO_SUPPLY_PIN = re.compile(_NON_FPGA_IO_SUPPLY_PIN.pattern + r'|VCCO\d*')
+# A further I/O supply (VDDIO2, VIO3): it feeds some of the part's pins, and the name does not say which.
+_FURTHER_IO_SUPPLY_PIN = re.compile(r'[A-Z]*(?:IOV(?:DD|CC)|V(?:DD|CC)(?:IO|Q)|VIO)[2-9]')
 # The two sides of a dual-supply translator; a lone VCCA is an analog supply.
 _SIDE_SUPPLY_PIN = re.compile(r'V(?:CC|DD)?([AB])')
 # An input that feeds the part's own regulator (VIN, VIN1, VIN_IN, VBAT, VBATT, VUSB, VBUS,
@@ -792,6 +794,18 @@ def _module_io_level(comp: dict) -> float | None:
     return None
 
 
+def _takes_5v(comp: dict) -> bool:
+    """*comp* is a 3.3 V board whose digital pins take 5 V (``_MODULE_5V_TOLERANT``)."""
+    return bool(_module_io_level(comp) is not None and not _is_fixed_3v3_board(comp)
+                and _MODULE_5V_TOLERANT.search(
+                    ' '.join([symbol_name(comp.get('lib_id') or ''), comp.get('value') or ''])))
+
+
+def _io_supply_pin(comp: dict) -> re.Pattern:
+    """The names of an I/O supply pin of *comp*."""
+    return _IO_SUPPLY_PIN if _is_fpga(comp) else _NON_FPGA_IO_SUPPLY_PIN
+
+
 def _ic_logic_domains(ctx: AnalysisContext, ref: str):
     """``(levels, accepted, by_pin, from_config)`` for IC *ref* (see ``_logic_levels``).
 
@@ -822,7 +836,7 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
 
     rows = _rail_pins(ctx, ref)
     from_config = any(net and ctx.config_rail_voltage(net) is not None for net, _ in pins.values())
-    io_pin = _IO_SUPPLY_PIN if _is_fpga(comp) else _NON_FPGA_IO_SUPPLY_PIN
+    io_pin = _io_supply_pin(comp)
     levels, accepted = _logic_levels(rows, io_pin)
     if _UNREAD_IO_BOARDS.search(_board_name(comp)):
         return (), frozenset(), {}, from_config
@@ -836,9 +850,7 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
         # table's level or none has a known voltage; a VIN / VBUS / VSYS input never does.
         own = {r[3] for r in rows if r[2] < 2 and r[3] and r[3] > 0 and not _SUPPLY_INPUT_PIN.fullmatch(r[1])}
         if not own or module in own:
-            tolerant = 5.0 if _MODULE_5V_TOLERANT.search(
-                ' '.join([symbol_name(comp.get('lib_id') or ''), comp.get('value') or ''])) else module
-            return (module,), frozenset((module, tolerant)), {}, from_config
+            return (module,), frozenset((module, 5.0 if _takes_5v(comp) else module)), {}, from_config
     by_pin: dict[str, tuple] = {}
     units: dict = {}
     for c in ctx.components:
@@ -855,6 +867,26 @@ def _ic_logic_domains(ctx: AnalysisContext, ref: str):
                 for num in own - supply_nums:
                     by_pin[num] = unit_domain
     return levels, accepted, by_pin, from_config
+
+
+def _pin_io_levels(ctx: AnalysisContext, ref: str, net: str) -> tuple[float, ...]:
+    """The I/O levels of *ref* at its pins on *net* where the part names what sets them (an I/O
+    supply pin, a bank unit's own supply, a module's level). Empty where it does not. On a part that
+    is no FPGA a further I/O supply (VDDIO2) does not say which pins run from it, however the units
+    are drawn: beside a first one (VDDIO) the levels of both are given, without one none."""
+    comp = ctx.comp_lookup.get(ref, {})
+    levels, _, by_pin, _ = _ic_logic_domains(ctx, ref)
+    if _module_io_level(comp) is None:
+        io_pin = _io_supply_pin(comp)
+        supplies = [r[1] for r in _rail_pins(ctx, ref) if io_pin.fullmatch(r[1])]
+        first = [name for name in supplies if _is_fpga(comp) or not _FURTHER_IO_SUPPLY_PIN.fullmatch(name)]
+        if not first:
+            return ()
+        if len(first) < len(supplies):
+            return levels
+    own = {v for num, (n, _info) in ctx.ref_pins.get(ref, {}).items() if n == net and num in by_pin
+           for v in by_pin[num][0]}
+    return tuple(sorted(own)) or levels
 
 
 def _estimate_rail_voltage_for_ic(ctx: AnalysisContext, ref: str) -> float | None:
@@ -1740,6 +1772,19 @@ _USB_DP_NAMES = ('D+', 'DP', 'USB_DP', 'USB_D+', 'USBDP', 'D_P')
 _USB_DM_NAMES = ('D-', 'DM', 'USB_DM', 'USB_D-', 'USBDM', 'D_N')
 
 
+def _shared_connectors(ctx: AnalysisContext, *nets: str) -> list[str]:
+    """The fitted connectors that sit on every one of *nets*, sorted."""
+    on = [{p['component'] for p in ctx.nets.get(n, {}).get('pins', [])
+           if (comp := ctx.comp_lookup.get(p['component']) or {}).get('type') == 'connector' and is_fitted(comp)}
+          for n in nets]
+    return sorted(set.intersection(*on))
+
+
+def _listed(refs: list[str], word: str) -> str:
+    """``J1``, ``J1 or J2``, ``J1, J2 or J3``."""
+    return f' {word} '.join([', '.join(refs[:-1]), refs[-1]] if len(refs) > 1 else refs)
+
+
 def validate_i2c_bus(ctx: AnalysisContext) -> list[dict]:
     """PR-001: Validate I2C bus integrity — pull-ups, values, address conflicts."""
     findings: list[dict] = []
@@ -1762,33 +1807,44 @@ def validate_i2c_bus(ctx: AnalysisContext) -> list[dict]:
     for bus_key, bus in i2c_buses.items():
         sda, scl = bus['sda_net'], bus['scl_net']
         refs = bus['devices']
-
         sda_pullups = _find_pullups_on_net_with_bridged(ctx, sda, resistor_nets, net_to_resistors)
+        scl_pullups = _find_pullups_on_net_with_bridged(ctx, scl, resistor_nets, net_to_resistors)
+        # A bus that leaves the board may have its pull-ups on the other side. A sheet read without
+        # its project more likely has them on another sheet; the pipeline says so.
+        exits = _shared_connectors(ctx, sda, scl) if sda != scl and not ctx.sheet_read_alone else []
+        if sda_pullups or scl_pullups:  # one is on this board, so the other belongs here too
+            exits = []
+        severity, confidence = ('warning', 'heuristic') if exits else ('error', 'deterministic')
+        elsewhere = (f' The bus leaves the board at {", ".join(exits)}, so the pull-ups may be on the other side.'
+                     if exits else '')
+        check = f' unless the board on the other side of {_listed(exits, "or")} has one' if exits else ''
+        impact = (f'No I2C communication if the other side of {_listed(exits, "and")} has no pull-up either'
+                  if exits else 'I2C bus non-functional')
+
         if not sda_pullups:
             findings.append(make_finding(
                 detector='validate_i2c_bus', rule_id='PR-001', category='protocol_integrity',
                 summary=f'I2C bus {sda}/{scl}: SDA missing pull-up',
-                description=f'I2C bus with {len(refs)} device(s) ({", ".join(refs)}) has no pull-up on SDA net {sda}.',
-                severity='error', confidence='deterministic', evidence_source='topology',
+                description=f'I2C bus with {len(refs)} device(s) ({", ".join(refs)}) has no pull-up on SDA net {sda}.{elsewhere}',
+                severity=severity, confidence=confidence, evidence_source='topology',
                 components=refs, nets=[sda, scl],
-                recommendation='Add a 4.7k pull-up resistor from SDA to VDD.',
+                recommendation=f'Add a 4.7k pull-up resistor from SDA to VDD{check}.',
                 fix_params={'type': 'add_component', 'components': [{'type': 'resistor', 'value': '4.7k', 'net_from': sda, 'net_to': '<VDD>'}], 'basis': 'I2C spec requires pull-ups on SDA'},
-                standard_ref='I2C specification UM10204 section 3.1.1', impact='I2C bus non-functional',
+                standard_ref='I2C specification UM10204 section 3.1.1', impact=impact,
                 provenance=make_provenance('pr_i2c_spec', 'deterministic'),
             
                 source=ctx.source, schema_era="v3.0",))
 
-        scl_pullups = _find_pullups_on_net_with_bridged(ctx, scl, resistor_nets, net_to_resistors)
         if not scl_pullups:
             findings.append(make_finding(
                 detector='validate_i2c_bus', rule_id='PR-001', category='protocol_integrity',
                 summary=f'I2C bus {sda}/{scl}: SCL missing pull-up',
-                description=f'I2C bus with {len(refs)} device(s) ({", ".join(refs)}) has no pull-up on SCL net {scl}.',
-                severity='error', confidence='deterministic', evidence_source='topology',
+                description=f'I2C bus with {len(refs)} device(s) ({", ".join(refs)}) has no pull-up on SCL net {scl}.{elsewhere}',
+                severity=severity, confidence=confidence, evidence_source='topology',
                 components=refs, nets=[sda, scl],
-                recommendation='Add a 4.7k pull-up resistor from SCL to VDD.',
+                recommendation=f'Add a 4.7k pull-up resistor from SCL to VDD{check}.',
                 fix_params={'type': 'add_component', 'components': [{'type': 'resistor', 'value': '4.7k', 'net_from': scl, 'net_to': '<VDD>'}], 'basis': 'I2C spec requires pull-ups on SCL'},
-                standard_ref='I2C specification UM10204 section 3.1.1', impact='I2C bus non-functional',
+                standard_ref='I2C specification UM10204 section 3.1.1', impact=impact,
                 provenance=make_provenance('pr_i2c_spec', 'deterministic'),
             
                 source=ctx.source, schema_era="v3.0",))

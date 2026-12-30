@@ -25,6 +25,7 @@ from schematic.net_analysis import (
     _estimate_rail_voltage,
     can_bus_pairs,
 )
+from validation_detectors import _pin_io_levels, _takes_5v
 from kicad_core.values import (
     format_frequency as _format_frequency,
     component_value,
@@ -1287,6 +1288,36 @@ def _pull_up_rail_voltage(ctx: AnalysisContext, rail: str | None) -> float | Non
     return v
 
 
+def _clock_of_data_line(sda: dict, scl_entries: list[dict], nets: dict) -> dict | None:
+    """The SCL entry of the bus an SDA entry belongs to, among those that share a device with
+    it: the net of the same name (``I2C1_SDA`` / ``I2C1_SCL``), else the net a shared device
+    reaches on the pin of the same channel (``SDA1`` / ``SCL1``, a multiplexer's ``SD3`` /
+    ``SC3``), else the one with the most shared devices; the first of equals."""
+    def twin(name: str) -> str:
+        upper = (name or "").upper()
+        channel = re.fullmatch(r"SD(\d+)", upper)
+        return f"SC{channel[1]}" if channel else re.sub(r"SDA(?!TA)", "SCL", upper)
+
+    def refs(entry: dict) -> set:
+        return {d["ref"] if isinstance(d, dict) else d for d in entry.get("devices", [])}
+
+    def pin_names(net: str) -> set:
+        return {(p["component"], (p.get("pin_name") or "").upper()) for p in nets.get(net, {}).get("pins", [])}
+
+    devices, best, best_rank = refs(sda), None, None
+    data_net = sda["net"].upper()
+    wanted = {(ref, twin(name)) for ref, name in pin_names(sda["net"]) if twin(name) != name}
+    for entry in scl_entries:
+        shared = devices & refs(entry)
+        if not shared:
+            continue
+        channels = {ref for ref, _ in wanted & pin_names(entry["net"])} & shared
+        rank = (twin(data_net) == entry["net"].upper() != data_net, len(channels), len(shared))
+        if best_rank is None or rank > best_rank:
+            best, best_rank = entry, rank
+    return best
+
+
 # parts a CAN bus line passes through between the transceiver and the connector
 _CAN_SERIES_TYPES = frozenset({"resistor", "inductor", "ferrite_bead", "filter", "net_tie"})
 
@@ -1310,15 +1341,13 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
     if i2c_buses:
         sda_entries = [b for b in i2c_buses if b.get("line") == "SDA"]
         scl_entries = [b for b in i2c_buses if b.get("line") == "SCL"]
+        shifter_refs = {ls.get("ref") for ls in signal_analysis.get("level_shifters", [])}
         for sda in sda_entries:
             checks, issues, obs = {}, [], []
             sda_net = sda["net"]
             sda_devs = set(d["ref"] if isinstance(d, dict) else d for d in sda.get("devices", []))
-            scl = scl_net = None
-            for s in scl_entries:
-                if set(d["ref"] if isinstance(d, dict) else d for d in s.get("devices", [])) & sda_devs:
-                    scl, scl_net = s, s["net"]
-                    break
+            scl = _clock_of_data_line(sda, scl_entries, nets)
+            scl_net = scl["net"] if scl else None
             sda_pullups = sda.get("pull_ups", [])
             scl_pullups = scl.get("pull_ups", []) if scl else []
             checks["pull_ups_present"] = {"sda": len(sda_pullups) > 0, "scl": len(scl_pullups) > 0,
@@ -1377,8 +1406,14 @@ def analyze_protocol_compliance(components: list[dict], nets: dict,
                         v = _estimate_rail_voltage(rail_info) if isinstance(rail_info, str) else None
                         if v and v > 0:  # a negative supply is not the bus logic level
                             dev_voltages.add(v)
-                    device_voltages |= dev_voltages
-                    if pu_voltage and dev_voltages and all(abs(v - pu_voltage) > 0.5 for v in dev_voltages):
+                    # The supply of the bus pins decides where the part names one (VDDIO, VLOGIC,
+                    # a bank supply, a module's I/O level). A level shifter's VL is one side only.
+                    io_levels = (set(_pin_io_levels(ctx, dev_ref, sda_net))
+                                 if ctx and dev_ref not in shifter_refs else set())
+                    device_voltages |= dev_voltages | io_levels
+                    dev_voltages = io_levels or dev_voltages
+                    fits = dev_voltages | ({5.0} if ctx and _takes_5v(ctx.comp_lookup.get(dev_ref) or {}) else set())
+                    if pu_voltage and dev_voltages and all(abs(v - pu_voltage) > 0.5 for v in fits):
                         unmatched |= dev_voltages
                 if pu_voltage and device_voltages:
                     mismatched = [v for v in device_voltages if v in unmatched]

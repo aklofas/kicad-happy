@@ -185,6 +185,8 @@ class AnalysisContext:
         no_connects: List of no-connect markers from the schematic.
         reports_single_pin_nets: False on a KiCad 5 schematic, where the single-pin net
             audit (NT-001) does not run; set by the schematic pipeline.
+        sheet_read_alone: True on a KiCad 5 sheet read without the rest of its project; set by
+            the schematic pipeline.
         nq: ``NetlistQueries`` object for multi-hop net tracing.  Detectors
             require a context built by ``build_analysis_context``, which always
             installs ``nq``.
@@ -231,6 +233,7 @@ class AnalysisContext:
     standalone_sheet: bool = False
     no_connects: list[dict] = field(default_factory=list)
     reports_single_pin_nets: bool = field(default=True, repr=False)
+    sheet_read_alone: bool = field(default=False, repr=False)
     source: str = "unknown"
     nq: 'NetlistQueries | None' = field(default=None, repr=False)
     cache_dir: Path | None = field(default=None, repr=False)

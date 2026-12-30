@@ -1164,10 +1164,11 @@ class I2cRiseTime(unittest.TestCase):
         self.assertNotIn("rise_time_warning", e)
 
 
-def _i2c_voltage(devices, pull_up_rail):
+def _i2c_voltage(devices, pull_up_rail, level_shifters=(), units=()):
     """The SDA result's voltage check and mismatch issues for ``devices`` given as
-    (component, SDA pin, SCL pin, {power pin: rail}), with 4.7k pull-ups to ``pull_up_rail``."""
-    comps = [d[0] for d in devices] + [_res("R1", "4.7k"), _res("R2", "4.7k")]
+    (component, SDA pin, SCL pin, {power pin: rail}), with 4.7k pull-ups to ``pull_up_rail``.
+    ``units`` are further placed units of those components."""
+    comps = [d[0] for d in devices] + [*units, _res("R1", "4.7k"), _res("R2", "4.7k")]
     nets = {"I2C_SDA": [("R1", "1", "~", "passive")], "I2C_SCL": [("R2", "1", "~", "passive")],
             pull_up_rail: [("R1", "2", "~", "passive"), ("R2", "2", "~", "passive")]}
     for comp, sda_pin, scl_pin, power in devices:
@@ -1183,7 +1184,8 @@ def _i2c_voltage(devices, pull_up_rail):
     rails = {r for d in devices for r in d[3].values()} | {pull_up_rail}
     ctx = build_analysis_context(comps, full, {}, known_power_rails=rails)
     da = {"bus_analysis": {"i2c": _detect_i2c_buses(ctx)}, "power_domains": _map_power_domains(ctx)}
-    pc = analyze_protocol_compliance(comps, ctx.nets, da, {}, ctx.pin_net, ctx=ctx)
+    signals = {"level_shifters": [{"ref": ref} for ref in level_shifters]}
+    pc = analyze_protocol_compliance(comps, ctx.nets, da, signals, ctx.pin_net, ctx=ctx)
     (f,) = [f for f in pc["findings"] if f["protocol"] == "i2c"]
     return f["checks"]["voltage_compatibility"], [i for i in f.get("issues", []) if "voltage mismatch" in i]
 
@@ -1204,7 +1206,128 @@ ESP32_DEVKITC = _comp("U5", "ic", "ESP32-DEVKITC-32D", "ESP32-DEVKITC-32D:ESP32-
                        ("33", "IO21", "bidirectional"), ("36", "IO22", "bidirectional")])
 
 
+XIAO_C3 = _comp("U5", "ic", "XIAO-ESP32-C3-SMD", "Seeed:XIAO-ESP32-C3-SMD",
+                [("14", "5V", "passive"), ("5", "GPIO6_D4_SDA", "passive"), ("6", "GPIO7_D5_SCL", "passive")])
+ICM20948 = _comp("U6", "ic", "ICM-20948", "Sensor_Motion:ICM-20948",
+                 [("8", "VDDIO", "power_in"), ("13", "VDD", "power_in"),
+                  ("23", "SCL/SCLK", "input"), ("24", "SDA/SDI", "bidirectional")])
+SENSOR_BOARD = _comp("U8", "ic", "GY-521", "Module:GY-521",
+                     [("1", "VIN", "power_in"), ("2", "VDD", "power_in"),
+                      ("3", "SDA", "bidirectional"), ("4", "SCL", "bidirectional")])
+NLSX4373 = _comp("U7", "ic", "NLSX4373", "Logic_LevelTranslator:NLSX4373",
+                [("1", "VL", "power_in"), ("14", "VCC", "power_in"),
+                 ("12", "B2", "bidirectional"), ("13", "B1", "bidirectional")])
+
+
+def _teensy(value):
+    return _comp("U5", "ic", value, "teensy:" + value,
+                 [("1", "VIN", "power_in"), ("2", "3V3", "power_out"),
+                  ("18", "SDA", "bidirectional"), ("19", "SCL", "bidirectional")])
+
+
+NANO = _comp("U5", "ic", "Arduino_Nano_v3.x", "MCU_Module:Arduino_Nano_v3.x",
+             [("27", "+5V", "power_out"), ("17", "3V3", "power_out"),
+              ("23", "A4", "bidirectional"), ("24", "A5", "bidirectional")])
+
+
+def _stm32(**supplies):
+    """An STM32 whose VDD and further supplies are pins 1, 2, ...; I2C is on PB7 / PB6."""
+    return _comp("U9", "ic", "STM32L476VGTx", "MCU_ST_STM32L4:STM32L476VGTx",
+                 [(num, name, "power_in") for name, num in supplies.items()]
+                 + [("93", "PB7", "bidirectional"), ("92", "PB6", "bidirectional")])
+
+
 class I2cVoltageCompatibility(unittest.TestCase):
+    def test_five_volt_tolerant_board_fits_a_five_volt_pull_up(self):
+        for value, status in (("Teensy3.2", "pass"), ("Teensy3.5", "pass"), ("Teensy3.6", "fail"),
+                              ("Teensy4.1", "fail")):
+            for power in ({"1": "+5V", "2": "+3V3"}, {"2": "+3V3"}):
+                with self.subTest(board=value, power=power):
+                    vc, issues = _i2c_voltage([(_teensy(value), "18", "19", power)], "+5V")
+                    self.assertEqual((vc["status"], len(issues)), (status, int(status == "fail")))
+                    self.assertEqual(vc["device_voltages"], [3.3, 5.0] if "1" in power else [3.3])
+                    vc, _ = _i2c_voltage([(_teensy(value), "18", "19", power)], "+3V3")
+                    self.assertEqual(vc["status"], "pass")
+
+    def test_five_volt_board_with_its_3v3_pin_wired(self):
+        vc, issues = _i2c_voltage([(NANO, "23", "24", {"27": "+5V", "17": "+3V3"})], "+3V3")
+        self.assertEqual((vc["status"], len(issues)), ("fail", 1))
+
+    def test_a_further_io_supply_does_not_decide(self):
+        # VDDIO2 feeds some of the pins, and which is not known: either supply fits
+        for names in (("VDDIO2",), ("VDDIO3",), ("VCCIO_2",)):
+            part = _stm32(VDD="1", **{names[0]: "2"})
+            for pull_up, status in (("+3V3", "pass"), ("+1V8", "pass"), ("+5V", "fail")):
+                with self.subTest(names=names, pull_up=pull_up):
+                    vc, issues = _i2c_voltage([(part, "93", "92", {"1": "+3V3", "2": "+1V8"})], pull_up)
+                    self.assertEqual((vc["status"], len(issues)), (status, int(status == "fail")))
+
+    def _drawn_in_units(self, part, sda, scl, power, units, pull_up):
+        first, *rest = [{**part, "unit": i, "_unit_pins": set(pins)} for i, pins in enumerate(units, 1)]
+        return _i2c_voltage([(first, sda, scl, power)], pull_up, units=rest)
+
+    def test_a_further_io_supply_of_a_part_in_several_units(self):
+        part = _comp("U9", "ic", "STM32L476VGTx", "MCU_ST_STM32L4:STM32L476VGTx",
+                     [("1", "VDD", "power_in"), ("2", "VDDIO2", "power_in"), ("93", "PB7", "bidirectional"),
+                      ("92", "PB6", "bidirectional"), ("50", "PG2", "bidirectional")])
+        power = {"1": "+3V3", "2": "+1V8"}
+        for name, units in (("supplies and I2C pins in one unit", (("1", "2", "93", "92"), ("50",))),
+                            ("supplies in one unit, I2C pins in another", (("1", "2", "50"), ("93", "92"))),
+                            ("VDDIO2 with the I2C pins, VDD in another", (("2", "93", "92"), ("1", "50"))),
+                            ("VDD with the I2C pins, VDDIO2 in another", (("1", "93", "92"), ("2", "50")))):
+            for pull_up, issues in (("+3V3", []), ("+1V8", []), ("+5V", [
+                    "Pull-up rail +5V (5.0V) but device(s) on 1.8V, 3.3V \u2014 voltage mismatch"])):
+                with self.subTest(units=name, pull_up=pull_up):
+                    vc, found = self._drawn_in_units(part, "93", "92", power, units, pull_up)
+                    self.assertEqual((vc["status"], found), ("fail" if issues else "pass", issues))
+
+    def test_a_further_io_supply_in_the_unit_of_the_bus_and_a_first_one_elsewhere(self):
+        part = _stm32(VDD="1", VDDIO="2", VDDIO2="3")
+        power = {"1": "+3V3", "2": "+3V3", "3": "+1V8"}
+        for pull_up, status in (("+3V3", "pass"), ("+1V8", "pass"), ("+5V", "fail")):
+            with self.subTest(pull_up=pull_up):
+                vc, _ = self._drawn_in_units(part, "93", "92", power, (("1", "3", "93", "92"), ("2",)), pull_up)
+                self.assertEqual(vc["status"], status)
+
+    def test_a_first_io_supply_of_a_part_in_several_units(self):
+        part = _stm32(VDD="1", VDDIO="2")
+        for units in ((("1", "2", "93", "92"), ()), (("1", "2"), ("93", "92"))):
+            with self.subTest(units=units):
+                vc, _ = self._drawn_in_units(part, "93", "92", {"1": "+3V3", "2": "+1V8"}, units, "+3V3")
+                self.assertEqual(vc["status"], "fail")
+
+    def test_an_fpga_is_judged_at_the_bank_of_the_bus(self):
+        fpga = _comp("U9", "ic", "ICE40UP5K-SG48ITR", "FPGA_Lattice:ICE40UP5K-SG48ITR",
+                     [("5", "VCC", "power_in"), ("22", "VCCIO_2", "power_in"), ("33", "VCCIO_3", "power_in"),
+                      ("42", "SDA", "bidirectional"), ("43", "SCL", "bidirectional"),
+                      ("23", "IOT_1", "bidirectional")])
+        power = {"5": "+1V2", "22": "+1V8", "33": "+3V3"}
+        for bank, units in ((3.3, (("33", "42", "43"), ("22", "23"), ("5",))),
+                            (1.8, (("22", "42", "43"), ("33", "23"), ("5",)))):
+            for pull_up, level in (("+3V3", 3.3), ("+1V8", 1.8)):
+                with self.subTest(bank=bank, pull_up=pull_up):
+                    vc, _ = self._drawn_in_units(fpga, "42", "43", power, units, pull_up)
+                    self.assertEqual(vc["status"], "pass" if bank == level else "fail")
+
+    def test_a_first_io_supply_decides(self):
+        for name in ("VDDIO", "VDDIO1"):
+            with self.subTest(name=name):
+                part = _stm32(VDD="1", **{name: "2"})
+                vc, _ = _i2c_voltage([(part, "93", "92", {"1": "+3V3", "2": "+1V8"})], "+3V3")
+                self.assertEqual(vc["status"], "fail")
+        # beside a first one, the further one is a second level that fits
+        part = _stm32(VDD="1", VDDIO="2", VDDIO2="3")
+        power = {"1": "+5V", "2": "+3V3", "3": "+1V8"}
+        self.assertEqual([_i2c_voltage([(part, "93", "92", power)], r)[0]["status"] for r in ("+3V3", "+1V8", "+5V")],
+                         ["pass", "pass", "fail"])
+
+    def test_a_numbered_bank_supply_of_an_fpga_decides(self):
+        fpga = _comp("U9", "ic", "ICE40UP5K-SG48ITR", "FPGA_Lattice:ICE40UP5K-SG48ITR",
+                     [("5", "VCC", "power_in"), ("22", "VCCIO_2", "power_in"),
+                      ("42", "SDA", "bidirectional"), ("43", "SCL", "bidirectional")])
+        vc, _ = _i2c_voltage([(fpga, "42", "43", {"5": "+3V3", "22": "+1V8"})], "+3V3")
+        self.assertEqual(vc["status"], "fail")
+
     def test_core_rail_beside_the_io_rail_passes(self):
         vc, issues = _i2c_voltage([(RP2040, "6", "7", {"1": "+3V3", "23": "+1V1"})], "+3V3")
         self.assertEqual(vc["device_voltages"], [1.1, 3.3])
@@ -1236,13 +1359,39 @@ class I2cVoltageCompatibility(unittest.TestCase):
         self.assertEqual(vc["status"], "fail")
         self.assertEqual(issues, ["Pull-up rail +3V3 (3.3V) but device(s) on 5.0V — voltage mismatch"])
 
-    def test_module_with_a_five_volt_pin_passes_as_declared(self):
-        # A 3.3 V-I/O module whose 5 V supply pin matches the pull-up passes: the rail
-        # match cannot tell a supply input from the I/O level.
-        vc, issues = _i2c_voltage([(ESP32_DEVKITC, "33", "36", {"1": "+3V3", "19": "+5V"})], "+5V")
-        self.assertEqual(vc["device_voltages"], [3.3, 5.0])
-        self.assertEqual(vc["status"], "pass")
-        self.assertEqual(issues, [])
+    def test_known_board_is_judged_at_its_io_level(self):
+        # the 5V pin feeds the board's regulator; its I/O runs at 3.3 V
+        for board, sda, scl, power in ((ESP32_DEVKITC, "33", "36", {"1": "+3V3", "19": "+5V"}),
+                                       (ESP32_DEVKITC, "33", "36", {"19": "+5V"}),
+                                       (XIAO_C3, "5", "6", {"14": "+5V"})):
+            with self.subTest(board=board["value"], power=power):
+                vc, issues = _i2c_voltage([(board, sda, scl, power)], "+5V")
+                self.assertEqual((vc["device_voltages"], vc["status"]), ([3.3, 5.0], "fail"))
+                self.assertEqual(issues, ["Pull-up rail +5V (5.0V) but device(s) on 3.3V \u2014 voltage mismatch"])
+                vc, issues = _i2c_voltage([(board, sda, scl, power)], "+3V3")
+                self.assertEqual((vc["status"], issues), ("pass", []))
+
+    def test_named_io_supply_decides(self):
+        power = {"13": "+3V3", "8": "+1V8"}
+        vc, issues = _i2c_voltage([(ICM20948, "24", "23", power)], "+3V3")
+        self.assertEqual((vc["device_voltages"], vc["status"]), ([1.8, 3.3], "fail"))
+        self.assertEqual(issues, ["Pull-up rail +3V3 (3.3V) but device(s) on 1.8V \u2014 voltage mismatch"])
+        vc, issues = _i2c_voltage([(ICM20948, "24", "23", power)], "+1V8")
+        self.assertEqual((vc["status"], issues), ("pass", []))
+
+    def test_io_supply_of_unknown_voltage_decides_nothing(self):
+        vc, issues = _i2c_voltage([(ICM20948, "24", "23", {"13": "+3V3", "8": "VIO_SEL"})], "+3V3")
+        self.assertEqual((vc["status"], issues), ("pass", []))
+
+    def test_a_regulator_input_does_not_decide(self):
+        # no pin names the I/O supply and the part is no known board: any supply at the pull-up fits
+        vc, issues = _i2c_voltage([(SENSOR_BOARD, "3", "4", {"1": "+5V", "2": "+3V3"})], "+5V")
+        self.assertEqual((vc["device_voltages"], vc["status"], issues), ([3.3, 5.0], "pass", []))
+
+    def test_level_shifter_is_not_judged_at_its_vl_side(self):
+        devices = [(NLSX4373, "13", "12", {"1": "+3V3", "14": "+5V"})]
+        vc, issues = _i2c_voltage(devices, "+5V", level_shifters=("U7",))
+        self.assertEqual((vc["device_voltages"], vc["status"], issues), ([3.3, 5.0], "pass", []))
 
 
 class SpiPinStrappedToARail(unittest.TestCase):

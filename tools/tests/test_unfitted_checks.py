@@ -103,8 +103,8 @@ class PullUps(unittest.TestCase):
     def test_unfitted_only_pull_up_still_counts_as_present(self):
         # The footprint is drawn: fitting it is an assembly choice, not a missing part.
         self.assertEqual(_pu001(), [("warning", "U1 pin INT (IRQ) missing pull-up resistor")])
-        self.assertEqual(_i2c((), ()), [("PR-001", "error", "I2C bus SDA/SCL: SCL missing pull-up"),
-                                        ("PR-001", "error", "I2C bus SDA/SCL: SDA missing pull-up"),
+        self.assertEqual(_i2c((), ()), [("PR-001", "warning", "I2C bus SDA/SCL: SCL missing pull-up"),
+                                        ("PR-001", "warning", "I2C bus SDA/SCL: SDA missing pull-up"),
                                         ("PU-001", "warning", "U1 pin SCL (SCL) missing pull-up resistor"),
                                         ("PU-001", "warning", "U1 pin SDA (SDA) missing pull-up resistor")])
         for fit in _kinds("10k DNP"):
