@@ -35,6 +35,10 @@ Update JSON format:
 Each key is a reference designator. The value is a dict of property name -> value.
 Properties that already exist are updated; new properties are added (hidden).
 To clear a property value, set it to an empty string "".
+
+A reference that names different parts in the sheet file (several unannotated "U?", or a name
+left over from an earlier annotation) is refused: nothing is written for it, and the message
+names the parts.
 """
 
 from __future__ import annotations
@@ -51,12 +55,13 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import _core_path  # noqa: F401, E402
-from kicad_core.fields import claim_mandatory_names
+from kicad_core.fields import MANDATORY_STRIP, claim_mandatory_names
 from kicad_core.fileio import json_load, json_loads
 from kicad_core.sexp import unescape_quoted
-from kicad_sexp import (atomic_write_text, block_references, escape_kicad_string,
+from kicad_sexp import (atomic_write_text, block_references, direct_value, escape_kicad_string,
                         find_matching_paren, iter_placed_symbol_blocks, kicad_lock_path,
-                        reference_property, resolve_project, sch_file_version)
+                        read_sheet_text, reference_property, resolve_project, sch_file_version,
+                        symbol_instances_of)
 
 # The head of one (property "name" "value" ...) entry
 _PROPERTY_HEAD = re.compile(
@@ -85,6 +90,57 @@ def find_placed_symbols(text: str) -> list[tuple[int, int, str]]:
         symbols.append((sym_start, sym_end, reference_property(block) or ""))
 
     return symbols
+
+
+def shown_symbols(text: str, project_name: str | None = None) -> list[tuple[int, int, str, list[str]]]:
+    """(start, end, file reference, references KiCad shows) of each placed symbol."""
+    return [(start, end, ref, block_references(text[start:end + 1], project_name))
+            for start, end, ref in find_placed_symbols(text)]
+
+
+def symbols_behind(symbols: list, reference: str) -> list:
+    """The entries of shown_symbols that *reference* names: by the reference KiCad shows (an
+    instance reference), else by a file Reference that is stale or "R?"."""
+    return [s for s in symbols if reference in s[3]] or [s for s in symbols if s[2] == reference]
+
+
+def different_parts(text: str, symbols: list, reference: str,
+                    project_name: str | None = None) -> list[str]:
+    """The parts, as "Value (lib_id)", that *symbols* (what *reference* names) stand for when
+    they are not one part; [] when they are.
+
+    They are different parts when their Values differ, or when one unit number is placed from
+    different library symbols.  Units of one part may come from different ones (74HC04 and
+    74LS04 gates under one Value), but not under an unannotated name ("U?"), where unit numbers
+    prove nothing."""
+    if len(symbols) < 2:
+        return []
+    parts: dict[tuple[str, str], None] = {}
+    drawn: dict[str, set[str]] = {}    # unit number -> library symbols
+    for start, end, _ref, _shown in symbols:
+        block = text[start:end + 1]
+        found = find_property_in_block(text, start, end, "Value")
+        head = _PROPERTY_HEAD.match(text, found[0]) if found else None
+        # as KiCad reads a Value: ends stripped, "~" empty; "10m" and "10M" differ
+        value = unescape_quoted(head["value"]).strip(MANDATORY_STRIP) if head else ""
+        lib_id = unescape_quoted(direct_value(block, "lib_id") or "")
+        parts[("" if value == "~" else value, lib_id)] = None
+        named = [i for i in symbol_instances_of(block) if i["reference"] == reference and i["unit"]]
+        mine = [i for i in named if i["project"] == project_name] or named
+        for unit in {str(i["unit"]) for i in mine} or {direct_value(block, "unit") or "1"}:
+            drawn.setdefault(unit, set()).add(lib_id)
+    if reference.endswith("?"):
+        drawn = {"any": {lib_id for _value, lib_id in parts}}
+    if len({value for value, _lib_id in parts}) == 1 and all(len(ids) == 1 for ids in drawn.values()):
+        return []
+    return [f"{value or 'no Value'} ({lib_id})" for value, lib_id in parts]
+
+
+def different_parts_message(reference: str, parts: list[str]) -> str:
+    return (f"the sheet file holds different parts under {reference}: {', '.join(parts)}; nothing "
+            f"written for it. KiCad may not show the name on all of them, as an earlier annotation "
+            f"can leave it in the file: then set the field in KiCad. If it does, give each part its "
+            f"own reference, or the units of one part one Value")
 
 
 # ---------------------------------------------------------------------------
@@ -217,23 +273,25 @@ def apply_updates(
     Returns:
         (modified_text, change_log)
     """
-    file_version = sch_file_version(text)
     change_log = []
-
-    # A key names a part by the reference KiCad shows (an instance reference); a block whose
-    # file Reference is stale or "R?" is still reached through that Reference.
-    blocks = []  # (start, end, file reference, shown references)
-    for start, end, ref in find_placed_symbols(text):
-        blocks.append((start, end, ref, block_references(text[start:end + 1], project_name)))
+    symbols = shown_symbols(text, project_name)
 
     targets = {}  # (start, end) -> {"keys": [...], "props": {name: [(key, value)]}, "refs": [...]}
     for key, props in updates.items():
-        hits = [b for b in blocks if key in b[3]] or [b for b in blocks if b[2] == key]
+        hits = symbols_behind(symbols, key)
         if not hits:
             change_log.append({
                 "reference": key,
                 "action": "error",
                 "message": f"Reference '{key}' not found in schematic",
+            })
+            continue
+        parts = different_parts(text, hits, key, project_name)
+        if parts:
+            change_log.append({
+                "reference": key,
+                "action": "error",
+                "message": different_parts_message(key, parts),
             })
             continue
         for start, end, _ref, shown in hits:
@@ -243,6 +301,18 @@ def apply_updates(
                 # "datasheet" and "Datasheet" are one field: one edit, or one conflict
                 prop_name = kicad_field_name(text, start, end, prop_name)
                 t["props"].setdefault(prop_name, []).append((key, new_value))
+
+    text, edits = write_targets(text, targets, dry_run)
+    return text, change_log + edits
+
+
+def write_targets(text: str, targets: dict, dry_run: bool = False) -> tuple[str, list[dict]]:
+    """Write the properties of *targets*, {(start, end) of a placed symbol: {"keys": [reference],
+    "props": {name: [(reference, value)]}, "refs": [references KiCad shows]}}.
+
+    Returns (modified_text, change_log)."""
+    file_version = sch_file_version(text)
+    change_log = []
 
     # Apply updates in reverse file order so positions don't shift
     # for changes we haven't made yet
@@ -360,6 +430,8 @@ def apply_updates(
                 edit["indent"],
                 file_version,
             )
+            if "\r\n" in text:
+                new_prop = new_prop.replace("\n", "\r\n")
             pos = edit["insert_after"] + 1
             text = text[:pos] + new_prop + text[pos:]
             change_log.append({
@@ -433,7 +505,7 @@ def main():
         sys.exit(1)
 
     # Read schematic
-    text = args.schematic.read_text(encoding="utf-8")
+    text = read_sheet_text(args.schematic)
 
     project, projects = resolve_project(args.schematic, text)
     if project is None and len(projects) > 1:
@@ -479,7 +551,7 @@ def main():
         return
 
     if total_changes == 0:
-        print("No changes needed.", file=sys.stderr)
+        print("Nothing written." if "error" in actions else "No changes needed.", file=sys.stderr)
         return
 
     # Create backup if requested
@@ -490,7 +562,7 @@ def main():
         print(f"Backup: {backup_path}", file=sys.stderr)
 
     # Write modified file
-    atomic_write_text(args.schematic, modified_text)
+    atomic_write_text(args.schematic, modified_text, newline="")
     print(
         f"\nDone: {total_changes} properties changed "
         f"({actions.get('updated', 0)} updated, {actions.get('added', 0)} added).",

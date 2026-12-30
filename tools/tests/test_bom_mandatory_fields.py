@@ -200,7 +200,7 @@ class EditAnyCaseTest(unittest.TestCase):
             out, log = edit_properties.apply_updates(text, {ref: {"MPN": "new"}})
             self.assertEqual(out, text.replace(old, '"new"'))
             self.assertEqual([e["action"] for e in log], ["updated"])
-        self.assertEqual({ref: s["keys"] for ref, s in sync_datasheet_urls.extract_symbols(text).items()},
+        self.assertEqual({ref: s["keys"] for ref, (s,) in sync_datasheet_urls.extract_symbols(text).items()},
                          {"R1": ["RES"], "D601": ["LED"]})
 
     def test_other_names_match_exactly(self):
@@ -212,8 +212,8 @@ class SyncAnyCaseTest(unittest.TestCase):
     def test_symbol_fields_read_in_any_case(self):
         text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(
             ("Reference", "R1"), ("value", "LM1117"), ("Datasheet", ""), ("datasheet", "http://d")) + ")\n"
-        self.assertEqual(sync_datasheet_urls.extract_symbols(text),
-                         {"R1": {"datasheet": "", "keys": ["LM1117"]}})
+        (symbol,) = sync_datasheet_urls.extract_symbols(text)["R1"]
+        self.assertEqual((symbol["datasheet"], symbol["keys"]), ("", ["LM1117"]))
 
     def test_url_is_written_to_the_first_entry(self):
         text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(

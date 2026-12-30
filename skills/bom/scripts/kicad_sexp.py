@@ -23,6 +23,12 @@ def kicad_lock_path(sch: Path) -> Path:
     return sch.with_name(f"~{sch.name}.lck")
 
 
+def read_sheet_text(path: Path) -> str:
+    """The text of a sheet that is to be written back, its line endings kept as they are."""
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
 def find_matching_paren(text: str, start: int) -> int:
     """Find the index of the closing paren matching the open paren at `start`.
 

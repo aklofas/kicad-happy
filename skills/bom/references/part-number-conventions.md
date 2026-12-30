@@ -388,7 +388,7 @@ Projects using KiCad's Field Name Templates often have empty fields on every sym
 
 ### Multi-Unit Symbols
 
-A dual op-amp (e.g., LM358) has one reference (U1) but two units (U1A, U1B). In KiCad, both units share the same symbol properties. Editing U1's properties affects both units. The `edit_properties.py` script handles this by finding all symbol blocks with the same reference.
+A dual op-amp (e.g., LM358) has one reference (U1) but two units (U1A, U1B). In KiCad, both units share the same symbol properties. Editing U1's properties affects both units. The `edit_properties.py` script handles this by finding all symbol blocks with the same reference. It writes nothing when those symbols are different parts: their Values differ, one unit number is placed from different library symbols, or an unannotated name (`U?`) covers different library symbols. A name left in the file by an earlier annotation counts too.
 
 ### Hierarchical Schematics
 

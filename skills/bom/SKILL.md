@@ -90,7 +90,7 @@ Re-sync after writing new MPNs (Step 5) — the scripts are idempotent. Then bac
 python3 <skill-path>/scripts/sync_datasheet_urls.py path/to/schematic.kicad_sch --recursive
 ```
 
-This reads `datasheets/manifest.json` (legacy name `index.json` still supported) and writes discovered datasheet URLs into empty schematic `Datasheet` properties. Opportunistic — only fills blanks. If a schematic already has a different URL, it warns about the mismatch without overwriting (use `--overwrite` to replace). Run with `--dry-run` first to preview.
+This reads `datasheets/manifest.json` (legacy name `index.json` still supported) and writes discovered datasheet URLs into empty schematic `Datasheet` properties. Opportunistic — only fills blanks. If a schematic already has a different URL, it warns about the mismatch without overwriting (use `--overwrite` to replace). It decides per symbol, and writes nothing for a reference that names different parts in the sheet file (several unannotated `U?`, or a name left over from an earlier annotation). Run with `--dry-run` first to preview.
 
 ### Step 3: Gather Part Information
 

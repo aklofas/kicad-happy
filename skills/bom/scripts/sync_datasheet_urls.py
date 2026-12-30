@@ -7,7 +7,10 @@ and writes the discovered datasheet URLs back into the schematic's Datasheet
 properties.
 
 Opportunistic: only fills in missing/empty URLs by default. Warns about
-mismatched URLs without overwriting unless --overwrite is specified.
+mismatched URLs without overwriting unless --overwrite is specified. Each symbol
+is matched by its own part number and keeps its own URL; a reference that names
+different parts in the sheet file (several unannotated "U?", or a name left over
+from an earlier annotation) gets nothing written.
 
 Usage:
     # Preview changes (dry run)
@@ -38,11 +41,13 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).parent))
 from bom_fields import _canonical_for, _pick_mpn_from_props, _symbol_slots
 from distributor_core.manifest import load_index
-from edit_properties import apply_updates
+from edit_properties import (different_parts, different_parts_message, shown_symbols,
+                             symbols_behind, write_targets)
 from kicad_core.fields import symbol_field_map
 from kicad_core.sexp import unescape_quoted
 from kicad_sexp import (atomic_write_text, block_references, collect_schematic_files,
-                        iter_placed_symbol_blocks, kicad_lock_path, reference_property, resolve_project)
+                        iter_placed_symbol_blocks, kicad_lock_path, read_sheet_text,
+                        reference_property, resolve_project)
 
 
 # ---------------------------------------------------------------------------
@@ -86,11 +91,13 @@ _PROP_RE = re.compile(r'\(property\s+(?:private\s+)?"((?:[^"\\]|\\.)*)"\s+"((?:[
 
 def extract_ref_datasheets(text: str) -> dict[str, str]:
     """Extract {reference: datasheet_url} from placed symbols in a schematic."""
-    return {ref: sym["datasheet"] for ref, sym in extract_symbols(text).items()}
+    return {ref: syms[-1]["datasheet"] for ref, syms in extract_symbols(text).items()}
 
 
-def extract_symbols(text: str, project_name: str | None = None) -> dict[str, dict]:
-    """Extract {reference: {"datasheet": url, "keys": [manifest keys]}} from placed symbols.
+def extract_symbols(text: str, project_name: str | None = None) -> dict[str, list[dict]]:
+    """Extract {reference: [{"span": (start, end), "datasheet": url, "keys": [manifest keys]}]}
+    from placed symbols, one entry per symbol: units, and parts not annotated yet, share a
+    reference.
 
     Keys are the symbol's own part identities in match order: MPN values, then
     distributor and supplier-slot part numbers, then Value only when the symbol
@@ -98,7 +105,7 @@ def extract_symbols(text: str, project_name: str | None = None) -> dict[str, dic
     """
     result = {}
 
-    for _sym_start, _sym_end, block in iter_placed_symbol_blocks(text):
+    for sym_start, sym_end, block in iter_placed_symbol_blocks(text):
         props = symbol_field_map((unescape_quoted(k), unescape_quoted(v)) for k, v in _PROP_RE.findall(block))
         ref = reference_property(block)
         if ref is None or ref.startswith("#"):
@@ -120,7 +127,8 @@ def extract_symbols(text: str, project_name: str | None = None) -> dict[str, dic
             add(value)
         if not keys:
             add(props.get("Value", ""))
-        result[ref] = {"datasheet": props.get("Datasheet", ""), "keys": keys}
+        result.setdefault(ref, []).append({"span": (sym_start, sym_end),
+                                           "datasheet": props.get("Datasheet", ""), "keys": keys})
 
     return result
 
@@ -214,10 +222,11 @@ def sync_datasheet_urls(
     total_filled = 0
     total_skipped = 0
     total_already_correct = 0
-    total_mismatched = 0
     total_overwritten = 0
     mismatches = []
+    mismatch_actions = []    # what became of each entry of mismatches
     fills = []
+    refused = False
     files_modified = 0
 
     write_root = schematic_path.parent
@@ -225,7 +234,7 @@ def sync_datasheet_urls(
     if root_project is None and schematic_path.with_suffix(".kicad_pro").is_file():
         root_project = schematic_path.stem    # a root sheet that places no symbol itself
     for sch_file in sch_files:
-        text = sch_file.read_text(encoding="utf-8")
+        text = read_sheet_text(sch_file)
         project, projects = resolve_project(sch_file, text)
         if root_project in projects:
             # a sheet of the root's project, even with another project's file beside it
@@ -236,61 +245,83 @@ def sync_datasheet_urls(
                   f"Run this on the project's root schematic.", file=sys.stderr)
             continue
         current = extract_symbols(text, project)
-        ref_url_map = {}
+        shown = shown_symbols(text, project)
+        targets = {}    # what to write (edit_properties.write_targets)
+        part_keys = {}    # span -> manifest key
+        replaced = []    # positions in mismatches
 
-        updates = {}
-        for ref, sym in current.items():
-            current_ds = sym["datasheet"]
-            info = next((key_url_map[k] for k in sym["keys"] if k in key_url_map), None)
-            if info is None:
-                total_skipped += 1
+        for ref, symbols in current.items():
+            wanted = {}
+            differing = []
+            for sym in symbols:
+                current_ds = sym["datasheet"]
+                info = next((key_url_map[k] for k in sym["keys"] if k in key_url_map), None)
+                if info is None:
+                    total_skipped += 1
+                    continue
+                new_url = info["url"]
+                if not is_empty_datasheet(current_ds):
+                    if urls_match(current_ds, new_url):
+                        total_already_correct += 1
+                        continue
+                    # Mismatch — current URL differs from manifest URL
+                    mismatches.append({
+                        "reference": ref,
+                        "mpn": info["mpn"],
+                        "current": current_ds,
+                        "index": new_url,
+                        "source": info["source"],
+                        "file": sch_file.name,
+                    })
+                    if not overwrite:
+                        mismatch_actions.append("kept existing (use --overwrite to replace)")
+                        continue
+                    mismatch_actions.append("not written")
+                    differing.append(len(mismatches) - 1)
+                wanted[sym["span"]] = new_url
+                part_keys[sym["span"]] = info["mpn"]
+            if not wanted:
                 continue
-            ref_url_map[ref] = info
-            new_url = info["url"]
+            parts = different_parts(text, symbols_behind(shown, ref), ref, project)
+            if parts:
+                refused = True
+                print(f"Warning: [{sch_file.name}] {different_parts_message(ref, parts)}",
+                      file=sys.stderr)
+                continue
+            replaced += differing
+            for span, new_url in wanted.items():
+                targets[span] = {"keys": [ref], "props": {"Datasheet": [(ref, new_url)]}, "refs": [ref]}
 
-            if is_empty_datasheet(current_ds):
-                # Fill in the missing URL
-                updates[ref] = {"Datasheet": new_url}
+        if not targets:
+            continue
+        if write_root != sch_file.parent and write_root not in sch_file.parents:
+            refused = True
+            print(f"Warning: {sch_file} is outside {write_root}; not written", file=sys.stderr)
+            continue
+
+        targets = dict(sorted(targets.items()))
+        modified_text, change_log = write_targets(text, targets, dry_run)
+        # one field per target; writes are logged last to first
+        for span, entry in zip(targets, change_log if dry_run else reversed(change_log), strict=True):
+            ref, new_url, mpn = entry["reference"], entry["new_value"], part_keys[span]
+            fill = entry["action"] in ("added", "would_insert") or is_empty_datasheet(entry["old_value"])
+            if fill:
                 fills.append({
                     "reference": ref,
-                    "mpn": info["mpn"],
+                    "mpn": mpn,
                     "url": new_url,
                     "file": sch_file.name,
                 })
                 total_filled += 1
-            elif urls_match(current_ds, new_url):
-                total_already_correct += 1
             else:
-                # Mismatch — current URL differs from manifest URL
-                mismatches.append({
-                    "reference": ref,
-                    "mpn": info["mpn"],
-                    "current": current_ds,
-                    "index": new_url,
-                    "source": info["source"],
-                    "file": sch_file.name,
-                })
-                total_mismatched += 1
-                if overwrite:
-                    updates[ref] = {"Datasheet": new_url}
-                    total_overwritten += 1
+                total_overwritten += 1
+            if dry_run:
+                print(f"  [{sch_file.name}] {ref} ({mpn}): "
+                      f"would {'fill' if fill else 'overwrite'} Datasheet", file=sys.stderr)
+        for n in replaced:
+            mismatch_actions[n] = "would overwrite" if dry_run else "OVERWRITTEN"
 
-        if not updates:
-            continue
-
-        if dry_run:
-            for ref, props in sorted(updates.items()):
-                info = ref_url_map[ref]
-                action = "overwrite" if ref in [m["reference"] for m in mismatches] else "fill"
-                print(f"  [{sch_file.name}] {ref} ({info['mpn']}): "
-                      f"would {action} Datasheet", file=sys.stderr)
-        else:
-            if write_root != sch_file.parent and write_root not in sch_file.parents:
-                print(f"Warning: {sch_file} is outside {write_root}; not written",
-                      file=sys.stderr)
-                continue
-            modified_text, change_log = apply_updates(text, updates, project_name=project)
-
+        if not dry_run:
             # Backup if requested
             if backup:
                 from datetime import datetime
@@ -300,7 +331,7 @@ def sync_datasheet_urls(
                 shutil.copy2(sch_file, backup_path)
                 print(f"  Backup: {backup_path}", file=sys.stderr)
 
-            atomic_write_text(sch_file, modified_text)
+            atomic_write_text(sch_file, modified_text, newline="")
             files_modified += 1
 
     # Report fills
@@ -314,11 +345,7 @@ def sync_datasheet_urls(
     # Report mismatches
     if mismatches:
         print(f"\nMismatched datasheet URLs ({len(mismatches)}):", file=sys.stderr)
-        for m in mismatches:
-            if overwrite:
-                action = "OVERWRITTEN" if not dry_run else "would overwrite"
-            else:
-                action = "kept existing (use --overwrite to replace)"
+        for m, action in zip(mismatches, mismatch_actions):
             print(f"  {m['reference']} ({m['mpn']}) [{m['file']}]:", file=sys.stderr)
             print(f"    Schematic: {m['current']}", file=sys.stderr)
             print(f"    Index:     {m['index']} (from {m['source']})", file=sys.stderr)
@@ -328,7 +355,7 @@ def sync_datasheet_urls(
     summary = {
         "filled": total_filled,
         "already_correct": total_already_correct,
-        "mismatched": total_mismatched,
+        "mismatched": len(mismatches),
         "overwritten": total_overwritten,
         "skipped_no_index_entry": total_skipped,
         "files_modified": files_modified if not dry_run else 0,
@@ -344,7 +371,7 @@ def sync_datasheet_urls(
             print(f"\nDone: {changes} Datasheet properties updated across "
                   f"{files_modified} file(s).", file=sys.stderr)
         else:
-            print("\nNo changes needed.", file=sys.stderr)
+            print("\nNothing written." if refused else "\nNo changes needed.", file=sys.stderr)
 
     if total_already_correct:
         print(f"Already correct: {total_already_correct}", file=sys.stderr)

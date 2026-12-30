@@ -45,7 +45,7 @@ class PrivatePropertyTest(unittest.TestCase):
 
     def test_sync_reads_private_mpn(self):
         t = sheet('\t\t(property private "MPN" "ABC" (at 0 0 0))\n')
-        self.assertEqual(sync_datasheet_urls.extract_symbols(t)["R1"]["keys"][0], "ABC")
+        self.assertEqual(sync_datasheet_urls.extract_symbols(t)["R1"][0]["keys"][0], "ABC")
 
 
 class EscapedTextTest(unittest.TestCase):
