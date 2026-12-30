@@ -1298,6 +1298,57 @@ _SWITCH_CONTROL_PINS = (
 )
 
 
+# Parts whose inputs take a voltage above their own supply, up to the recommended maximum input
+# voltage (VI) in the maker's data sheet. The numbers listed are those whose own sheet was read; a
+# longer or another number does not match. One sheet per family, the others give the same VI:
+#   74LVC / 74LVCH, 5.5 V: TI SN74LVC245A, SCAS218Y, Recommended Operating Conditions; 7.3.5 "input
+#     voltages larger than the supply voltage". An active output is limited to VCC + 0.5 V.
+#   74AHC, 5.5 V: TI SN74AHC125, SCLS256O, 5.3. Not the 74AHC245 (TI SCLS230N): only its OE and DIR
+#     take 5.5 V, A and B stay within VCC + 0.5 V.
+#   74VHC, 5.5 V: onsemi MC74VHC125/D. 74LVX, 5.5 V: onsemi MC74LVX125/D. Not their 245: a
+#     parasitic diode joins bus and VCC, so it "cannot be used to interface" 5 V to 3 V systems
+#     directly (onsemi MC74VHC245/D, MC74LVX245/D, p. 1).
+#   74LV-A, 5.5 V: TI SN74LV125A, SCES124O, Recommended Operating Conditions.
+#   74LVT / 74LVTH, 5.5 V: TI SN74LVTH245A, SCBS130T, Recommended Operating Conditions.
+#   74HC4049 / 74HC4050, 15 V: TI CD74HC4050, SCHS205I, "DC Input Voltage, VI". CD4049UB / CD4050B:
+#     TI SCHS046L, p. 1, the input high level "can exceed the VCC supply voltage", input current
+#     given at 18 V (8.2.2, on the CD4049UB, contradicts p. 1); MC14049B / MC14050B: onsemi
+#     MC14049B/D, input voltage to 18 V, "VIN can exceed VDD". A bare 4050 can be any of them.
+#   XC9500XL, 5.5 V: AMD DS054 v2.5, "5V Tolerant I/Os" (with VCCINT present), DS055 to DS058, VIN.
+#   XCR3000XL, 5.5 V: AMD DS012 v2.5, "5V tolerant when the device is powered", VI.
+_INPUT_LIMITS = (
+    (re.compile(
+        r'74LVC(?:1G(?:0[0267]|U?04|08(?:32)?|1[014789]|3[24]|5[78]|74|79|80|86|9[789]|12[56]|132|139|175|240|332|37[34])'
+        r'|2G(?:0[02678]|U?04|1[47]|3[24]|74|79|80|86|12[56]|132|157|24[01])|3G(?:0[467]|1[47]|34)'
+        r'|0[02678]|U?04|1[014]|32|74|86|112|12[56]|13[289]|157|24[045]|25[78]|273|37[34]|54[013]|57[34]|59[45]'
+        r'|646|652|82[1378]|841|861|1624[45])A?(?!\d)'
+        r'|74LVCH(?:24[45]|1624[45]|1637[34])A?(?!\d)', re.I), 5.5),
+    (re.compile(
+        r'74AHC(?:1G(?:0[028]|U?04|14|32|86|12[56])|0[0258]|U?04|14|32|74|86|12[56]|13[289]|15[78]|174|24[04]|273|367'
+        r'|37[34]|54[01]|57[34]|59[45]|1624[04]|1637[34]|1654[01])(?!\d)', re.I), 5.5),
+    (re.compile(
+        r'74VHC(?:1G(?:0[0248]|14|32|86|12[56])|0[0248]|14|32|74|86|12[56]|13[289]|157|24[04]|37[34]|54[01]|57[34]|595)'
+        r'(?!\d)|74LVX(?:0[048]|14|32|74|125|244|373|57[34])(?!\d)', re.I), 5.5),
+    (re.compile(
+        r'74LV(?:0[025678]|U?04|1[014]|2[017]|32|74|86|12[56]|13[289]|157|16[13456]|17[45]|24[045]|273|367|37[34]|393'
+        r'|54[01]|57[34]|59[45])A', re.I), 5.5),
+    (re.compile(
+        r'74LVT(?:125|24[045]|1624[45])[AB]?(?!\d)'
+        r'|74LVTH(?:125|24[045]|273|37[34]|54[01]|57[34]|1624[45]|1637[34])A?(?!\d)', re.I), 5.5),
+    (re.compile(r'74HC40(?:49|50)(?!\d)|(?<![A-Z0-9])(?:CD40|MC140)(?:49|50)(?!\d)', re.I), 15.0),
+)
+_INPUT_LIMIT_4000_BARE = re.compile(r'40(?:49|50)(?:U?B)?$', re.I)
+_CPLD_INPUT_LIMIT = re.compile(r'XC95(?:36|72|144|288)XL|XCR3(?:032|064|128|256|384|512)XL', re.I)
+# ispMACH 4000V / B / C / Z / ZE: 5.5 V only in an I/O bank whose VCCO is 3.0 to 3.6 V (Lattice
+# ispMACH 4000V/B/C/Z Family Data Sheet, Absolute Maximum Ratings and DC Electrical Characteristics
+# note 2; ispMACH 4000ZE Family Data Sheet). On at most 64 I/Os of a device; that is not counted.
+_CPLD_INPUT_LIMIT_AT_3V3 = re.compile(r'(?<![A-Z0-9])LC4(?:032|064|128|256|384|512)(?:V|B|C|Z)', re.I)
+_LOGIC_NUMBER = re.compile(r'74[A-Z]*\d|40(?:49|50)|LC4\d|XC95\d|XCR3\d', re.I)
+# Data pins of a logic part, for symbols that do not type them input: A, 1A, 2A1, B7, D0, C.
+_LOGIC_DATA_PIN = re.compile(r'\d?[ABCD]\d*')
+_LOGIC_OUTPUT_PIN = re.compile(r'\d?O\d+')
+
+
 def _interpolate(points: tuple, v: float) -> float:
     """*v* read off the piecewise-linear *points* ``((v, t), ...)``, held at the end values
     outside them."""
@@ -1345,6 +1396,41 @@ def _switch_control_pin(ctx: AnalysisContext, ref: str, pin: str | None) -> bool
                     and sibling.fullmatch(_bare_pin_name(q.get('pin_name')))):
                 return False
     return True
+
+
+def _part_input_limit(name: str, lib: str, levels: tuple[float, ...]) -> tuple[float | None, bool]:
+    """``(limit, is a CPLD)`` for the part *name*: the voltage its inputs take whatever its supply."""
+    if _CPLD_INPUT_LIMIT.search(name):
+        return 5.5, True
+    if _CPLD_INPUT_LIMIT_AT_3V3.search(name):
+        return (5.5 if all(3.0 <= v <= 3.6 for v in levels) else None), True
+    nick = lib.split(':')[0].lower() if ':' in lib else ''
+    if (not nick or nick.startswith('4xxx')) and _INPUT_LIMIT_4000_BARE.match(name.strip()):
+        return 15.0, False
+    return next((v for family, v in _INPUT_LIMITS if family.search(name)), None), False
+
+
+def _tolerates(ctx: AnalysisContext, p: dict, v: float) -> bool:
+    """Whether endpoint *p* is an input that its data sheet lets go to *v*, above its own supply.
+    The Value names the part, else the MPN, else the symbol; an MPN of another logic part speaks
+    against it. A pin that is or may be an output is not covered."""
+    comp = ctx.comp_lookup.get(p['ref'], {})
+    lib, mpn = comp.get('lib_id') or '', comp.get('mpn') or ''
+    name = comp.get('value') or mpn or symbol_name(lib)
+    limit, cpld = _part_input_limit(name, lib, p['levels'])
+    if limit is None or v > limit:
+        return False
+    if _LOGIC_NUMBER.search(mpn) and _part_input_limit(mpn, '', p['levels'])[0] is None:
+        return False
+    pin, kind = _compact_pin_name(p.get('pin')), p.get('pin_type')
+    if kind in ('output', 'open_collector', 'open_emitter'):
+        return False
+    if cpld:
+        return pin != 'TDO'
+    if _OUTPUT_PIN_NAME.fullmatch(pin) or _LOGIC_OUTPUT_PIN.fullmatch(pin):
+        return False
+    return (kind == 'input' or _LOGIC_DATA_PIN.fullmatch(pin) is not None
+            or _INPUT_PIN_NAME.fullmatch(pin) is not None or _OUTPUT_ENABLE_PIN.fullmatch(pin) is not None)
 
 
 def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | None = None,
@@ -1520,9 +1606,10 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
 
         # An open-drain output only pulls the net low: it is never the input that a
         # higher domain overdrives. A push-pull output reads nothing either, but a pull-up to a
-        # rail above its supply does reach its pin.
+        # rail above its supply does reach its pin. An input rated for the voltage is not overdriven.
         readers = [p['voltage'] for p in ic_pins_on_net if p not in od
-                   and (not _is_output_only(ctx, p) or cannot_drive(p) or (v_pu or 0) > p['voltage'])]
+                   and (not _is_output_only(ctx, p) or cannot_drive(p) or (v_pu or 0) > p['voltage'])
+                   and not (p['voltage'] < v_max and _tolerates(ctx, p, max(v_max, v_pu or 0)))]
         if not readers or min(readers) >= v_max:
             # Nothing is overdriven, but an input in a higher domain is under-driven when the
             # drive is below its family's VIH. On an analog switch only the control inputs

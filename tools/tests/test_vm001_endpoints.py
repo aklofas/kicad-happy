@@ -655,5 +655,119 @@ class SupplyEnableAndBankReaders(unittest.TestCase):
         self.assertEqual(vm001(parts_ctx([stm32(), part])), [])
 
 
+class TolerantInputs(unittest.TestCase):
+    """An input that its data sheet rates above its own supply is not overdriven up to that rating."""
+
+    ERROR = "Net SIG: {}V / {}V domain crossing without level shifter"
+
+    def net(self, value, pin="A1", kind="input", drive="+5V", supply="+3V3", pull=None, peers=(), **part):
+        """The findings on SIG: an output of U1 at *drive* into *pin* of U3 (*value*) at *supply*."""
+        comps = [ic("U1", "LOGIC"), {**ic("U3", value), **part}, *(ic(r, v) for r, v, *_ in peers)]
+        nets = {drive: [("U1", "1", "VCC", "power_in")], "GND": [("U1", "2", "GND", "power_in")],
+                "SIG": [("U1", "3", "OUT", "output"), ("U3", "3", pin, kind)]}
+        nets.setdefault(supply, []).append(("U3", "1", "VCC", "power_in"))
+        for r, _, rail, name, t in peers:
+            nets.setdefault(rail, []).append((r, "1", "VCC", "power_in"))
+            nets["SIG"].append((r, "3", name, t))
+        if pull:
+            comps.append(res("R1"))
+            nets["SIG"].append(("R1", "1", "~", "passive"))
+            nets.setdefault(pull, []).append(("R1", "2", "~", "passive"))
+        return vm001(ctx_of(comps, nets, {n for n in nets if n != "SIG"}))
+
+    def assertCrossing(self, found, high, low):
+        self.assertEqual([(f["severity"], f["summary"]) for f in found], [("error", self.ERROR.format(high, low))])
+
+    def test_5v_into_a_rated_logic_family(self):
+        for value in ("74LVC245", "74LVC1G08GM", "74LVC2G126", "74LVCH245APW", "74LVC06ABQ", "74LVC1G0832",
+                      "74AHC125D", "SN74AHC1G125DBVR", "74AHC1GU04GW,125", "74VHC541", "MC74VHC1G14", "74LVX32MTCX",
+                      "74LV125AN", "SN74LV245APWR", "SN74LVTH245APWR", "SN74LVT125", "74HC4050D", "CD74HC4050PWR",
+                      "CD4050BDR", "CD4049UBE", "MC14050BCP", "4050"):
+            with self.subTest(value=value):
+                self.assertEqual(self.net(value), [])
+
+    def test_5v_into_a_part_that_is_not_rated_for_it(self):
+        for value in ("74HC125", "74HCT125", "74LV125", "74LV125D", "74LVC161", "74LVC1G3157", "74LVC1G66",
+                      "74LVC4066D", "74LVC21", "74LVC2457", "74LVC1G079", "74AHCT125", "74AHC245", "74AHC4066", "74VHC245",
+                      "74VHC4053AFT", "74LVX245", "74ALVC16245", "SN74LV1T34", "SN74LV4051A", "74LVTH2952",
+                      "EPM3064ALC44", "XC9572-PC44", "XC9536XV", "XC2C256", "HEF4050B", "LM4050", "4050A", "40501",
+                      "CD40500", "74HCT4050", "LVC Breakout", "MCU3V3"):
+            with self.subTest(value=value):
+                self.assertCrossing(self.net(value), "5.0", "3.3")
+
+    def test_bare_4050_needs_a_logic_library_or_none(self):
+        self.assertEqual(self.net("4050", lib_id="4xxx:4050"), [])
+        self.assertCrossing(self.net("4050", lib_id="Reference_Voltage:LM4050"), "5.0", "3.3")
+
+    def test_mpn_or_symbol_names_a_part_without_a_value(self):
+        self.assertEqual(self.net("", mpn="74LVC125APW"), [])
+        self.assertEqual(self.net("", lib_id="74xx:74LVC125"), [])
+
+    def test_mpn_of_another_logic_part_speaks_against_the_value(self):
+        self.assertCrossing(self.net("74LVC245", mpn="SN74HC245N"), "5.0", "3.3")
+        self.assertEqual(self.net("74LVC245", mpn="74LVC245APW"), [])
+
+    def test_rating_does_not_depend_on_the_supply(self):
+        self.assertEqual(self.net("74LVC1G08", drive="+3V3", supply="+1V8"), [])
+
+    def test_above_the_rating_is_still_an_error(self):
+        for value, drive in (("74LVC245", "+6V"), ("74AHC125", "+12V"), ("XC9572XL", "+6V"), ("CD4050B", "+24V")):
+            with self.subTest(value=value):
+                self.assertCrossing(self.net(value, drive=drive), f"{float(drive[1:-1])}", "3.3")
+        self.assertEqual(self.net("CD4050B", drive="+12V"), [])
+
+    def test_pull_up_above_the_rating_is_still_an_error(self):
+        self.assertEqual(self.net("74LVC245", pull="+5V"), [])
+        self.assertCrossing(self.net("74LVC245", pull="+12V"), "5.0", "3.3")
+
+    def test_pin_types_that_can_read(self):
+        for pin, kind in (("A0", "tri_state"), ("B7", "tri_state"), ("2A", "bidirectional"), ("D", "passive"),
+                          ("~{OE}", "bidirectional"), ("CLK", "passive"), ("", "input")):
+            with self.subTest(pin=pin, kind=kind):
+                self.assertEqual(self.net("74LVC245", pin=pin, kind=kind), [])
+
+    def test_output_pulled_above_its_supply_is_still_an_error(self):
+        for value in ("74LVC125", "74AHC125", "CD4050B"):
+            for pin, kind in (("Y", "output"), ("1Y", "tri_state"), ("Q0", "bidirectional"), ("Y", "input"),
+                              ("O3", "tri_state"), ("", "tri_state"), ("~", "passive")):
+                with self.subTest(value=value, pin=pin, kind=kind):
+                    self.assertCrossing(self.net(value, pin=pin, kind=kind, pull="+5V"), "5.0", "3.3")
+
+    def test_another_input_on_the_net_is_still_overdriven(self):
+        found = self.net("74LVC245", peers=[("U4", "MCU3V3", "+3V3", "PA0", "input")])
+        self.assertCrossing(found, "5.0", "3.3")
+
+    def test_a_rated_part_at_5v_still_overdrives_a_3v3_input(self):
+        self.assertCrossing(self.net("MCU3V3", drive="+5V",
+                                     peers=[("U4", "74AHC125", "+5V", "Y", "output")]), "5.0", "3.3")
+
+    def test_weak_drive_into_a_rated_input_is_still_a_warning(self):
+        for value in ("74LVC245", "74AHC125", "CD4050B"):
+            with self.subTest(value=value):
+                (f,) = self.net(value, drive="+3V3", supply="+5V")
+                self.assertEqual((f["severity"], f["summary"]), ("warning", self.ERROR.format("5.0", "3.3")))
+
+    def test_cpld_with_5v_tolerant_pins(self):
+        for value in ("XC9572XL-VQ64", "XC95288XL-10TQG144C", "XCR3032XL-VQ44", "LC4032V-75TN48C", "LC4256ZE-XXTN100"):
+            for pin, kind in (("IO3", "bidirectional"), ("A12", "passive"), ("GCK1", "input")):
+                with self.subTest(value=value, pin=pin):
+                    self.assertEqual(self.net(value, pin=pin, kind=kind), [])
+
+    def test_cpld_outputs_are_not_covered(self):
+        for pin, kind in (("TDO", "passive"), ("IO3", "output")):
+            with self.subTest(pin=pin):
+                self.assertCrossing(self.net("XC9572XL-VQ64", pin=pin, kind=kind, pull="+5V"), "5.0", "3.3")
+
+    def test_ispmach_4000_needs_a_3v3_bank(self):
+        for supply, level in (("+2V5", "2.5"), ("+1V8", "1.8")):
+            with self.subTest(supply=supply):
+                self.assertCrossing(self.net("LC4256ZE", pin="A12", kind="passive", supply=supply), "5.0", level)
+        two_banks = ctx_of([ic("U1", "LOGIC"), ic("U3", "LC4256ZE")], {
+            "+5V": [("U1", "1", "VCC", "power_in")], "+3V3": [("U3", "1", "VCCO0", "power_in")],
+            "+1V8": [("U3", "2", "VCCO1", "power_in")],
+            "SIG": [("U1", "3", "OUT", "output"), ("U3", "3", "A12", "passive")]}, {"+5V", "+3V3", "+1V8"})
+        self.assertEqual([f["severity"] for f in vm001(two_banks)], ["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
