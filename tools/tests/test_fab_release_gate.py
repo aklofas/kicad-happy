@@ -262,8 +262,22 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(c["status"], "pass")
         self.assertNotIn("All nets routed", c["message"])
         self.assertIn("--full", c["message"])
+        self.assertIn("(2 nets have pads)", c["message"])
         c = gate.check_routing(dict(PASS_PCB, connectivity_graph={}))[0]
-        self.assertIn("All nets routed (2/2)", c["message"])
+        self.assertEqual(c["message"],
+                         "Every net with two or more pads is routed (2 nets have pads)")
+
+    def test_pass_wording_does_not_count_single_pad_nets_as_routed(self):
+        from pcb.routing import analyze_connectivity
+        fps = [{"reference": "R1", "pads": [{"number": "1", "net_number": 1},
+                                            {"number": "2", "net_number": 2}]},
+               {"reference": "R2", "pads": [{"number": "1", "net_number": 1}]}]
+        conn = analyze_connectivity(fps, {"segments": [{"net": 1}]}, {}, {1: "A", 2: "B"})
+        self.assertEqual((conn["total_nets_with_pads"], conn["routed_nets"]), (2, 1))
+        c = gate.check_routing({"connectivity": conn, "connectivity_graph": {}})[0]
+        self.assertEqual(c["status"], "pass")
+        self.assertNotIn("2/2", c["message"])
+        self.assertNotIn("All nets", c["message"])
 
 
 class ConsistencyCountTest(unittest.TestCase):

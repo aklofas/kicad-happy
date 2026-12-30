@@ -2619,6 +2619,13 @@ def analyze_assembly_complexity(components: list[dict]) -> dict:
         if any(k in fp_lower for k in ("tht", "through_hole", "dip", "to-220", "to-92")):
             return ("THT", "easy")
 
+        # Header, socket strip and terminal block footprints are through-hole
+        # unless the name says surface mount or board edge contacts
+        if (re.search(r"pin_?header|pin_?socket|terminal_?block", fp_lower)
+                and not re.search(r"smd|smt|surface|gold_?finger|(?<![a-z])edge(?![a-z])",
+                                  fp_lower)):
+            return ("THT", "easy")
+
         # Check SMD passive packages
         m = re.search(r'(\d{4,5})_\d{4,5}Metric', footprint)
         if m:
@@ -2692,10 +2699,10 @@ def analyze_assembly_complexity(components: list[dict]) -> dict:
     score += (difficulty_counts["hard"] / total) * 80
     score += (difficulty_counts["medium"] / total) * 40
     score += (difficulty_counts["easy"] / total) * 10
-    # Unique footprint penalty
-    unique_fps = len(package_breakdown)
-    if unique_fps > 15:
-        score += min(20, (unique_fps - 15) * 2)
+    # Package variety penalty
+    package_classes = len(package_breakdown)
+    if package_classes > 15:
+        score += min(20, (package_classes - 15) * 2)
     score = min(100, round(score))
 
     result: dict = {
@@ -2705,7 +2712,7 @@ def analyze_assembly_complexity(components: list[dict]) -> dict:
         "complexity_score": score,
         "difficulty_breakdown": difficulty_counts,
         "package_breakdown": dict(sorted(package_breakdown.items(), key=lambda x: -x[1])),
-        "unique_footprints": unique_fps,
+        "unique_footprints": len({c["footprint"] for c in real if c.get("footprint")}),
     }
     if fine_pitch_components:
         result["fine_pitch_components"] = fine_pitch_components

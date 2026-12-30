@@ -61,9 +61,9 @@ def check_routing(pcb: Dict) -> List[Dict]:
 
     if complete or unrouted == 0:
         if "connectivity_graph" in pcb:
-            msg = f"All nets routed ({total}/{total})"
+            msg = f"Every net with two or more pads is routed ({total} nets have pads)"
         else:
-            msg = (f"Every multi-pad net has copper ({total} nets); run "
+            msg = (f"Every multi-pad net has copper ({total} nets have pads); run "
                    "analyze_pcb.py --full to check each pad is connected")
         return [_check("routing", "routing_completeness", "pass", msg)]
 

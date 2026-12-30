@@ -64,7 +64,7 @@ The agent reads the analysis JSON and datasheets together, then:
 
 - **Verifies the analysis data.** Spot-checks component counts against the raw schematic, traces critical nets pin-by-pin, confirms the analyzer's pin-to-net mapping for ICs.
 - **Validates against datasheets.** Checks feedback divider Vout against the regulator's actual Vref. Verifies filter cutoff frequencies match the application note. Confirms current sense resistor power dissipation is within rating.
-- **Cross-references schematic to PCB.** Component counts match? All nets routed? Thermal vias adequate for power components? Decoupling caps placed close to IC supply pins?
+- **Cross-references schematic to PCB.** Component counts match? Every net with two or more pads routed? Thermal vias adequate for power components? Decoupling caps placed close to IC supply pins?
 - **Checks fabrication files.** Gerber layers complete? Drill files present? Coordinate alignment consistent? Zip archives up-to-date?
 - **Writes the review.** Structured report with findings categorized by severity (`error` / `warning` / `info`), power tree visualization, signal analysis walkthrough, and DFM assessment.
 

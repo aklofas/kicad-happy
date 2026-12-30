@@ -234,7 +234,7 @@ The distributor skills answer part searches like this one with live price and st
 ```
 Fabrication Release Gate — 8 check categories
 
-  Routing completeness     ✓ PASS  All 240 nets routed
+  Routing completeness     ✓ PASS  Every net with two or more pads is routed (240 nets have pads)
   BOM readiness            ⚠ WARN  3 components missing MPN
   DFM compliance           ✓ PASS  Standard fab tier, no active DFM warnings
   Documentation            ✓ PASS  Revision, board name and reference designators on silkscreen
