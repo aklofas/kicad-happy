@@ -5187,16 +5187,30 @@ def _ic_supply_pin(pin: dict, comp_type: str | None = None) -> bool:
                                                  and comp_type == "ic")
 
 
+# Pins that a resistor to ground programs: a current limit, a charge current, a frequency, a mode.
+_PROGRAM_PIN = re.compile(r"I_?LIM(IT)?\d?|ILM|[IR]?_?SET\d?|IPROG|F_?OSC|RT(/CLK)?|FREQ(_SYNC)?"
+                          r"|MODE\d?(/SYNC)?|TMR")
+
+
 def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> bool:
-    # Only resistors, capacitors and IC inputs on the net, a resistor of at least 1 kohm to a
-    # rail and one to ground: a bias or reference tap (a 2V5 midpoint), not a supply rail.
-    to_rail = to_ground = False
+    # Only resistors, capacitors, test points and IC inputs on the net, a resistor of at least
+    # 1 kohm to a rail and one to ground: a bias or reference tap (a 2V5 midpoint), not a supply
+    # rail. Nor is a net with a resistor to ground whose only IC pins are program pins, unless a
+    # power symbol names it: there the pin is strapped to a rail.
+    to_rail = to_ground = program = strapped = False
     for p in net_info.get("pins", []):
         ref = p.get("component") or ""
         if ref.startswith("#"):
+            strapped = True
             continue
         kind = (ctx.comp_lookup.get(ref) or {}).get("type")
+        if kind == "test_point":
+            continue
+        if kind == "ic" and _PROGRAM_PIN.fullmatch(str(p.get("pin_name") or "").upper()):
+            program = True
+            continue
         if kind == "ic" and str(p.get("pin_type") or "").split("+")[0] == "input":
+            strapped = True
             continue
         if kind not in ("resistor", "capacitor"):
             return False
@@ -5204,7 +5218,8 @@ def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> boo
             n1, n2 = ctx.get_two_pin_nets(ref)
             # A potentiometer's pins 1 and 2, or a duplicated reference whose pins sit on
             # another sheet's nets, say nothing about where this net's resistor leads.
-            if len(ctx.ref_pins.get(ref, {})) != 2 or net_name not in (n1, n2):
+            # Nor does a resistor with both pins on this net.
+            if len(ctx.ref_pins.get(ref, {})) != 2 or net_name not in (n1, n2) or n1 == n2:
                 continue
             far = n2 if n1 == net_name else n1
             if far and ctx.is_ground(far):
@@ -5215,7 +5230,7 @@ def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> boo
                 if ohms is None or ohms < 1000:
                     return False  # a series feed from a rail (4.7 ohm): the net is a supply
                 to_rail = True
-    return to_rail and to_ground
+    return to_ground and (to_rail or (program and not strapped))
 
 
 def _sense_node(ctx: AnalysisContext, net: str, ref: str) -> bool:

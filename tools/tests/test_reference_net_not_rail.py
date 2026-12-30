@@ -128,5 +128,79 @@ class SenseNode(unittest.TestCase):
         self.assertNotIn("+5VBUS", rs)
 
 
+class TapParts(unittest.TestCase):
+    """Which parts may sit on a tap or set point, by RS-001 and by the missing-decoupling note."""
+    COMPS = _COMPS + [_part("TP1", "test_point", "TestPoint"), _part("U2", "ic", "TPS25210"),
+                      _part("U3", "ic", "BUCK"), _part("C1", "capacitor", "100n")]
+    TO_GROUND = ("R2", "1", "~", "passive")
+
+    def _reported(self, net, pins, *far):
+        """(RS-001 on *net*, *net* listed as a rail without capacitors); *far* adds pins to other nets."""
+        nets = {"+5V": list(_SUPPLY["+5V"]), "GND": _SUPPLY["GND"] + [("R2", "2", "~", "passive")],
+                net: pins}
+        for name, pin in far:
+            nets.setdefault(name, []).append(pin)
+        rs, do = _run(nets, self.COMPS)
+        return net in rs, any(net in rails for rails in do.values())
+
+    def test_test_point_on_a_divider_tap(self):
+        pins = [("R1", "2", "~", "passive"), self.TO_GROUND, ("U2", "1", "EN/ULVO", "input"),
+                ("TP1", "1", "1", "passive")]
+        self.assertEqual(self._reported("3V3D_EFUSE_EN_ULVO", pins, ("+5V", ("R1", "1", "~", "passive"))),
+                         (False, False))
+
+    def test_program_pin_on_a_divider_tap(self):
+        pins = [("R1", "2", "~", "passive"), self.TO_GROUND]
+        far = ("+5V", ("R1", "1", "~", "passive"))
+        self.assertEqual(self._reported("5V_ISET", pins + [("U2", "1", "ISET", "passive")], far), (False, False))
+        self.assertEqual(self._reported("5V_ISET", pins + [("U2", "1", "IOUT", "passive")], far), (True, True))
+
+    def test_test_point_on_a_supply_rail(self):
+        pins = [("R1", "2", "~", "passive"), self.TO_GROUND, ("U2", "1", "VIN", "power_in"),
+                ("TP1", "1", "1", "passive")]
+        self.assertEqual(self._reported("+3V3", pins, ("+5V", ("R1", "1", "~", "passive"))), (True, True))
+
+    def test_resistor_to_ground_on_a_program_pin(self):
+        for net, pin, typ in (("5VDAT_EFUSE_ILM", "ILM", "input"), ("VIN_FOSC", "FOSC", "passive"),
+                              ("12V_RT", "RT", "output"), ("3V3_M2_MODE", "MODE/SYNC", "input"),
+                              ("19V_ILIMIT", "ILIMIT", "input"), ("5V0_P_SET", "SET", "input")):
+            with self.subTest(pin=pin):
+                self.assertEqual(self._reported(net, [self.TO_GROUND, ("U2", "1", pin, typ)]),
+                                 (False, False))
+
+    def test_other_pin_with_a_resistor_to_ground(self):
+        for pin in ("PWR_SAV", "RTS", "MODE_OUT", "EN"):
+            with self.subTest(pin=pin):
+                self.assertEqual(self._reported("5V_SIG", [self.TO_GROUND, ("U2", "1", pin, "input")]),
+                                 (True, True))
+
+    def test_program_pin_without_a_resistor_to_ground(self):
+        self.assertEqual(self._reported("+3V3", [("U2", "1", "MODE", "input")]), (True, True))
+        self.assertEqual(self._reported("+3V3", [("U2", "1", "MODE", "input"), ("R1", "2", "~", "passive")],
+                                        ("SIG", ("R1", "1", "~", "passive"))), (True, True))
+
+    def test_program_pin_strapped_to_a_rail(self):
+        strap = [self.TO_GROUND, ("U2", "1", "MODE", "input")]
+        for name, load in (("supply typed as a supply", ("U3", "1", "VIN", "power_in")),
+                           ("supply typed as an input", ("U3", "1", "VIN", "input")),
+                           ("power symbol", ("#PWR01", "1", "+3V3", "power_in"))):
+            with self.subTest(name):
+                self.assertEqual(self._reported("+3V3", strap + [load]), (True, True))
+
+    def test_resistor_with_both_pins_on_the_net(self):
+        loop = [("R1", "1", "~", "passive"), ("R1", "2", "~", "passive")]
+        sense = ("U2", "1", "SENSE", "input")
+        self.assertEqual(self._reported("+3V3", loop + [self.TO_GROUND, sense]), (True, True))
+
+    def test_looped_resistor_beside_a_divider(self):
+        loop = [("C1", "1", "~", "passive"), ("R3", "1", "~", "passive"), ("R3", "2", "~", "passive")]
+        pins = loop + [("R1", "2", "~", "passive"), self.TO_GROUND, ("U2", "1", "+", "input")]
+        comps = self.COMPS + [_part("R3", "resistor", "10k")]
+        rs, _ = _run({"+5V": _SUPPLY["+5V"] + [("R1", "1", "~", "passive")],
+                      "GND": _SUPPLY["GND"] + [("R2", "2", "~", "passive"), ("C1", "2", "~", "passive")],
+                      "2V5": pins}, comps)
+        self.assertNotIn("2V5", rs)
+
+
 if __name__ == "__main__":
     unittest.main()
