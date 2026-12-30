@@ -675,12 +675,12 @@ def enrich_capacitor_records(results_dict, context):
     """Add package size, ESR, dielectric, and rated voltage to all cap entries.
 
     Walks through all detection dicts recursively, finds entries with a 'farads'
-    key and a 'ref' key, and adds derived fields from the component's footprint
-    and value string.
+    key and a 'ref' key, and adds derived fields from the component's footprint,
+    value string and maker part number.
     """
     from kicad_core.passives import (extract_cap_package, estimate_cap_esr,
-                                     classify_dielectric)
-    from kicad_core.values import parse_rated_voltage
+                                     classify_dielectric, decode_capacitor_mpn)
+    from kicad_core.values import highest_rated_voltage, parse_rated_voltage
 
     def _enrich(obj):
         if isinstance(obj, dict):
@@ -697,15 +697,20 @@ def enrich_capacitor_records(results_dict, context):
                             esr = estimate_cap_esr(obj["farads"], pkg)
                             if esr is not None:
                                 obj["esr_ohm"] = esr
+                    value_str = comp.get("value", "")
+                    rv = parse_rated_voltage(value_str)
+                    mpn = comp.get("mpn", "")
+                    if rv is None and highest_rated_voltage(value_str) is not None:
+                        # The stated rating is out of the reader's range: the part number's
+                        # dielectric would be derated at a guessed voltage.
+                        mpn = ""
                     # Dielectric classification (new)
                     if "dielectric" not in obj:
-                        value_str = comp.get("value", "")
                         desc_str = comp.get("description", "")
-                        obj["dielectric"] = classify_dielectric(value_str, desc_str)
+                        obj["dielectric"] = classify_dielectric(value_str, desc_str, mpn)
                     # Rated voltage (new)
                     if "rated_voltage_V" not in obj:
-                        value_str = comp.get("value", "")
-                        rv = parse_rated_voltage(value_str)
+                        rv = rv or decode_capacitor_mpn(mpn)[1]
                         if rv is not None:
                             obj["rated_voltage_V"] = rv
             for v in obj.values():

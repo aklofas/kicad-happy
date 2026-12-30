@@ -127,15 +127,52 @@ _DC_BIAS_DERATING = {
 }
 
 
-def classify_dielectric(value_str, desc_str=''):
+# Dielectric (as classify_dielectric names it) and rated voltage by maker part number. A code
+# that is not listed leaves the whole number unread.
+_MPN_CAPACITORS = (
+    # Murata, "Part Numbering" p3-4: series, size and thickness (3), temperature
+    # characteristic (2), rated voltage (2), capacitance (3)
+    (re.compile(r'(?:GRM|GCM|GRT|GCJ|GRJ|GJM)[0-9A-Z]{3}(?P<diel>[0-9A-Z]{2})(?P<volts>[0-9A-Z]{2})[0-9R]{3}'),
+     {'5C': 'C0G', 'R6': 'X5R', 'R7': 'X7R', 'C7': 'X7R', 'C8': 'X7R'},     # C7 = X7S, C8 = X6S
+     {'0D': 2.0, '0E': 2.5, '0G': 4.0, '0J': 6.3, '1A': 10.0, '1C': 16.0, '1E': 25.0, 'YA': 35.0,
+      '1H': 50.0, '1J': 63.0, '1K': 80.0, '2A': 100.0, '2D': 200.0, '2E': 250.0, 'BB': 350.0,
+      '2W': 450.0, '2H': 500.0, '2J': 630.0, '3A': 1000.0, '3B': 1250.0, '3D': 2000.0, '3F': 3150.0}),
+    # Samsung Electro-Mechanics, MLCC catalog (December 2025) p6-7: CL, size (2), dielectric (1),
+    # capacitance (3), tolerance (1), rated voltage (1), thickness (1)
+    (re.compile(r'CL(?:02|03|05|10|21|31|32|42|43|55)(?P<diel>[A-Z])[0-9R]{3}[A-Z](?P<volts>[A-Z])[0-9A-Z]'),
+     {'A': 'X5R', 'B': 'X7R', 'C': 'C0G', 'F': 'Y5V', 'X': 'X7R', 'Y': 'X7R'},   # X = X6S, Y = X7S
+     {'S': 2.5, 'R': 4.0, 'Q': 6.3, 'P': 10.0, 'O': 16.0, 'A': 25.0, 'L': 35.0, 'B': 50.0, 'C': 100.0,
+      'D': 200.0, 'E': 250.0, 'F': 350.0, 'G': 500.0, 'H': 630.0, 'I': 1000.0, 'J': 2000.0, 'K': 3000.0}),
+    # Taiyo Yuden, MLCC catalog c_mlcc_S_e and the renaming notices of TY-COMPAS: rated voltage
+    # (1), MK, size (3), dimension tolerance (0 or 1), temperature characteristic (2), capacitance (3)
+    (re.compile(r'(?P<volts>[A-Z])MK[0-9]{3}[A-Z ]?(?P<diel>B7|BJ|C7|CG)[0-9R]{3}'),
+     {'B7': 'X7R', 'BJ': 'X5R', 'C7': 'X7R', 'CG': 'C0G'},      # C7 = X7S
+     {'A': 4.0, 'J': 6.3, 'L': 10.0, 'E': 16.0, 'T': 25.0, 'G': 35.0, 'U': 50.0, 'H': 100.0}),
+)
+
+
+def decode_capacitor_mpn(mpn):
+    """``(dielectric, rated voltage)`` that a Murata, Samsung or Taiyo Yuden ceramic capacitor's
+    part number states, or ``(None, None)``."""
+    text = (mpn or '').strip().upper()
+    for pattern, dielectrics, voltages in _MPN_CAPACITORS:
+        m = pattern.match(text)
+        if m and m['diel'] in dielectrics and m['volts'] in voltages:
+            return dielectrics[m['diel']], voltages[m['volts']]
+    return None, None
+
+
+def classify_dielectric(value_str, desc_str='', mpn=''):
     """Extract MLCC dielectric type from component value/description string.
 
-    Checks for C0G/NP0, X7R/X7S/X6S, X5R/X5S, Y5V/Z5U in that order.
+    Checks for C0G/NP0, X7R/X7S/X6S, X5R/X5S, Y5V/Z5U in that order, then the
+    maker part number.
     Returns 'X7R' as default for unmarked MLCCs (most common general-purpose).
 
     Args:
         value_str: Component value string (e.g., '100nF/16V/X7R')
         desc_str: Optional description field
+        mpn: Optional maker part number, read when the text names no dielectric
 
     Returns:
         Dielectric code string: 'C0G', 'X7R', 'X5R', or 'Y5V'
@@ -153,7 +190,7 @@ def classify_dielectric(value_str, desc_str=''):
     for d in ('Y5V', 'Z5U', 'X7T'):
         if d in text:
             return 'Y5V'
-    return 'X7R'
+    return decode_capacitor_mpn(mpn)[0] or 'X7R'
 
 
 # ---------------------------------------------------------------------------

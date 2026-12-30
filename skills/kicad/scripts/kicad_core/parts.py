@@ -137,6 +137,7 @@ _REGULATOR_VREF: dict[str, float] = {
     "TPS6300": 0.5,    "TPS6301": 0.5,                           # TPS63000/01 VFB = 0.5V
     "TPS6310": 0.5,                                               # TPS631000 VFB = 0.5V
     "TPS63020": 0.5,                                              # TPS63020 VFB = 500 mV (SLVS916I §6.5); TPS63021 is fixed 3.3 V
+    "TPS63802": 0.5,                                              # TPS63802 VFB = 500 mV (SLVSEU9D p6)
     # TI power modules
     "TPS82084": 0.8,   "TPS82085": 0.8,                          # TPS82084/85 VFB = 800 mV (SLVSCN4D §6.5)
     # TI LMR family
@@ -160,7 +161,7 @@ _REGULATOR_VREF: dict[str, float] = {
     "TPS7A26": 1.24,                                              # TPS7A2601 VFB = 1.24V
     "TPS7A92": 0.8,                                               # TPS7A92xx VFB = 0.8V
     "TPS7A70": 0.5,                                               # TPS7A7002 VFB = 0.5V
-    "TPS7A73": 0.9,                                               # TPS7A7300 VFB = 0.9V
+    "TPS7A73": 0.5,                                               # TPS7A7300 VREF = 0.5V (SBVS190F p12)
     "TPS7A30": 1.18,   "TPS7A33": 1.18,                          # TPS7A30xx/33xx negative, |Vref| = 1.18V
     "TPS7A16": 1.2,                                               # TPS7A1601 VFB = 1.2V
     "TLV759": 0.55,                                               # TLV759P (adjustable) FB = 0.55V
