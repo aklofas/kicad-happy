@@ -1265,7 +1265,8 @@ _VIH_4000_BARE = re.compile(r'4(?!504$|0109$)[0-5]\d{2,3}[A-Z]?$', re.I)
 #   TI SN74LVC1G14, SCES218AA; SN74LVC1G17, SCES351Y; SN74LVC1G57, SCES414Q;
 #   SN74LVC1G58, SCES415O; SN74LVC1G97, SCES416O; SN74LVC1G98, SCES417M.
 # Not in this row: the SN74LVC1G99 (SCES609G, 2.84 / 3.43 V at 4.5 / 5.5 V) and the 2G / 3G
-# Schmitt parts (SN74LVC2G17, SCES381O; SN74LVC2G14, SCES200P: 3.1 / 3.7 V).
+# Schmitt parts (SN74LVC2G17, SCES381O; SN74LVC2G14, SCES200P: 3.1 / 3.7 V);
+# 0.7 x VCC, 3.15 / 3.85 V there, stands in for them.
 _VT_LVC_SCHMITT = re.compile(r'74LVC1G(?:14|17|57|58|97|98)(?!\d)', re.I)
 _VT_LVC_SCHMITT_POINTS = ((1.65, 1.16), (2.3, 1.56), (3.0, 1.92), (4.5, 2.74), (5.5, 3.33))
 # The logic inputs (address, inhibit, enable, select) of each analog-switch family, by the pin
@@ -1455,12 +1456,14 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
     ic_domains = {ref: d for ref, d in ic_domains.items() if ref not in esd_arrays}
 
     shifted_nets: set[str] = set()
-    # A single-supply SN74LVC / SN74AVC buffer has tolerant inputs: its nets are not judged.
+    # A single-supply SN74LVC / SN74AVC buffer has tolerant inputs: on its nets only an
+    # under-driven input is reported.
+    buffer_nets: set[str] = set()
     for ic in get_unique_ics(ctx):
         if is_single_supply_lvc(ctx, ic):
             for net, _ in ctx.ref_pins.get(ic['reference'], {}).values():
                 if net and not ctx.is_power_net(net) and not ctx.is_ground(net):
-                    shifted_nets.add(net)
+                    buffer_nets.add(net)
     if level_shifters:
         for ls in level_shifters:
             for net in ls.get('shifted_nets', []):
@@ -1628,6 +1631,8 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
                 f'The {v_min}V output may not meet the {v_max}V input VIH threshold '
                 f'({vih}V) of {", ".join(sorted({p["ref"] for p, _ in under}))}.'
             )
+        elif net_name in buffer_nets:
+            continue
         else:
             v_min = min(readers)
 

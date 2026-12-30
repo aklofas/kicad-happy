@@ -9,6 +9,8 @@
   level it is given. A control-set name with numbered siblings (``A`` beside ``A0`` / ``A1`` on KiCad's
   CD4053B) is a channel common. A switch of no known family has no pin judged.
 - A gate driver named TC4xxx is not a 4000-series part.
+- The nets of a single-supply SN74LVC / SN74AVC buffer get this warning too, and still no error for a
+  voltage above a part's supply. The nets of a level shifter are not judged.
 """
 import sys
 import unittest
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 import validation_detectors as vd  # noqa: E402
+from domain_detectors import detect_level_shifters  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
 
 RAILS = {"+3V3", "+5V", "+12V", "GND"}
@@ -33,7 +36,9 @@ def ctx_of(parts):
             nets.setdefault(net, {"name": net, "pins": [], "point_count": 0, "no_connect": False,
                                   "has_pwr_flag": False, "labels": []})["pins"].append(
                 dict(component=ref, pin_number=number, pin_name=name, pin_type=pin_type))
-        comps.append({"reference": ref, "type": "ic", "value": value, "lib_id": lib_id, "footprint": "",
+        kind = "resistor_network" if ref.startswith("RN") else "resistor" if ref.startswith("R") else "ic"
+        kind = "transistor" if ref.startswith("Q") else kind
+        comps.append({"reference": ref, "type": kind, "value": value, "lib_id": lib_id, "footprint": "",
                       "unit": 1, "pins": [{"number": n, "name": pn, "type": t} for n, pn, t, _ in pins]})
     return build_analysis_context(comps, nets, {}, known_power_rails=RAILS)
 
@@ -240,6 +245,141 @@ class UnderDrive(unittest.TestCase):
                               ("SN74LV1T34", ""), ("4017", "Connector:Conn_01x04")):
             with self.subTest(value=value):
                 self.assertIsNone(vih(value, 5.0, lib_id))
+
+
+def buffer(value, rail="+5V", a="SIG", oe="GND", y="OUT", y_type="tri_state"):
+    """A single buffer at *rail*: input A, enable ~{OE}, output Y."""
+    return (value, "Buffer:" + value.lstrip("SN"),
+            [("5", "VCC", "power_in", rail), ("3", "GND", "power_in", "GND"),
+             ("1", "~{OE}", "input", oe), ("2", "A", "input", a), ("4", "Y", y_type, y)])
+
+
+def resistor(value, net, rail):
+    return (value, "Device:R", [("1", "~", "passive", rail), ("2", "~", "passive", net)])
+
+
+def driver(rail, pin_type="output", net="SIG"):
+    return ("DRV", "", [("1", "VDD", "power_in", rail), ("2", "OUT", pin_type, net),
+                        ("3", "VSS", "power_in", "GND")])
+
+
+def translator(a_net, b_net):
+    return ("SN74LVC1T45", "Logic_LevelTranslator:SN74LVC1T45DBV",
+            [("1", "VCCA", "power_in", "+3V3"), ("2", "GND", "power_in", "GND"),
+             ("3", "A", "bidirectional", a_net), ("4", "B", "bidirectional", b_net),
+             ("5", "DIR", "input", "+3V3"), ("6", "VCCB", "power_in", "+5V")])
+
+
+class UnderDriveOnExemptNets(unittest.TestCase):
+    """Nets of a single-supply SN74LVC / SN74AVC buffer, and of a level shifter."""
+
+    def found(self, parts):
+        ctx = ctx_of(parts)
+        with patch.object(vd, "get_regulator_features", return_value=None):
+            return [f for f in vd.validate_voltage_levels(ctx, detect_level_shifters(ctx))
+                    if f["rule_id"] == "VM-001"]
+
+    def test_3v3_output_into_an_sn74lvc_buffer_at_5v_warns_like_74lvc(self):
+        texts = set()
+        for value in ("SN74LVC1G125", "74LVC1G125"):
+            with self.subTest(value=value):
+                (f,) = self.found({"U9": mcu(), "U2": buffer(value)})
+                self.assertEqual(f["severity"], "warning")
+                self.assertIn("(3.5V) of U2.", f["description"])
+                texts.add((f["summary"], f["description"]))
+        self.assertEqual(len(texts), 1)
+
+    def test_enable_input_pulled_to_3v3_warns(self):
+        parts = {"U2": buffer("SN74LVC1G125", a="IN1", oe="EN_N", y="O1"),
+                 "U3": buffer("SN74LVC1G125", "+3V3", a="IN2", oe="EN_N", y="O2"),
+                 "R1": resistor("10k", "EN_N", "+3V3")}
+        (f,) = self.found(parts)
+        self.assertEqual((f["nets"], f["severity"]), (["EN_N"], "warning"))
+        self.assertIn("of U2.", f["description"])
+        # pulled to the 5 V part's own rail nothing is under-driven, and the 3.3 V buffer takes 5 V
+        self.assertEqual(self.found(dict(parts, R1=resistor("10k", "EN_N", "+5V"))), [])
+
+    def test_buffer_output_into_a_74hc_at_5v_warns(self):
+        parts = {"U3": buffer("SN74LVC1G125", "+3V3", a="IN", y="SIG"), "U2": gate("74HC04", "74xx:74HC04")}
+        (f,) = self.found(parts)
+        self.assertEqual(f["severity"], "warning")
+        self.assertIn("of U2.", f["description"])
+        self.assertEqual(self.found(dict(parts, U2=gate("74HCT04", "74xx:74HCT04"))), [])
+
+    def test_a_drive_at_the_buffers_level_is_silent(self):
+        for rail in ("+5V", "+3V3"):
+            with self.subTest(rail=rail):
+                self.assertEqual(self.found({"U9": driver(rail), "U2": buffer("SN74LVC1G125", rail)}), [])
+
+    def test_a_schmitt_buffer_takes_3v3_at_5v(self):
+        self.assertEqual(self.found({"U9": mcu(), "U2": buffer("SN74LVC1G17")}), [])
+
+    def test_open_drain_output_is_judged_at_its_pull_up(self):
+        for rail, count in (("+5V", 0), ("+3V3", 1)):
+            for ref, value in (("R1", "10k"), ("RN1", "10k")):
+                with self.subTest(rail=rail, ref=ref):
+                    pull = resistor(value, "SIG", rail)
+                    if ref == "RN1":
+                        pull = (value, "Device:R_Pack04", [("1", "R1.1", "passive", "SIG"),
+                                                           ("8", "R1.2", "passive", rail)])
+                    found = self.found({"U9": driver("+3V3", "open_collector"),
+                                        "U2": buffer("SN74LVC1G125"), ref: pull})
+                    self.assertEqual([f["severity"] for f in found], ["warning"] * count)
+        # with no pull-up nothing sets a high level
+        self.assertEqual(self.found({"U9": driver("+3V3", "open_collector"), "U2": buffer("SN74LVC1G125")}), [])
+
+    def test_two_under_driven_inputs_on_a_net_are_one_warning(self):
+        (f,) = self.found({"U9": mcu(), "U2": buffer("SN74LVC1G125"), "U3": gate("74HC04", "74xx:74HC04")})
+        self.assertEqual(f["severity"], "warning")
+        self.assertIn("of U2, U3.", f["description"])
+
+    def test_an_analog_switch_of_the_family_is_not_judged(self):
+        for net in ("SEL", "COM"):
+            with self.subTest(net=net):
+                switch = ("SN74LVC1G3157", "74xGxx:SN74LVC1G3157",
+                          [("5", "VCC", "power_in", "+5V"), ("2", "GND", "power_in", "GND"),
+                           ("6", "S", "input", "SEL"), ("4", "A", "bidirectional", "COM")])
+                self.assertEqual(self.found({"U9": mcu(net), "U2": switch}), [])
+
+    def test_an_output_of_the_buffer_is_not_under_driven(self):
+        parts = {"U9": mcu(), "U2": buffer("SN74LVC1G125", a="IN", y="SIG")}
+        self.assertEqual(self.found(parts), [])
+
+    def test_no_error_for_a_voltage_above_a_supply(self):
+        # The second part is a plain 3.3 V input on the buffer's net.
+        for extra in ({}, {"U4": mcu()}):
+            with self.subTest(extra=sorted(extra)):
+                parts = dict(extra, U9=driver("+5V"), U2=buffer("SN74LVC1G125", "+3V3"))
+                self.assertEqual(self.found(parts), [])
+        self.assertEqual([f["severity"] for f in self.found({"U9": driver("+5V"), "U4": mcu()})], ["error"])
+
+    def test_level_shifter_net_is_skipped(self):
+        # The shifter may drive its 5 V side, so a 3.3 V pin there says nothing about the level.
+        def hc04(net):
+            return ("74HC04", "74xx:74HC04",
+                    [("14", "VCC", "power_in", "+5V"), ("7", "GND", "power_in", "GND"),
+                     ("1", "1A", "input", net), ("2", "1Y", "output", "OUT")])
+        txs = ("TXS0108E", "Logic_LevelTranslator:TXS0108EPW",
+               [("2", "VCCA", "power_in", "+3V3"), ("19", "VCCB", "power_in", "+5V"), ("11", "GND", "power_in", "GND"),
+                ("10", "OE", "input", "+3V3"), ("1", "A1", "bidirectional", "LV"), ("20", "B1", "bidirectional", "HV")])
+        expander = ("TCA9535", "Interface_Expansion:TCA9535PWR",
+                    [("24", "VCC", "power_in", "+5V"), ("12", "GND", "power_in", "GND"),
+                     ("4", "P00", "bidirectional", "HV")])
+        for shifter in (translator("LV", "HV"), txs, expander):
+            for load in (hc04("HV"), buffer("SN74LVC1G125", a="HV")):
+                with self.subTest(shifter=shifter[0], load=load[0]):
+                    self.assertEqual(self.found({"U9": mcu("HV"), "U5": shifter, "U2": load}), [])
+        # Limit: a 5 V input on the 3.3 V side, which the shifter does not raise, is not warned of either.
+        self.assertEqual(self.found({"U9": mcu("LV"), "U5": translator("LV", "HV"), "U2": hc04("LV")}), [])
+
+    def test_two_fet_shifter_net_is_silent(self):
+        def fet(low, high):
+            return ("BSS138", "Transistor_FET:BSS138",
+                    [("1", "G", "input", "+3V3"), ("2", "S", "passive", low), ("3", "D", "passive", high)])
+        parts = {"U9": mcu("LV"), "U4": mcu("HV"), "U2": buffer("SN74LVC1G125", a="HV"), "Q1": fet("LV", "HV"),
+                 "Q2": fet("LV2", "HV2"), "R1": resistor("10k", "LV", "+3V3"), "R2": resistor("10k", "HV", "+5V"),
+                 "R3": resistor("10k", "LV2", "+3V3"), "R4": resistor("10k", "HV2", "+5V")}
+        self.assertEqual(self.found(parts), [])
 
 
 if __name__ == "__main__":
