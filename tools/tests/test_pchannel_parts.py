@@ -82,6 +82,7 @@ DATASHEETS = {
     "FDN360P": "onsemi FDN360P, Rev. 8 January 2023, p. 1: MOSFET - Single, P-Channel",
     "FDS6673BZ": "onsemi FDS6673BZ/D, Rev. 5 September 2022, p. 1: MOSFET - P-Channel",
     "FDV304P": "onsemi FDV304P, Rev. 6 February 2022, p. 1: Digital FET, P-Channel",
+    "FQT5P10": "onsemi (Fairchild) FQT5P10, Rev. 3 March 2013, p. 2: FQT5P10 P-Channel QFET MOSFET",
     "FQD5P20": "Fairchild FQD5P20 / FQU5P20, Rev. C0, p. 1: P-Channel QFET MOSFET",
     "FQU5P20": "Fairchild FQD5P20 / FQU5P20, Rev. C0, p. 1: P-Channel QFET MOSFET",
     "IRF5305": "Infineon IRF5305PbF, Rev. 2.1 2026-07-24, p. 1: P-Channel",
@@ -135,7 +136,9 @@ NOT_PCHANNEL = ("AO3400A", "AO3402", "AO3414", "DMG2302U", "SI2302", "SI2302-TP"
 # N-channel members of the families the table names (IRLML6244 / IRLML6344, SQ2310ES,
 # DMG3414U, CJ2310, AO3400A) and N parts with the onsemi tape-and-reel tail.
 NOT_PCHANNEL_NEIGHBOURS = ("IRLML6244", "IRLML6344TRPBF", "SQ2310ES-T1_GE3", "DMG3414U", "CJ2310",
-                           "AO3400A", "2N7002", "2N7002LT1G", "BSS138LT1G")
+                           "AO3400A", "2N7002", "2N7002LT1G", "BSS138LT1G",
+                           # the N-channel counterparts by number, and a longer part number
+                           "FQT5N10TF", "NCE40N40K", "FQT5P100")
 
 PCHANNEL = ("AO3401A", "AO3401", "AO3407A", "IRLML6402TRPBF", "IRLML6402 TRPBF 01AH (SOT-23)",
             "DMG2305UX-13", "IRF5305PBF", "BSS84AK,215", "TP0610T", "DMG2305UX-7",
@@ -145,7 +148,7 @@ PCHANNEL = ("AO3401A", "AO3401", "AO3407A", "IRLML6402TRPBF", "IRLML6402 TRPBF 0
 # tape-and-reel tail.
 PCHANNEL_ORDERING_FORMS = ("SI7463DP-T1-E3", "DMG3415UQ-7", "DMG3415UFY", "PMV28XPEAR",
                            "SIS427EDN-T1-GE3", "SI7101DN-T1-GE3", "NTR4171PT1G", "NTD25P03LT4G",
-                           "BSS84LT1G", "SSM3J358R,LF", "PMN30XPX", "PMPB14XP")
+                           "BSS84LT1G", "SSM3J358R,LF", "PMN30XPX", "PMPB14XP", "FQT5P10TF")
 
 
 def _circuit(value="", lib_id="Device:Q_NMOS_GDS", description="", mpn="", source="+5V",
