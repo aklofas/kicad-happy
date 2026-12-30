@@ -1,6 +1,7 @@
 """What a bus entry joins, and which global nets a bus joins.  An entry on a bus is an ordinary connection item at its tip
 (connection_graph.cpp updateItemConnectivity): it joins no two wires that only cross there, and
-it picks no member of the bus; the member labels on each sheet do.  A bus joins two global nets
+it picks no member of the bus; the member labels on each sheet do.  An entry with neither end on
+a bus joins what its two ends touch.  A bus joins two global nets
 only through a net that carries two of its members (buildConnectionGraph).  Every expected grouping is
 the kicad-cli 10.0.9 netlist of the same schematic."""
 import unittest
@@ -230,6 +231,63 @@ class GlobalNetsBesideATie(unittest.TestCase):
             with self.subTest(tie_on_root=on_root):
                 self.assertEqual(self.nets(on_root, "D[0..2]", ("D0", "D1"), "D[0..2]", "D1"),
                                  expect("R1 R2 R3 R4 R5 R6"))
+
+
+class EntryOffEveryBus(unittest.TestCase):
+    """An entry from (100, 100) to (102.54, 102.54); R1 is on the wire to its first end, R2 at its second."""
+
+    def first(self, ref="R1", path=P):
+        return [c.wire(100, 100, 100, 90), c.wire(100, 90, 90, 90), c.resistor(ref, 90, 93.81, path)]
+
+    def second(self, ref="R2", path=P, x=102.54, y=102.54):
+        return [c.wire(x, y, x, y + 10), c.resistor(ref, x, y + 13.81, path)]
+
+    def test_it_joins_the_wires_at_its_ends(self):
+        for ends in ((100, 100), (102.54, 102.54, -2.54, -2.54)):
+            with self.subTest(ends=ends):
+                self.assertEqual(groups(self.first() + self.second() + [entry(*ends)]), expect("R1 R2"))
+
+    def test_it_joins_a_pin_or_a_label_at_its_end(self):
+        self.assertEqual(groups(self.first() + [entry(100, 100), c.resistor("R2", 102.54, 106.35, P)]),
+                         expect("R1 R2"))
+        self.assertEqual(groups(self.first() + [entry(100, 100), c.label("label", "NB", 102.54, 102.54),
+                                                c.label("label", "NB", 150, 105)]
+                                + self.second(x=150, y=100)), expect("R1 R2"))
+
+    def test_it_joins_a_wire_it_only_touches_through_a_junction(self):
+        items = self.first() + [entry(100, 100), c.wire(95, 102.54, 110, 102.54),
+                                c.wire(110, 102.54, 110, 112.54), c.resistor("R2", 110, 116.35, P)]
+        self.assertEqual(groups(items), expect("R1", "R2"))
+        self.assertEqual(groups(items + [c.junction(102.54, 102.54)]), expect("R1 R2"))
+
+    def test_two_entries_in_a_chain_join_through_a_junction(self):
+        items = (self.first() + [entry(100, 100), entry(102.54, 102.54)]
+                 + self.second(x=105.08, y=105.08))
+        self.assertEqual(groups(items), expect("R1", "R2"))
+        self.assertEqual(groups(items + [c.junction(102.54, 102.54)]), expect("R1 R2"))
+
+    def test_a_no_connect_type_pin_does_not_join_two_entries(self):
+        nc_pin = c.resistor("R3", 102.54, 106.35, P).replace("Device:R", "Device:N")
+        lib = c.R_LIB[:-1] + (' (symbol "Device:N" (symbol "N_1_1" (pin no_connect line (at 0 3.81 270)'
+                              f' (length 1.27) (name "~" {c.FONT}) (number "1" {c.FONT})))))')
+        with mock.patch.object(c, "R_LIB", lib):
+            self.assertEqual(groups(self.first() + [entry(100, 100), nc_pin, entry(102.54, 102.54)]
+                                    + self.second(x=105.08, y=105.08)), expect("R1", "R2", "R3"))
+
+    def test_an_entry_on_a_bus_keeps_its_two_ends_apart(self):
+        # KiCad 10 takes an end within half the bus's drawn width for one on the bus
+        for off, joined in ((0, False), (0.1, False), (0.15, False), (0.16, True), (1.27, True)):
+            with self.subTest(off=off):
+                items = ([c.bus(80, 100 - off, 120, 100 - off), c.label("label", BUS, 82, 100 - off),
+                          entry(100, 100), c.label("label", "SCL", 102.54, 108)]
+                         + self.first() + self.second())
+                self.assertEqual(groups(items), expect("R1 R2") if joined else expect("R1", "R2"))
+
+    def test_a_bus_on_another_sheet_does_not_count(self):
+        root = [c.bus(80, 100, 120, 100), c.label("label", BUS, 82, 100),
+                c.sheet_block("EN", 200, 90, 30, 30, 100)]
+        child = self.first("R1", c.CHILD_PATH) + self.second("R2", c.CHILD_PATH) + [entry(100, 100)]
+        self.assertEqual(groups(root, child), expect("R1 R2"))
 
 
 if __name__ == "__main__":

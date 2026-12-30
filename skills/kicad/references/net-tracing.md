@@ -122,7 +122,10 @@ junction or a label is on the point. A sheet pin joins the bus ends on it to the
   non-bus name (`~{OE}`) is not a bus.
 - **Member attachment.** A member net joins its bus by a same-sheet label
   matching the bus's own member naming, with or without a bus entry. A bus
-  entry joins nothing itself: two wires that only cross at its tip stay apart.
+  entry on a bus joins nothing itself: two wires that only cross at its tip stay apart, as in KiCad 10.
+- **Entry away from a bus.** An entry with neither end on a bus is a piece of wire: it joins the wire
+  ends, pins and labels at its two ends. A wire that only passes under an end needs a junction or a
+  label there, and two entries that meet need a junction or another item at that point, as in KiCad 10.
 - **Global buses.** A global-label bus names global member nets: the same
   member under a global bus on any sheet is one net, and a global label or
   power symbol with the member's name (`D3`) joins it. A local label of that
@@ -162,7 +165,7 @@ junction or a label is on the point. A sheet pin joins the bus ends on it to the
   notes; port-matching notes may repeat for genuinely distinct occurrences):
   - `entry_both_ends_on_bus` — a bus-entry tap lands on a bus wire at
     both ends (neither end is the wire side).
-  - `entry_off_bus` — a bus-entry tap touches no bus wire at either end.
+  - `entry_off_bus` — a bus entry touches no bus wire at either end (it is read as a piece of wire).
   - `label_not_on_bus_wire` — a bus-name label on no bus wire that is not a bus (outranked,
     or a text variable in its name); noted only on a sheet that already has a bus.
   - `unlabeled_entry_tap` — a bus-entry tap's net carries no local label on its sheet.

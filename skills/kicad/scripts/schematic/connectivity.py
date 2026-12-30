@@ -804,6 +804,9 @@ class CoordinateNearMiss(Exception):
     """A point within 0.01 mm of another point, or 0.05 mm of a wire, that KiCad does not join."""
 
 
+# KiCad takes a point for one on a bus wire within half the wire's drawn width: 12 mil
+# where the file sets none.
+_BUS_HALF_WIDTH_IU = 1525
 _NEAR_MISS_CAP = 20
 _NEAR_MISS_IU = 100  # 0.01 mm
 _NEAR_MISS_EFFECT = "not connected (KiCad joins exact coordinates)"
@@ -861,10 +864,11 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     When ``bus_elements`` is given and the design carries a bus wire
     or a bus-named label, hierarchical label or sheet pin, a per-sheet bus pass
     resolves bus connectivity: a bus-name label on a bus wire is consumed out
-    of the ordinary label handling, and bus members are joined by name, by bus
-    entry, and across sheet pins to the bus of the child sheet. On
+    of the ordinary label handling, and bus members are joined by name and across
+    sheet pins to the bus of the child sheet. On
     ``bus_elements=None`` (the KiCad 5 path passes none) or a design with
-    neither, the pass is inert.
+    neither, the pass is inert. A bus entry of ``bus_elements`` that touches no bus
+    is a piece of wire, in any design.
 
     ``sheet_paths`` gives each sheet index its human sheet path ("/", "/Power/",
     sheet names net-name escaped); with it, equal-rank labels on different sheets
@@ -1243,6 +1247,24 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             # wire's net — a false-positive connection.
             add_point(nc["x"], nc["y"], {"source": "no_connect"}, sheet)
 
+    # A bus entry with neither end on a bus is a piece of wire: it joins what its two ends
+    # touch (KiCad 10, updateItemConnectivity). A wire that only passes under an end is not
+    # joined, and an end that meets nothing but another entry or a no-connect-type pin joins
+    # nothing.
+    if bus_elements is not None:
+        bus_ends: dict[int, list] = {}  # sheet -> the two ends of each bus wire
+        for bw in bus_elements.get("bus_wires", []):
+            bus_ends.setdefault(bw.get("_sheet", 0), []).append(
+                (to_iu(bw["x1"]), to_iu(bw["y1"]), to_iu(bw["x2"]), to_iu(bw["y2"])))
+        for be_ in bus_elements.get("bus_entries", []):
+            sheet = be_.get("_sheet", 0)
+            k1 = key(be_["x"], be_["y"], sheet)
+            k2 = key(be_["x"] + be_["dx"], be_["y"] + be_["dy"], sheet)
+            if k1 in point_info and k2 in point_info and not any(
+                    segment_hit_iu(k[1:], b[:2], b[2:], _BUS_HALF_WIDTH_IU)
+                    for b in bus_ends.get(sheet, ()) for k in (k1, k2)):
+                union(k1, k2)
+
     # Bus pass unions. A bus member is joined into the coordinate
     # union-find through a synthetic slot key ("bus", sheet, cluster, member).
     # Two mechanisms feed the same slot:
@@ -1251,7 +1273,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
     #   (C) across a sheet pin — the members of the parent's bus map onto the
     #       members of each child bus that carries the pin's name (vectors by
     #       position, groups by member name).
-    # A bus entry feeds none: (B) only reports entries whose wire names no member.
+    # A bus entry on a bus feeds none: (B) only reports entries whose wire names no member.
     if bus_active and (bus_graphs or off_wire_bus_items):
         # A bus needs no bus wire. KiCad types a subgraph by its driver (ResolveDrivers), so
         # a bus-named label, hierarchical label or sheet pin on a net wire, or on nothing, is
@@ -1522,9 +1544,9 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 if rep is not None:
                     bus_union(rep, slot)
 
-        # (B) A bus entry joins nothing by itself: the member labels on its wire do, in (A).
-        # Two wires that only cross at an entry's tip are two nets in KiCad; wires that end
-        # there, or that a junction or a label joins there, are one net by now. Read before
+        # (B) A bus entry on a bus joins nothing by itself: the member labels on its wire do, in
+        # (A). Two wires that only cross at an entry's tip are two nets in KiCad 10; wires that
+        # end there, or that a junction or a label joins there, are one net by now. Read before
         # (C), which joins nets through their buses.
         tap_points = []  # (sheet, the tip and a point of each wire under it, tap)
         for s in sorted(bus_graphs):
