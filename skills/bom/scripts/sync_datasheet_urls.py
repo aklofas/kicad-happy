@@ -9,8 +9,10 @@ properties.
 Opportunistic: only fills in missing/empty URLs by default. Warns about
 mismatched URLs without overwriting unless --overwrite is specified. Each symbol
 is matched by its own part number and keeps its own URL; a reference that names
-different parts in the sheet file (several unannotated "U?", or a name left over
-from an earlier annotation) gets nothing written.
+different parts (several unannotated "U?"), or different symbols in the sheet's
+own project and in another design that uses the sheet, gets nothing written.
+References are the ones KiCad shows for the sheet as its root schematic places
+it; without the root, the names stored in the sheet count.
 
 Usage:
     # Preview changes (dry run)
@@ -41,13 +43,13 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).parent))
 from bom_fields import _canonical_for, _pick_mpn_from_props, _symbol_slots
 from distributor_core.manifest import load_index
-from edit_properties import (different_parts, different_parts_message, shown_symbols,
-                             symbols_behind, write_targets)
+from edit_properties import sheet_views, symbols_to_write, write_targets
 from kicad_core.fields import symbol_field_map
 from kicad_core.sexp import unescape_quoted
-from kicad_sexp import (atomic_write_text, block_references, collect_schematic_files,
-                        iter_placed_symbol_blocks, kicad_lock_path, read_sheet_text,
-                        reference_property, resolve_project)
+from kicad_sexp import (SheetPlace, atomic_write_text, block_references, collect_schematic_files,
+                        find_sheet_places, iter_placed_symbol_blocks, kicad_lock_path,
+                        read_sheet_text, reference_property, resolve_project, roots_note,
+                        stored_names_warning)
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +96,8 @@ def extract_ref_datasheets(text: str) -> dict[str, str]:
     return {ref: syms[-1]["datasheet"] for ref, syms in extract_symbols(text).items()}
 
 
-def extract_symbols(text: str, project_name: str | None = None) -> dict[str, list[dict]]:
+def extract_symbols(text: str, project_name: str | None = None,
+                    place: SheetPlace | None = None) -> dict[str, list[dict]]:
     """Extract {reference: [{"span": (start, end), "datasheet": url, "keys": [manifest keys]}]}
     from placed symbols, one entry per symbol: units, and parts not annotated yet, share a
     reference.
@@ -110,7 +113,7 @@ def extract_symbols(text: str, project_name: str | None = None) -> dict[str, lis
         ref = reference_property(block)
         if ref is None or ref.startswith("#"):
             continue
-        ref = (block_references(block, project_name) or [ref])[0]
+        ref = (block_references(block, project_name, place) or [ref])[0]
 
         keys: list[str] = []
 
@@ -233,19 +236,26 @@ def sync_datasheet_urls(
     root_project = resolve_project(schematic_path, schematic_path.read_text(encoding="utf-8"))[0]
     if root_project is None and schematic_path.with_suffix(".kicad_pro").is_file():
         root_project = schematic_path.stem    # a root sheet that places no symbol itself
+    places = find_sheet_places(schematic_path)
+    unplaced = []    # sheets read by their stored references
+    used_places = []
     for sch_file in sch_files:
         text = read_sheet_text(sch_file)
         project, projects = resolve_project(sch_file, text)
         if root_project in projects:
             # a sheet of the root's project, even with another project's file beside it
             project = root_project
-        if project is None and len(projects) > 1:
+        sheet_places = places.get(sch_file) or find_sheet_places(sch_file).get(sch_file)
+        if sheet_places is None and project is None and len(projects) > 1:
             print(f"Warning: {sch_file.name} holds instances of several projects "
                   f"({', '.join(projects)}) and none has a .kicad_pro above it; skipped. "
                   f"Run this on the project's root schematic.", file=sys.stderr)
             continue
-        current = extract_symbols(text, project)
-        shown = shown_symbols(text, project)
+        if sheet_places is None:
+            unplaced.append(sch_file.name)
+        used_places += sheet_places or []
+        current = extract_symbols(text, project, sheet_places[0] if sheet_places else None)
+        views = sheet_views(text, project, sheet_places)
         targets = {}    # what to write (edit_properties.write_targets)
         part_keys = {}    # span -> manifest key
         replaced = []    # positions in mismatches
@@ -282,11 +292,10 @@ def sync_datasheet_urls(
                 part_keys[sym["span"]] = info["mpn"]
             if not wanted:
                 continue
-            parts = different_parts(text, symbols_behind(shown, ref), ref, project)
-            if parts:
+            refusal = symbols_to_write(text, views, ref)[1]
+            if refusal:
                 refused = True
-                print(f"Warning: [{sch_file.name}] {different_parts_message(ref, parts)}",
-                      file=sys.stderr)
+                print(f"Warning: [{sch_file.name}] {refusal}", file=sys.stderr)
                 continue
             replaced += differing
             for span, new_url in wanted.items():
@@ -333,6 +342,11 @@ def sync_datasheet_urls(
 
             atomic_write_text(sch_file, modified_text, newline="")
             files_modified += 1
+
+    if note := roots_note(used_places, schematic_path):
+        print(note, file=sys.stderr)
+    if unplaced:
+        print(f"Warning: {stored_names_warning(unplaced)}", file=sys.stderr)
 
     # Report fills
     if fills:

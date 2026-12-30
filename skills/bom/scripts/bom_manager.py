@@ -50,13 +50,14 @@ from kicad_core.diagnostics import record
 from kicad_core.fields import (merge_unit_fields, symbol_field_map, MPN_FIELD_ALIASES, MPN_FIELD_ALIASES_PRIMARY,
                                MPN_FIELD_ALIASES_GENERIC, DIGIKEY_FIELD_ALIASES,
                                normalize_field_name)
-from kicad_core.instances import (alternate_symbol_fields, index_instances, newer_than_kicad_10,
-                                  opens_only_below_a_root, tilde_is_empty, variant_overrides)
-from kicad_core.project import declared_top_level_sheets, find_project_settings_file, load_kicad_pro
-from kicad_core.rule_areas import flagged_areas, placed_symbol_flags, sheet_box, symbol_flags
+from kicad_core.instances import (alternate_symbol_fields, index_instances, opens_only_below_a_root,
+                                  tilde_is_empty, variant_overrides)
+from kicad_core.project import find_project_settings_file, load_kicad_pro
+from kicad_core.rule_areas import flagged_areas, placed_symbol_flags
 from kicad_core.sexp import find_all, find_first, get_value, parse, unescape_quoted
-from kicad_sexp import (atomic_write_text, find_matching_paren, direct_child, direct_value, find_sub_sheet_entries,
-                        iter_placed_symbol_blocks, resolved_instance, sheet_variant, symbol_instances_of)
+from kicad_sexp import (atomic_write_text, design_sheets, direct_value, file_version, find_matching_paren,
+                        iter_placed_symbol_blocks, kicad6_symbol_instances, resolved_instance,
+                        symbol_instances_of, top_level_sheets)
 
 
 # Canonical field names to use when creating new properties
@@ -485,16 +486,6 @@ def _find_gaps(entry: dict, convention: dict) -> list[str]:
 # Full analysis
 # ---------------------------------------------------------------------------
 
-_VERSION = re.compile(r'\(version\s+(\d+)\)')
-# KiCad applies a root's (symbol_instances) only when the root predates this file version.
-_SYMBOL_INSTANCES_BEFORE = 20221002
-
-
-def _file_version(text: str) -> int | None:
-    match = _VERSION.search(text)
-    return int(match.group(1)) if match else None
-
-
 def _library_unit_counts(text: str) -> dict[str, int]:
     """Library symbol name -> number of units (sub-symbols `NAME_<unit>_<style>`, unit 0 = shared)."""
     match = re.search(r'\(lib_symbols\b', text)
@@ -516,7 +507,7 @@ def _library_unit_counts(text: str) -> dict[str, int]:
 
 def _placed_symbols(text: str) -> list[tuple[dict, str]]:
     """(symbol, block) for each placed symbol of one .kicad_sch text, in file order."""
-    tilde_empty = tilde_is_empty(_file_version(text))
+    tilde_empty = tilde_is_empty(file_version(text))
     unit_counts = _library_unit_counts(text)
     out = []
     for start, end, block in extract_placed_symbols(text):
@@ -545,86 +536,6 @@ def _lib_nodes(root: list) -> dict:
     """Library symbol name -> node of a parsed sheet."""
     return {node[1]: node for node in find_all(find_first(root, "lib_symbols") or [], "symbol")
             if len(node) > 1 and isinstance(node[1], str)}
-
-
-def _kicad6_symbol_instances(root_text: str) -> dict[str, dict]:
-    """A KiCad 6 root's (symbol_instances): lowercase path below the root -> reference,
-    unit, value, footprint ("~" read as empty)."""
-    node = direct_child(root_text, "symbol_instances")
-    if node is None:
-        return {}
-    out = {}
-    for path_node in parse(node)[1:]:
-        if not isinstance(path_node, list) or len(path_node) < 2 or path_node[0] != "path":
-            continue
-        unit = get_value(path_node, "unit")
-        entry = {"reference": get_value(path_node, "reference") or "",
-                 "unit": int(unit) if unit and unit.isdigit() else None}
-        for key in ("value", "footprint"):
-            text = get_value(path_node, key) or ""
-            entry[key] = "" if text == "~" else text
-        out[str(path_node[1]).lower()] = entry
-    return out
-
-
-def _sheet_instances(input_path: Path, recursive: bool, read, variant: str | None = None,
-                     root_kiid: str = "", tree=None) -> list[dict]:
-    """Every sheet instance below *input_path* (the root first, then breadth first in file
-    order): file, path below the root (sheet uuids), the in_bom / dnp the sheets on that path
-    impose (each sheet as design variant *variant* sets it, and in a file newer than KiCad 10
-    writes also a rule area its symbol touches; *tree* parses a sheet that has areas), the
-    parent instance, the sibling sort key and the root's KIID path.  A sheet that includes one
-    of its own ancestors is skipped."""
-    root = input_path.resolve()
-    sheets = [{"file": input_path, "path": "", "in_bom": True, "dnp": False,
-               "parent": None, "key": (), "chain": (root,), "root_kiid": root_kiid}]
-    seen = {(root, "")}
-    i = 0
-    while recursive and i < len(sheets):
-        parent = sheets[i]
-        text = read(parent["file"])
-        version = _file_version(text)
-        root_node = tree(parent["file"]) if tree and newer_than_kicad_10(version) else None
-        areas = flagged_areas(root_node, root_kiid + parent["path"], variant) if root_node else []
-        for sub in find_sub_sheet_entries(text, parent["file"].parent, parent["file"]):
-            resolved = sub.path.resolve()
-            path = parent["path"] + "/" + sub.uuid if sub.uuid else parent["path"]
-            if resolved in parent["chain"] or (resolved, path.lower()) in seen:
-                continue
-            seen.add((resolved, path.lower()))
-            var = sheet_variant(sub.block, root_kiid + parent["path"], variant, version)
-            area = symbol_flags(areas, sheet_box(parse(sub.block))) if areas else {}
-            sheets.append({"file": sub.path, "path": path,
-                           # KiCad 9+: a sheet's attributes reach every symbol below it,
-                           # OR-ed over the path; a nested sheet cannot re-include
-                           "in_bom": (parent["in_bom"] and var.get("in_bom", sub.in_bom)
-                                      and area.get("in_bom", True)),
-                           "dnp": parent["dnp"] or var.get("dnp", sub.dnp) or area.get("dnp", False),
-                           "parent": i, "key": (sub.at[0], sub.at[1], sub.uuid.lower()),
-                           "chain": parent["chain"] + (resolved,), "root_kiid": root_kiid})
-        i += 1
-    return sheets
-
-
-def _top_level_sheets(input_path: Path) -> list[tuple[Path, str]]:
-    """The top-level sheets KiCad 10 loads with *input_path*, as (path, declared uuid) in the
-    project's order: every one its project declares when that is more than one and *input_path*
-    is among them, else [].  Paths start at *input_path*'s folder as given, as sub-sheets' do."""
-    # KiCad opens the project file named after the schematic, and no other
-    declared = declared_top_level_sheets(
-        find_project_settings_file(str(input_path), ".kicad_pro", exact=True))
-    root = input_path.resolve()
-    if len(declared) < 2 or all(Path(d["path"]).resolve() != root for d in declared):
-        return []
-    folder = os.path.abspath(input_path.parent)
-
-    def as_given(path: str) -> Path:
-        try:
-            return input_path.parent / os.path.relpath(path, folder)
-        except ValueError:  # another drive (Windows)
-            return Path(path)
-
-    return [(as_given(d["path"]), d["uuid"]) for d in declared]
 
 
 def _sheet_list_order(sheets: list[dict]) -> list[int]:
@@ -686,22 +597,10 @@ def analyze(
 
     root_text = read(input_path)
     root_text = root_text[root_text.find("("):]
-    top_level = _top_level_sheets(input_path)
-    root_uuid = (next((uuid for path, uuid in top_level if path.resolve() == input_path.resolve()), "")
-                 or direct_value(root_text, "uuid") or "")
-    root_kiid = "/" + root_uuid if root_uuid else ""
-    sheets = _sheet_instances(input_path, recursive, read, variant, root_kiid, tree)
-    # The project's other top-level sheets, each with its sub-sheets
-    for path, uuid in top_level if recursive else ():
-        if path.resolve() == input_path.resolve():
-            continue
-        text = read(path)
-        uuid = uuid or direct_value(text[text.find("("):], "uuid") or ""
-        first = len(sheets)
-        for sheet in _sheet_instances(path, True, read, variant, "/" + uuid if uuid else "", tree):
-            if sheet["parent"] is not None:
-                sheet["parent"] += first
-            sheets.append(sheet)
+    # KiCad opens the project file named after the schematic, and no other
+    top_level = top_level_sheets(
+        input_path, find_project_settings_file(str(input_path), ".kicad_pro", exact=True))
+    sheets = design_sheets(input_path, recursive, read, top_level, variant, tree)
     files = {}
     for sheet in sheets:
         files.setdefault(sheet["file"].resolve(), sheet["file"])
@@ -710,14 +609,11 @@ def analyze(
 
     # References and units per sheet instance (SCH_SYMBOL::GetRef): the instance whose path
     # is the sheet's full path, starting with the root sheet's uuid
-    version = _file_version(root_text)
-    k6 = {}
-    if version is None or version < _SYMBOL_INSTANCES_BEFORE:
-        k6 = _kicad6_symbol_instances(root_text)
+    k6 = kicad6_symbol_instances(root_text)
     k6_by_uuid: dict[str, list[dict]] = {}
     for si_path, entry in k6.items():
         k6_by_uuid.setdefault(si_path.rpartition("/")[2], []).append(
-            dict(entry, path=root_kiid + si_path.rpartition("/")[0], project=""))
+            dict(entry, path=sheets[0]["root_kiid"] + si_path.rpartition("/")[0], project=""))
 
     # A KiCad 6 entry's non-empty value / footprint overwrites the one symbol it names, sheet
     # by sheet in sheet-list order, so a symbol on a repeated sheet shows the last one
@@ -758,8 +654,8 @@ def analyze(
     all_symbols = []
     for sheet in sheets:
         resolved = sheet["file"].resolve()
-        file_version = _file_version(read(sheet["file"]))
-        tilde_empty = tilde_is_empty(file_version)
+        sheet_version = file_version(read(sheet["file"]))
+        tilde_empty = tilde_is_empty(sheet_version)
         # The sheet's rule areas that set a flag, as this instance and the variant have them
         areas = tree(sheet["file"]) and flagged_areas(tree(sheet["file"]), sheet["root_kiid"] + sheet["path"],
                                                       variant)
@@ -787,7 +683,7 @@ def analyze(
                     props["Reference"] = hit["reference"]
                 if hit["unit"]:
                     sym["unit"] = hit["unit"]
-                var = variant_overrides(hit.get("variants"), variant, file_version)
+                var = variant_overrides(hit.get("variants"), variant, sheet_version)
                 if var:
                     var_fields = var.get("fields", {})
                     if var.get("symbol_override"):
@@ -813,7 +709,7 @@ def analyze(
                 instances = index_instances(k6_by_uuid.get(sym["uuid"].lower(), [])
                                             + symbol_instances_of(block))["by_path"].values()
                 area = placed_symbol_flags(
-                    areas, parse(block), lib_nodes[resolved], file_version, unit=sym["unit"],
+                    areas, parse(block), lib_nodes[resolved], sheet_version, unit=sym["unit"],
                     reference=sym["reference"] if top_sheet else None, unit_suffix=unit_suffix(sym["unit"]),
                     instance_refs={inst["reference"] for inst in instances},
                     replaced=replaced, overrides=var)

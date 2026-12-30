@@ -169,8 +169,8 @@ class EditAnyCaseTest(unittest.TestCase):
         text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(
             ("reference", "X1"), ("Reference", "R1"), ("MPN", "old")) + ")\n"
         shown = text[:-len("))\n")] + ' (instances (project "p" (path "/r" (reference "R5") (unit 1))))))\n'
-        for sheet in (text, shown):
-            out, _ = edit_properties.apply_updates(sheet, {"R1": {"MPN": "new"}})
+        for sheet, ref in ((text, "R1"), (shown, "R5")):
+            out, _ = edit_properties.apply_updates(sheet, {ref: {"MPN": "new"}})
             self.assertEqual(out, sheet.replace("old", "new"))
             # X1 is another part, not on this sheet
             out, log = edit_properties.apply_updates(sheet, {"X1": {"MPN": "new"}})
@@ -182,8 +182,8 @@ class EditAnyCaseTest(unittest.TestCase):
     def test_reference_in_another_case_finds_the_part_when_it_is_the_only_one(self):
         text = '(kicad_sch (version 20250114) (uuid "r")\n' + _block(("REFERENCE", "R1"), ("MPN", "old")) + ")\n"
         shown = text[:-len("))\n")] + ' (instances (project "p" (path "/r" (reference "R5") (unit 1))))))\n'
-        for sheet in (text, shown):
-            out, _ = edit_properties.apply_updates(sheet, {"R1": {"MPN": "new"}})
+        for sheet, ref in ((text, "R1"), (shown, "R5")):
+            out, _ = edit_properties.apply_updates(sheet, {ref: {"MPN": "new"}})
             self.assertEqual(out, sheet.replace("old", "new"))
         self.assertEqual(list(sync_datasheet_urls.extract_symbols(text)), ["R1"])
 

@@ -388,11 +388,11 @@ Projects using KiCad's Field Name Templates often have empty fields on every sym
 
 ### Multi-Unit Symbols
 
-A dual op-amp (e.g., LM358) has one reference (U1) but two units (U1A, U1B). In KiCad, both units share the same symbol properties. Editing U1's properties affects both units. The `edit_properties.py` script handles this by finding all symbol blocks with the same reference. It writes nothing when those symbols are different parts: their Values differ, one unit number is placed from different library symbols, or an unannotated name (`U?`) covers different library symbols. A name left in the file by an earlier annotation counts too.
+A dual op-amp (e.g., LM358) has one reference (U1) but two units (U1A, U1B). In KiCad, both units share the same symbol properties. Editing U1's properties affects both units. The `edit_properties.py` script handles this by finding all symbol blocks with the same reference. It writes nothing when those symbols are different parts: their Values differ, one unit number is placed from different library symbols, or an unannotated name (`U?`) covers different library symbols. When the sheet's root schematic is not found, a name left in the file by an earlier annotation counts too.
 
 ### Hierarchical Schematics
 
-Properties are on the symbol instances in each sheet, not on the sheet reference. When a project uses hierarchical design (root + sub-sheets), `bom_manager.py --recursive` finds all symbols across all sheets, with each sheet instance's own reference (a sheet used twice lists both sets). The `edit_properties.py` script needs to be pointed at the specific `.kicad_sch` file containing the symbol to edit, and finds a symbol by the `Reference` property stored in that file, which for a repeated sheet is the reference of only one of its instances.
+Properties are on the symbol instances in each sheet, not on the sheet reference. When a project uses hierarchical design (root + sub-sheets), `bom_manager.py --recursive` finds all symbols across all sheets, with each sheet instance's own reference (a sheet used twice lists both sets). The `edit_properties.py` script needs to be pointed at the specific `.kicad_sch` file containing the symbol to edit, and finds a symbol by the reference KiCad shows for it, as the sheet's root schematic places it. On a repeated sheet each instance's reference reaches the one symbol, and the edit applies to all of them. Keep the sheet in its project when you run the script: without the root it goes by the names stored in the sheet, which may be out of date. When the sheet also has a project of its own, a reference that stands for different symbols in the two designs is refused: set that field in KiCad.
 
 ### KiCad 5 vs KiCad 6+ Format
 

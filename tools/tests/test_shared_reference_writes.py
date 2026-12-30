@@ -219,9 +219,9 @@ class SyncTest(SyncCase):
         self.assertNotIn("different parts", err)
 
     def test_a_symbol_goes_by_its_first_reference(self):
-        # an instance entry left over from an earlier annotation names a symbol twice
-        text = sheet(part("Q3", "LM317", LM317, "", shown=at("r", "Q3") + at("old", "Q?")),
-                     part("Q?", "NE555", NE555, "", shown=at("r", "Q?")))
+        # the sheet's root is not found, so every instance entry names the symbol
+        text = sheet(part("Q3", "LM317", LM317, "", shown=at("x/s", "Q3") + at("old", "Q?")),
+                     part("Q?", "NE555", NE555, "", shown=at("x/s", "Q?")))
         result, err, out = self.sync(text, "LM317", "NE555")
         self.assertEqual((links(out), result["filled"]), ([url("LM317"), ""], 1))
         self.assertIn("different parts under Q?", err)

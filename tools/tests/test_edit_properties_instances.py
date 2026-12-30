@@ -165,7 +165,13 @@ class ProjectResolutionTest(unittest.TestCase):
         self.assertGreater(out.index('"MPN" "Z"'), out.index('(uuid "y")'))
         self.assertNotIn("repeated sheet", err)
 
+    def not_a_root(self):
+        """Without this its instances on its own path would name the parts."""
+        text = self.child.read_text(encoding="utf-8")
+        self.child.write_text(text.replace('(path "/root-uuid"', '(path "/root-uuid/s"'), encoding="utf-8")
+
     def test_edit_refused_when_projects_are_ambiguous(self):
+        self.not_a_root()
         before = self.child.read_text(encoding="utf-8")
         code, err = self.run_edit(self.child)
         self.assertEqual(code, 1)
@@ -226,6 +232,7 @@ class ProjectResolutionTest(unittest.TestCase):
 
     def test_sync_skips_a_sheet_with_ambiguous_projects(self):
         self.two_parts()
+        self.not_a_root()
         before = self.child.read_text(encoding="utf-8")
         self.assertIn("several projects", self.sync(self.child))
         self.assertEqual(self.child.read_text(encoding="utf-8"), before)
