@@ -102,6 +102,7 @@ _REGULATOR_VREF: dict[str, float] = {
     "TPS61022": 0.6,                                              # VREF = 600 mV PWM mode (SLVSDX7D p5)
     "TPS61023": 0.595,                                            # VREF = 595 mV PWM mode (SLVSF14B p5)
     "TPS61030": 0.5,                                              # VFB = 500 mV (TPS6103x SLUS534G p5)
+    "TPS61040": 1.233, "TPS61041": 1.233,                        # Vref = 1.233 V (TPS6104x SLVS413L p5; -Q1 SGLS276D p5)
     "TPS5430": 1.221,  "TPS5450": 1.221,  "TPS5410": 1.221,     # TPS5430/50/10 Vref = 1.221V
     "TPS54160": 0.8,   "TPS54260": 0.8,   "TPS54360": 0.8,      # TPS541x0/542x0/543x0 FB = 0.8V
     "TPS54040": 0.8,   "TPS54060": 0.8,                          # TPS54040/60 Vref = 0.8V
@@ -240,6 +241,8 @@ _REGULATOR_VREF: dict[str, float] = {
     "SPX1117": 1.25,                                              # VREF = 1.250 V (MaxLinear Rev. 2.2.0 p2)
     "AMS1117": 1.25,   "AMS1085": 1.25,
     "LM1117": 1.25,
+    # Natlinear
+    "LN2220": 0.6,                                                # VFB = 600 mV (LN2220 V1.2 p3)
     # Avia Semiconductor HX711 "24-Bit Analog-to-Digital Converter (ADC) for Weigh Scales" (English,
     # no revision number): analog-supply regulator VAVDD = VBG x (R1 + R2) / R1 (p.4)
     "HX711": 1.25,                                                 # VBG 1.25 V (Table 2 Key Electrical Characteristics, p.3)

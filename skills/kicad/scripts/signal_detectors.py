@@ -2445,6 +2445,17 @@ def _inductor_output_net(ctx: AnalysisContext, ref: str, inductor: str, sw_net: 
     return far, far
 
 
+def _rectified_divider_top(ctx: AnalysisContext, sw_net: str, far: str | None, fb_tops: list[str]) -> str | None:
+    """A boost's output: the top net of a feedback divider (*fb_tops*) that a rectifier joins to the switch
+    node. The inductor's *far* end is then on the input side (the supply, or the node behind its filter or
+    shunt). None when there is no such net, or when *far*, or a net one shunt past it, tops a feedback
+    divider (a buck)."""
+    if not far or not (_series_shunt_nets(ctx, far) | {far}).isdisjoint(fb_tops):
+        return None
+    return next((top for top in fb_tops if top != sw_net and not ctx.is_ground(top)
+                 and _rectifier_joins(ctx, sw_net, top)), None)
+
+
 # Common feedback reference voltages, tried in order when the part is not known.
 _HEURISTIC_VREFS = (0.6, 0.8, 1.0, 1.22, 1.25)
 
@@ -2554,6 +2565,7 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
     }
     # Boost/inverting stages run the inductor from the input to SW; its far side is not the output.
     far_side_is_input = False
+    boost_top = None
     inductor_ref = None
     fb_tops = [vd["top_net"] for vd in voltage_dividers if any(vd["mid_net"] == c[1] for c in cand.fb_candidates)]
 
@@ -2575,7 +2587,8 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
             if not vout_pin:
                 if inductor_end != out_rail:
                     reg_info["_inductor_end"] = inductor_end  # read by _attach_regulator_capacitors, which removes it
-                if out_rail and vin_pin and out_rail == vin_pin[1]:
+                boost_top = _rectified_divider_top(ctx, sw_net, out_rail, fb_tops)
+                if boost_top or (out_rail and vin_pin and out_rail == vin_pin[1]):
                     far_side_is_input = True
                 elif out_rail and out_rail != sw_net:
                     reg_info["output_rail"] = out_rail
@@ -2662,7 +2675,8 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
     if reg_info.get("topology") == "switching" and not reg_info.get("output_rail") and inductor_ref:
         out_rail, _ = _inductor_output_net(ctx, ref, inductor_ref, reg_info["sw_net"],
                                            vin_pin[1] if vin_pin else None, fb_tops)
-        if out_rail and vin_pin and out_rail == vin_pin[1]:
+        boost_top = _rectified_divider_top(ctx, reg_info["sw_net"], out_rail, fb_tops)
+        if boost_top or (out_rail and vin_pin and out_rail == vin_pin[1]):
             far_side_is_input = True
         elif out_rail and not ctx.is_ground(out_rail):
             reg_info["output_rail"] = out_rail
@@ -2707,7 +2721,7 @@ def _build_regulator_record(ctx: AnalysisContext, cand: _RegulatorCandidate,
     # the output rail; an FB pin tied straight to the output rail senses that channel (its divider,
     # if any, sits on another pin), so no other channel's divider applies; else the first with a
     # divider, else the first by name
-    out_rail = reg_info.get("output_rail")
+    out_rail = reg_info.get("output_rail") or boost_top
     # The dividers on the FB pins. One hung on the switch node does not measure the output, and one whose
     # top net reaches only capacitors is a compensation leg: real dividers first, then these in this order
     not_output = _switch_nodes(ctx, ref, reg_info.get("sw_net")) - {out_rail}
@@ -3085,6 +3099,11 @@ def _estimate_regulator_dissipation(ctx: AnalysisContext, power_regulators: list
                 # but cap at 2.0A for switching regulators)
                 output_caps = reg.get("output_capacitors", [])
                 total_cout = sum(c.get("farads", 0) for c in output_caps)
+                # A boost's reservoir capacitors are sized for the load's pulses, not its average: where
+                # they take the proxy to its cap, it carries no information.
+                if (round(total_cout * 1e4, 3) >= 2.0 and reg.get("sw_net") and reg.get("output_rail")
+                        and _rectifier_joins(ctx, reg["sw_net"], reg["output_rail"])):
+                    total_cout = 0
                 estimated_iout_a = min(total_cout * 1e4, 2.0) if total_cout > 0 else 0.2
 
                 # Determine sub-topology from part name/lib_id keywords

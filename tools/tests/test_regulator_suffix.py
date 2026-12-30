@@ -304,6 +304,16 @@ class FeedbackReference(unittest.TestCase):
         self.assertEqual(lookup_regulator_vref("XL7015E1", ""), (1.25, "lookup"))
         self.assertNotEqual(lookup_regulator_vref("XL60", "")[1], "lookup")
 
+    def test_boost_references(self):
+        # Vref 1.233 V: TPS6104x SLVS413L p5, TPS6104x-Q1 SGLS276D p5; VFB 600 mV: LN2220 V1.2 p3
+        for part, vref in [("TPS61040DBVR", 1.233), ("TPS61041DRVR", 1.233), ("TPS61040QDBVRQ1", 1.233),
+                           ("LN2220PAMR", 0.6)]:
+            self.assertEqual(lookup_regulator_vref(part, ""), (vref, "lookup"), part)
+            self.assertTrue(vref_key_covers_part(*regulator_vref_key(part, "")), part)
+        # neighbouring part numbers have data sheets of their own
+        for part in ["TPS61042DRBR", "TPS61045DRBR", "LN2230"]:
+            self.assertEqual(lookup_regulator_vref(part, ""), (None, ""), part)
+
 
 class OrderCodes(unittest.TestCase):
     def test_onsemi_ncp1117_order_codes(self):

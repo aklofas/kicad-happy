@@ -1,7 +1,8 @@
 """A regulator's inductor sits on one of the part's own switch pins (or, on a boost whose switch pin is
 not drawn on it, runs from the input pin to the rectifier's anode); a part with a pin named SW (a PLL's
 fast-lock switch) whose only inductor sits on an RF output or supply pin is not a regulator. The output
-is the inductor's other end, the named rail behind a sense shunt there, or a buck-boost's output pin."""
+is the inductor's other end, the named rail behind a sense shunt there, the rail behind a boost's
+rectifier, or a buck-boost's output pin."""
 import sys
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" 
 
 from kicad_types import build_analysis_context  # noqa: E402
 from signal_detectors import (  # noqa: E402
-    audit_power_pin_dc_paths, detect_design_observations, detect_power_regulators)
+    audit_power_pin_dc_paths, audit_rail_sources, detect_design_observations, detect_power_regulators)
 
 
 def _regulators(value, lib_id, pins, parts=()):
@@ -325,6 +326,113 @@ class OutputPastTheInductor(unittest.TestCase):
             with self.subTest(extra):
                 reg = _record("BQ25792", "Battery_Management:BQ25792", base + extra, coil)
                 self.assertEqual((reg.get("inductor"), reg.get("output_rail")), ("L1", output))
+
+
+class BoostOutput(unittest.TestCase):
+    """The rail behind the rectifier that tops the feedback divider, when the inductor's far end is not on
+    the part's input pin."""
+    PINS = [("1", "SW", "SWN"), ("2", "GND", "GND"), ("3", "FB", "FBN"), ("4", "VIN", "VIN_F")]
+    COIL = ("L1", "inductor", "10u", "VBAT", "SWN")
+    OUT = [_divider("VBOOST", "FBN")]
+
+    def _nets(self, parts, dividers=(), pins=PINS):
+        reg = _record("LM5158", "Regulator_Switching:LM5158", pins, parts, dividers=dividers)
+        self.assertNotIn("_far_side_is_input", reg)
+        return reg.get("output_rail"), reg.get("fb_net")
+
+    def _output(self, *args, **kw):
+        return self._nets(*args, **kw)[0]
+
+    @staticmethod
+    def _fet(drain, ref="Q1", source="SWN", typ="transistor"):
+        return (ref, typ, "SQJ974", {"1": ("G", ref + "_G"), "2": ("S", source), "3": ("D", drain)})
+
+    def test_behind_a_diode(self):
+        # the input pin behind a filter, on the output (it starts through the diode), or not known
+        for vin in ("VIN_F", "VBOOST", None):
+            pins = self.PINS[:3] + ([("4", "VIN", vin)] if vin else [])
+            self.assertEqual(self._output([self.COIL, _diode("D1", "SWN", "VBOOST")], self.OUT, pins), "VBOOST", vin)
+
+    def test_behind_a_synchronous_rectifier(self):
+        low = self._fet("SWN", "Q2", "GND")
+        for typ in ("transistor", "other"):
+            self.assertEqual(self._output([self.COIL, low, self._fet("VBOOST", typ=typ)], self.OUT), "VBOOST", typ)
+
+    def test_behind_an_input_shunt_or_filter(self):
+        for part in (("R1", "resistor", "0.1", "VBAT", "SNS"), ("FB1", "ferrite_bead", "600R", "VBAT", "SNS")):
+            coil = ("L1", "inductor", "10u", "SNS", "SWN")
+            self.assertEqual(self._output([part, coil, _diode("D1", "SWN", "VBOOST")], self.OUT), "VBOOST", part[0])
+
+    def test_the_channel_whose_rectifier_is_on_the_switch_node(self):
+        pins = self.PINS[:2] + [("3", "FB1", "FB_A"), ("4", "VIN", "VIN_F"), ("5", "FB2", "FB_B")]
+        other, boost = _divider("+3V3", "FB_A"), _divider("VBOOST", "FB_B", "R93", "R94")
+        for vin in ("VIN_F", "VBAT"):
+            on = [(n, name, vin if name == "VIN" else net) for n, name, net in pins]
+            for dividers in ([other, boost], [boost, other]):
+                self.assertEqual(self._nets([self.COIL, _diode("D1", "SWN", "VBOOST")], dividers, on), ("VBOOST", "FB_B"))
+
+    def test_a_buck_keeps_the_inductors_far_end(self):
+        coil = ("L1", "inductor", "10u", "SWN", "+5V")
+        for name, parts, dividers in (
+                ("catch diode", [_diode("D1", "GND", "SWN")], [_divider("+5V", "FBN")]),
+                ("synchronous", [self._fet("+12V"), self._fet("SWN", "Q2", "GND")], [_divider("+5V", "FBN")]),
+                ("no divider found", [_diode("D1", "GND", "SWN")], []),
+                ("divider behind a ferrite", [_diode("D1", "GND", "SWN"), ("FB1", "ferrite_bead", "600R", "+5V", "+5VA")],
+                 [_divider("+5VA", "FBN")]),
+                ("diode from the output to the switch node", [_diode("D1", "GND", "SWN"), _diode("D2", "+5VA", "SWN")],
+                 [_divider("+5VA", "FBN")]),
+                ("a diode to a second rail", [_diode("D1", "GND", "SWN"), _diode("D2", "SWN", "+9V")],
+                 [_divider("+9V", "FBN", "R93", "R94"), _divider("+5V", "FBN")])):
+            self.assertEqual(self._output([coil, *parts], dividers), "+5V", name)
+
+    def test_a_buck_with_an_output_shunt_and_an_input_divider(self):
+        # +24V - Q1 - SWN - L1 - VBAT_L - R1 (shunt) - VBAT; the second feedback pin senses the input
+        pins = self.PINS[:2] + [("3", "FB", "FBN"), ("4", "VIN", "VIN_F"), ("5", "FB2", "FBI")]
+        parts = [("L1", "inductor", "10u", "SWN", "VBAT_L"), ("R1", "resistor", "0.01", "VBAT_L", "VBAT"),
+                 self._fet("+24V"), self._fet("SWN", "Q2", "GND")]
+        out, sense = _divider("VBAT", "FBN"), _divider("+24V", "FBI", "R93", "R94")
+        for dividers in ([out, sense], [sense, out]):
+            self.assertNotEqual(self._output(parts, dividers, pins), "+24V")
+
+    def test_a_sepic_is_not_read_as_a_boost(self):
+        # its rectifier sits behind the coupling capacitor, not on the switch node
+        sepic = [self.COIL, ("C1", "capacitor", "10u", "SWN", "CPL"), ("L2", "inductor", "10u", "CPL", "GND"),
+                 _diode("D1", "CPL", "VBOOST")]
+        self.assertEqual(self._output(sepic, self.OUT), "VBAT")
+
+    def test_a_divider_the_rectifier_does_not_feed(self):
+        for name, parts, dividers in (
+                ("on another pin", [_diode("D1", "SWN", "VBOOST")], [_divider("VBOOST", "MON")]),
+                ("from another rail", [_diode("D1", "SWN", "LED_A")], [_divider("VREF", "FBN")]),
+                ("on the switch node", [_diode("D1", "SWN", "VBOOST")], [_divider("SWN", "FBN")])):
+            self.assertEqual(self._output([self.COIL, *parts], dividers), "VBAT", name)
+
+    def test_reservoir_capacitors_do_not_size_a_boosts_load(self):
+        def load(farads, parts, divider, vin):
+            pins = self.PINS[:3] + [("4", "VIN", vin)]
+            caps = [("C1", "capacitor", farads, divider["top_net"], "GND")]
+            power = _record("LM5158", "Regulator_Switching:LM5158", pins, parts + caps,
+                            dividers=[divider])["power_dissipation"]
+            return power["estimated_iout_A"], power["_iout_provenance"]["basis"]
+
+        boost = [("L1", "inductor", "10u", "+5V", "SWN"), _diode("D1", "SWN", "+12V")], _divider("+12V", "FBN"), "+5V"
+        buck = [("L1", "inductor", "10u", "SWN", "+5V"), _diode("D1", "GND", "SWN")], _divider("+5V", "FBN"), "+12V"
+        for farads in ("200u", "1000u"):
+            self.assertEqual(load(farads, *boost), load("DNP", *boost), farads)
+        self.assertEqual(load("1000u", *boost)[0], 0.2)
+        self.assertEqual(load("100u", *boost), (1.0, "total_cout_100uF"))
+        self.assertEqual(load("1000u", *buck), (2.0, "total_cout_1000uF"))
+
+    def test_open_jumpers_on_both_sides_are_reported(self):
+        # VCC_IN (sourced) - JP1 (open) - +BATT - L1 - SWN - D1 - +48VOUT - JP2 (open) - +48V
+        jumpers = [{"reference": ref, "default_state": "open", "nets": nets}
+                   for ref, nets in (("JP1", ["VCC_IN", "+BATT"]), ("JP2", ["+48VOUT", "+48V"]))]
+        parts = [("L1", "inductor", "10u", "+BATT", "SWN"), _diode("D1", "SWN", "+48VOUT"),
+                 *((j["reference"], "jumper", "", *j["nets"]) for j in jumpers)]
+        ctx = _context("LM5158", "Regulator_Switching:LM5158", self.PINS[:3] + [("4", "BIAS", "+BATT")], parts)
+        ctx.nets["VCC_IN"]["has_pwr_flag"] = True
+        found = audit_rail_sources(ctx, detect_power_regulators(ctx, [_divider("+48VOUT", "FBN")]), jumpers)
+        self.assertEqual({(f["nets"][0], f["rule_id"]) for f in found}, {("+BATT", "RS-002"), ("+48V", "RS-002")})
 
 
 class UnfittedInductor(unittest.TestCase):
