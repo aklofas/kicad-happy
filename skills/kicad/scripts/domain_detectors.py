@@ -19,8 +19,8 @@ from schematic.erc_pins import pin_kind
 from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, is_active_low_enable
 from kicad_core.parts import LED_VF_BY_COLOR, is_load_switch_part, led_color, lookup_regulator_vref
 from kicad_core.values import component_value, format_frequency
-from kicad_core.netnames import parse_voltage_from_net_name
-from detector_helpers import (is_addressable_led, is_fitted, is_led_rail, is_type_c_rd, led_forward_voltage,
+from kicad_core.netnames import net_leaf, parse_voltage_from_net_name
+from detector_helpers import (can_line, is_addressable_led, is_fitted, is_led_rail, is_type_c_rd, led_forward_voltage,
                               led_string, match_family, match_ic_keywords, get_unique_ics, get_pin_net, part_label,
                               symbol_name, type_c_cc_controller, type_c_rp, type_c_rp_rows)
 from finding_schema import make_finding, make_provenance
@@ -30,6 +30,27 @@ def _is_rail_switch(ctx: AnalysisContext, tc: dict) -> bool:
     """True when the transistor's emitter or source sits on ground or a supply rail."""
     ref_net = tc.get("emitter_net") or tc.get("source_net")
     return bool(ref_net) and (ctx.is_ground(ref_net) or ctx.is_power_net(ref_net))
+
+
+def _unique_connectors(ctx: AnalysisContext) -> list[dict]:
+    """The connectors, one record per part. The units of a multi-unit symbol share a reference, and
+    ``ctx.ref_pins`` holds the pins of all of them. Of other parts that share a reference (an
+    unannotated ``J?``), those with the same symbol, value and footprint would give the same record twice."""
+    by_ref: dict[str, list[dict]] = {}
+    for comp in ctx.components:
+        if comp["type"] == "connector":
+            by_ref.setdefault(comp["reference"], []).append(comp)
+    result: list[dict] = []
+    for ref, comps in by_ref.items():
+        units = {c.get("unit") or 1 for c in comps}
+        if len(units) == len(comps) and not ref.endswith("?"):
+            result.append(comps[0])
+        else:
+            parts: dict[tuple, dict] = {}
+            for c in comps:
+                parts.setdefault((c.get("lib_id"), c.get("value"), c.get("footprint")), c)
+            result += parts.values()
+    return result
 
 
 def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]) -> list[dict]:
@@ -484,6 +505,10 @@ _ETH_PAIR_PIN = re.compile(r"^(?:TD|RD|TX|RX|TRD|MX|MDI?|P?D)\d?_?(?:\+|-|P|N)$"
 # Generic PHY words, matched as words of their own: not inside ESP32-WROOM-32_Phys,
 # "Electrophyiological" or StackedEthernet.
 _ETH_PHY_WORDS = re.compile(r"(?<![a-z])(?:phy|ethernet|10base|100base|1000base)(?![a-z])")
+# A jack or transformer named in its description or footprint, not in its value or symbol. The
+# single-pair 1000BASE-T1 has no transformer.
+_ETH_JACK_WORDS = re.compile(r"rj-?45|8p8c", re.I)
+_ETH_MAGNETICS_WORDS = re.compile(r"10{1,3} ?base-?tx?(?![a-z0-9])", re.I)
 
 
 def _wired_to(ctx: AnalysisContext, ref: str, targets: set[str], hops: int = 3) -> bool | None:
@@ -565,6 +590,7 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
     eth_phys = []
     eth_magnetics = []
     eth_connectors = []
+    described_jacks = set()
     seen_eth_refs = set()
 
     for c in ctx.components:
@@ -575,7 +601,9 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                                   or _is_phy_by_word(c)):
             eth_phys.append(c)
             seen_eth_refs.add(c["reference"])
-        elif c["type"] == "transformer" and any(k in val_lib for k in magnetics_keywords):
+        elif c["type"] == "transformer" and (
+                any(k in val_lib for k in magnetics_keywords)
+                or _ETH_MAGNETICS_WORDS.search(val_lib + " " + (c.get("description") or ""))):
             eth_magnetics.append(c)
             seen_eth_refs.add(c["reference"])
         elif c["type"] == "connector":
@@ -584,6 +612,10 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                     or _has_integrated_magnetics(ctx, c)
                     or c["reference"].upper().startswith("LAN")):
                 eth_connectors.append(c)
+                seen_eth_refs.add(c["reference"])
+            elif _ETH_JACK_WORDS.search((c.get("description") or "") + " " + (c.get("footprint") or "")):
+                eth_connectors.append(c)
+                described_jacks.add(c["reference"])
                 seen_eth_refs.add(c["reference"])
 
     # BFS from each PHY's TX/RX pins through transformers/CMCs/
@@ -678,8 +710,19 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                 wired_to = {phy["reference"]} | eth_conn_refs
                 found_magnetics = [m for m in eth_magnetics
                                    if _wired_to(ctx, m["reference"], wired_to) is not False]
+            # No name says so, but it sits between this PHY and a jack. A common-mode choke has 4 pins
+            # a pair, 8 for the two pairs of 10/100; a transformer adds the centre taps.
+            if not found_magnetics:
+                found_magnetics = [c for c in ctx.components if c["type"] == "transformer"
+                                   and len(ctx.ref_pins.get(c["reference"], {})) >= 12
+                                   and _wired_to(ctx, c["reference"], {phy["reference"]})
+                                   and _wired_to(ctx, c["reference"], eth_conn_refs)]
+            # A jack known only by its description or footprint may carry RS-485 or a console: it
+            # counts when wired to this PHY or to its transformer.
             if not found_connectors:
-                found_connectors = eth_connectors
+                wired_to = {phy["reference"]} | {m["reference"] for m in found_magnetics}
+                found_connectors = [c for c in eth_connectors if c["reference"] not in described_jacks
+                                    or _wired_to(ctx, c["reference"], wired_to)]
 
             # Bob Smith termination: ~75Ω from transformer center tap via cap to chassis GND
             # Reduces common-mode noise on Ethernet cable for EMC compliance
@@ -2685,10 +2728,7 @@ def audit_esd_protection(ctx: AnalysisContext,
 
     results: list[dict] = []
 
-    for comp in ctx.components:
-        if comp["type"] != "connector":
-            continue
-
+    for comp in _unique_connectors(ctx):
         interface_type, risk_level = _classify_connector_interface(comp)
 
         # Collect signal nets on this connector (exclude GND and power rails)
@@ -2791,14 +2831,29 @@ _DEBUG_CONNECTOR_KEYWORDS = (
 _DEBUG_UNNAMED_PIN_LIMIT = 40
 
 
+def _single_wire_debug(ctx: AnalysisContext, net: str) -> bool:
+    """*net*, directly or behind one two-pin jumper or resistor, reaches an IC's ``SWIO`` pin, and that
+    IC has no debug clock pin: a one-wire debug interface, which needs no SWCLK."""
+    reach = {net}
+    for p in ctx.nets.get(net, {}).get("pins", []):
+        far = {n for n, _ in ctx.ref_pins.get(p["component"], {}).values() if n}
+        if (ctx.comp_lookup.get(p["component"]) or {}).get("type") in ("jumper", "resistor") and len(far) == 2:
+            reach |= far
+    for p in (q for n in sorted(reach) for q in ctx.nets.get(n, {}).get("pins", [])):
+        if ((ctx.comp_lookup.get(p["component"]) or {}).get("type") == "ic"
+                and "SWIO" in re.split(r"[^A-Z0-9]+", (p.get("pin_name") or "").upper())):
+            names = [(q.get("name") or "").upper() for c in ctx.components
+                     if c["reference"] == p["component"] for q in c.get("pins") or []]
+            if not any(clock in name for name in names for clock in ("SWCLK", "SWCK", "SWDCK", "TCK")):
+                return True
+    return False
+
+
 def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
     """Detect SWD/JTAG debug connectors and validate pin connections."""
     results: list[dict] = []
 
-    for comp in ctx.components:
-        if comp["type"] != "connector":
-            continue
-
+    for comp in _unique_connectors(ctx):
         val = comp.get("value", "").lower()
         lib = comp.get("lib_id", "").lower()
         combined = val + " " + lib
@@ -2810,6 +2865,10 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
         pin_map: dict[str, tuple[str, str]] = {}  # pin_name_upper -> (net, pin_num)
         for pin_num, (net_name, _) in ctx.ref_pins.get(comp["reference"], {}).items():
             if not net_name or net_name not in ctx.nets:
+                continue
+            # A no-connect marker on a pin wired to nothing else: the connector does not use it.
+            if ctx.nets[net_name].get("no_connect") and all(
+                    p["component"] == comp["reference"] for p in ctx.nets[net_name]["pins"]):
                 continue
             for p in ctx.nets[net_name]["pins"]:
                 if p["component"] == comp["reference"] and p["pin_number"] == pin_num:
@@ -2914,6 +2973,8 @@ def detect_debug_interfaces(ctx: AnalysisContext) -> list[dict]:
         # Determine missing and floating pins
         if interface_type == "swd":
             required = {"SWDIO", "SWCLK"}
+            if "SWDIO" in swd_found and _single_wire_debug(ctx, swd_found["SWDIO"]["net"]):
+                required = {"SWDIO"}
         elif interface_type == "jtag":
             required = {"TCK", "TMS", "TDI", "TDO"}
         else:
@@ -5837,6 +5898,52 @@ def _ground_pin_on_wired_unnamed_net(ctx: AnalysisContext, ref: str, pin_num: st
                and ctx.is_ground(p.get("pin_name")) for p in pins)
 
 
+_RELAY_NAME = re.compile(r"relay|contactor", re.I)
+_SWITCH_NAME = re.compile(r"switch|button|(?<![a-z])sw_|key", re.I)
+_RELAY_COIL_PIN = re.compile(r"A[12]|.*COIL.*|[+-]", re.I)
+
+
+def _is_relay(ctx: AnalysisContext, ref: str) -> bool:
+    """A part typed ``relay`` that is one by its names, or that has four or more pins (coil and
+    contacts) with no electrical type on a ``K1`` or ``K_S1`` reference. The type alone also covers a
+    K-numbered logic IC, key switch or header, and a terminal block numbered ``KF2``."""
+    comp = ctx.comp_lookup.get(ref) or {}
+    if comp.get("type") != "relay":
+        return False
+    names = " ".join(comp.get(k) or "" for k in ("value", "lib_id", "footprint", "description"))
+    if _RELAY_NAME.search(names):
+        return True
+    pins = ctx.ref_pins.get(ref, {})
+    kinds = {pin_kind(p.get("pin_type")) for net, _ in pins.values() if net
+             for p in ctx.nets.get(net, {}).get("pins", []) if p["component"] == ref}
+    return (len(pins) >= 4 and not re.match(r"K[A-Z]", ref, re.I) and kinds <= {"passive", "unspecified", "no_connect"}
+            and not _SWITCH_NAME.search(names))
+
+
+# With the antenna pin names and CANH / CANL: a line that needs its ground also behind a relay.
+_LINE_WORDS = frozenset({"TX", "RX", "TXD", "RXD", "TRANSMIT", "RECEIVE", "CAN"})
+
+
+def _names_rf_or_can_line(name: str) -> bool:
+    """A net name or connector value that says antenna, RF, transmit, receive or CAN."""
+    words = re.findall(r"[A-Z]+", name.upper())
+    return (any(w in _LINE_WORDS or w in _ANTENNA_PIN_NAMES for w in words)
+            or can_line(name, "H") or can_line(name, "L"))
+
+
+def _relay_contact_net(ctx: AnalysisContext, net: str) -> bool:
+    """A net that reaches only relay contacts and connectors: a switched load wire, whose return
+    is another contact, not a signal that needs a ground beside it. A coil pin is no contact, and
+    an RF or CAN line stays a signal."""
+    if _names_rf_or_can_line(net_leaf(net)):
+        return False
+    pins = ctx.nets.get(net, {}).get("pins", [])
+    others = [p for p in pins if (ctx.comp_lookup.get(p["component"]) or {}).get("type") != "connector"]
+    return bool(others) and all(
+        _is_relay(ctx, p["component"]) and not _RELAY_COIL_PIN.fullmatch(p["pin_number"])
+        and not _RELAY_COIL_PIN.fullmatch(p.get("pin_name") or "") for p in others)
+
+
 def audit_connector_ground_distribution(ctx: AnalysisContext) -> list[dict]:
     """Check ground pin distribution on multi-pin connectors.
 
@@ -5844,9 +5951,8 @@ def audit_connector_ground_distribution(ctx: AnalysisContext) -> list[dict]:
     Flags connectors with >4 signal pins per ground pin or no ground pins.
     """
     results: list[dict] = []
-    for comp in ctx.components:
-        if comp.get("type") != "connector":
-            continue
+    for comp in _unique_connectors(ctx):
+        line_connector = _names_rf_or_can_line(comp.get("value") or "")
         pin_nets = comp.get("pin_nets", {})
         # Also build from ref_pins if pin_nets not populated on the component
         if not pin_nets:
@@ -5865,7 +5971,7 @@ def audit_connector_ground_distribution(ctx: AnalysisContext) -> list[dict]:
                 continue
             if ctx.is_ground(net) or _ground_pin_on_wired_unnamed_net(ctx, ref, pin_num, net):
                 gnd_count += 1
-            elif not ctx.is_power_net(net):
+            elif not ctx.is_power_net(net) and (line_connector or not _relay_contact_net(ctx, net)):
                 signal_count += 1
 
         if signal_count == 0:
@@ -6499,8 +6605,8 @@ def detect_headphone_jack(ctx: AnalysisContext) -> list[dict]:
     """AH-001: Detect headphone jack insertion detection and codec wiring."""
     results: list[dict] = []
     codecs = [ic for ic in get_unique_ics(ctx) if match_ic_keywords(ic, _AUDIO_CODEC_KEYWORDS)]
-    hp_jacks = [c for c in ctx.components if c['type'] == 'connector'
-                and any(k in (c.get('value', '') + ' ' + c.get('lib_id', '')).lower() for k in _HP_JACK_KEYWORDS)]
+    hp_jacks = [c for c in _unique_connectors(ctx)
+                if any(k in (c.get('value', '') + ' ' + c.get('lib_id', '')).lower() for k in _HP_JACK_KEYWORDS)]
     if not hp_jacks:
         return results
 
