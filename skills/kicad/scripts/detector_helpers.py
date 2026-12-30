@@ -182,6 +182,40 @@ def bridged_jumper_pads(comp: dict, pin_count: int) -> frozenset[str]:
     return frozenset()
 
 
+def network_far_net(ctx: AnalysisContext, pin: dict) -> str | None:
+    """The net at the other end of the resistor-network element that *pin* belongs to:
+    R1.1 and R1.2 on a pack, R1 and common on a bussed network. None for a symbol that does not
+    name its pins that way, and for the pin named common, which has no single far end. Of a bussed
+    network drawn in units (R1.2, R2.2, ...) only R1.2 is read, and only when the shared pin is named
+    R1.1 (some symbols name it R1)."""
+    m = re.fullmatch(r'(R\d+)(?:\.([12]))?', pin.get('pin_name') or '', re.I)
+    ref = pin['component']
+    # A reference that several networks share (RN?) does not tell their pins apart; the units of one
+    # network share it too.
+    units = [c.get('unit') for c in ctx.components if c['reference'] == ref]
+    if not m or len(set(units)) < len(units):
+        return None
+    far = f'{m.group(1)}.{3 - int(m.group(2))}'.lower() if m.group(2) else 'common'
+    for number, (net, _) in ctx.ref_pins.get(ref, {}).items():
+        for p in ctx.nets.get(net, {}).get('pins', []):
+            if (p['component'] == ref and p['pin_number'] == number
+                    and (p.get('pin_name') or '').lower() == far):
+                return net
+    return None
+
+
+def resistor_far_net(ctx: AnalysisContext, pin: dict, net_name: str) -> str | None:
+    """The net behind the resistor, or the resistor-network element, that *pin* on *net_name*
+    belongs to; None for a pin of another part."""
+    kind = ctx.comp_lookup.get(pin['component'], {}).get('type')
+    if kind == 'resistor_network':
+        return network_far_net(ctx, pin)
+    if kind != 'resistor':
+        return None
+    n1, n2 = ctx.get_two_pin_nets(pin['component'])
+    return n2 if n1 == net_name else n1
+
+
 def rail_behind_bridged_jumper(ctx: AnalysisContext, net: str | None) -> str | None:
     """The supply rail other than ground that *net* reaches through pads a jumper joins
     as built (a pull-up's far side on a cuttable I2C pull-up jumper); else None. One hop only, and a pad the jumper leaves open is not followed, so a VCC /

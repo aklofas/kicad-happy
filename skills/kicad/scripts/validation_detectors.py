@@ -40,7 +40,7 @@ from detector_helpers import (
     can_pin_pair, can_split_termination, get_components_by_type,
     get_pin_net, get_unique_ics, index_two_pin_components, is_addressable_led, is_fitted, is_led_rail,
     led_forward_voltage, led_string, match_ic_keywords, part_label, rail_behind_bridged_jumper,
-    symbol_name,
+    resistor_far_net, symbol_name,
 )
 from finding_schema import make_finding, make_provenance
 from lookup_helpers import get_facts, has_data, best
@@ -1051,11 +1051,9 @@ def _pull_level(ctx: AnalysisContext, net_name: str) -> float | None:
         return None
     conductance = current = 0.0
     for q in ctx.nets.get(net_name, {}).get('pins', []):
-        comp = ctx.comp_lookup.get(q['component'], {})
-        if comp.get('type') != 'resistor' or not is_fitted(comp):
+        if not is_fitted(ctx.comp_lookup.get(q['component'], {})):
             continue
-        n1, n2 = ctx.get_two_pin_nets(q['component'])
-        other = n2 if n1 == net_name else n1
+        other = resistor_far_net(ctx, q, net_name)
         if not other or other == net_name:
             continue
         if ctx.is_ground(other):
@@ -1081,11 +1079,7 @@ def _pull_up_rails(ctx: AnalysisContext, net_name: str) -> dict[str, float | Non
     unknown); a rail at or below 0 V is no pull-up."""
     rails: dict[str, float | None] = {}
     for q in ctx.nets.get(net_name, {}).get('pins', []):
-        comp = ctx.comp_lookup.get(q['component'], {})
-        if comp.get('type') != 'resistor':
-            continue
-        n1, n2 = ctx.get_two_pin_nets(q['component'])
-        other = n2 if n1 == net_name else n1
+        other = resistor_far_net(ctx, q, net_name)
         if not other or other == net_name or not ctx.is_power_net(other) or ctx.is_ground(other):
             continue
         v = ctx.rail_voltage_or(other, parse_voltage_from_net_name)
