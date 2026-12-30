@@ -1361,25 +1361,53 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 parent[sk] = sk
             return sk
 
+        # A bus does not merge two nets that each have a global driver (a global label, a
+        # global power symbol or a global power pin): KiCad 10 leaves such a net under its own
+        # name and gives that name to the bus member (propagateToNeighbors). Where two of them
+        # share a member, KiCad's processing order picks the one the member's other nets
+        # follow; here it is the first one joined.
+        global_roots = {find(pk) for pk, _nm in global_power_pins}
+        global_roots.update(
+            find(pk) for pk, infos in point_info.items()
+            if any(i.get("label_type") == "global_label"
+                   or (i["source"] == "power_symbol" and i.get("power_scope") != "local")
+                   for i in infos))
+        kept_apart: list[tuple] = []  # (point, point) of two global nets that share a member
+        same_member: dict[tuple, tuple] = {}  # member slot -> a slot its bus links it to
+
+        def bus_member(slot):
+            """The slot that stands for all slots the buses link to ``slot``, whatever their nets."""
+            while slot in same_member:
+                slot = same_member[slot]
+            return slot
+
+        def bus_union(a, b):
+            if a[0] == "bus" and b[0] == "bus" and bus_member(a) != bus_member(b):
+                same_member[bus_member(a)] = bus_member(b)
+            ra, rb = find(a), find(b)
+            if ra == rb:
+                return
+            if ra in global_roots and rb in global_roots:
+                kept_apart.append((a, b))
+                return
+            union(ra, rb)
+            if ra in global_roots:
+                global_roots.add(rb)  # union() keeps rb as the root
+
+        # The members each net carries on a sheet, by the nets as drawn, before a bus joins any.
+        drawn_net = {ks[0]: find(ks[0]) for ks in label_keys.values()}
+        members_on: dict[tuple, dict] = {}  # (sheet, net) -> {(bus name or cluster, member): slot}
+
         # KiCad makes such a net the first member of a bus on its sheet that carries the name
         # of a bus label on the wire, and names it after that member, unless a global label
         # or a global power pin drives the net.
-        global_points = {pk for pk, _nm in global_power_pins}
         for (s, cid), k0 in net_point.items():
             buses = bus_graphs[s].same_named_buses(cid)
-            if not buses:
-                continue
-            root = find(k0)
-            points = [k for k in parent if find(k) == root]
-            if any(k in global_points
-                   or any(i.get("label_type") == "global_label"
-                          or (i["source"] == "power_symbol" and i.get("power_scope") != "local")
-                          for i in point_info.get(k, ()))
-                   for k in points):
+            if not buses or find(k0) in global_roots:
                 continue
             for other, member in buses:
                 member_slots.add(bus_slot(s, other, member))
-                union(k0, bus_slot(s, other, member))
+                bus_union(k0, bus_slot(s, other, member))
 
         # (A) Name-based member joining for local/global/hier bus labels. Sheet-pin
         # ("pin") labels are excluded: their members name the child's nets,
@@ -1423,21 +1451,22 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 slot = bus_slot(s, cid, member)
                 lk = label_keys.get((member, s))
                 if lk:
-                    union(slot, lk[0])
+                    members_on.setdefault((s, drawn_net[lk[0]]), {})[(bare, member)] = slot
+                    bus_union(slot, lk[0])
                 rep = member_rep.get((s, member))
                 if rep is None:
                     member_rep[(s, member)] = slot
                 else:
-                    union(rep, slot)
+                    bus_union(rep, slot)
                 if role == "global":
                     grep_ = global_rep.get(member)
                     if grep_ is None:
                         global_rep[member] = slot
                     else:
-                        union(grep_, slot)
+                        bus_union(grep_, slot)
                     gk = label_keys.get(member)
                     if gk:
-                        union(slot, gk[0])
+                        bus_union(slot, gk[0])
 
         # (A2) Several bus labels on one bus wire: KiCad renames the other
         # labels' members onto the label that drives the bus (matchBusMember),
@@ -1446,7 +1475,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             g = bus_graphs[s]
             for cid in g.labelled_clusters():
                 for m, d in g.member_aliases(cid):
-                    union(bus_slot(s, cid, m), bus_slot(s, cid, d))
+                    bus_union(bus_slot(s, cid, m), bus_slot(s, cid, d))
 
         # (A3) A bus with no bus label is driven by one of its sheet pins. KiCad promotes
         # that pin to a strong driver (processSubGraphs), so its members join the sheet's
@@ -1487,10 +1516,11 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 slot = bus_slot(s, cid, member)
                 lk = label_keys.get((member, s))
                 if lk:
-                    union(slot, lk[0])
+                    members_on.setdefault((s, drawn_net[lk[0]]), {})[(cid, member)] = slot
+                    bus_union(slot, lk[0])
                 rep = driver_member.get((s, member))
                 if rep is not None:
-                    union(rep, slot)
+                    bus_union(rep, slot)
 
         # (B) A bus entry joins nothing by itself: the member labels on its wire do, in (A).
         # Two wires that only cross at an entry's tip are two nets in KiCad; wires that end
@@ -1610,13 +1640,23 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
                 member_pairs, _reason = pair_bus_members(
                     grp[0]["name"], grp[0]["members"], other["name"], other["members"])
                 for rm, em in member_pairs:
-                    union(bus_slot(grp[0]["sheet"], grp[0]["cluster"], rm),
-                          bus_slot(other["sheet"], other["cluster"], em))
+                    bus_union(bus_slot(grp[0]["sheet"], grp[0]["cluster"], rm),
+                              bus_slot(other["sheet"], other["cluster"], em))
 
         all_unresolved: list = []
         for (ps, pc, pm), (cs, cc, cm) in match_ports(
                 pin_ports, hier_ports, all_unresolved):
-            union(bus_slot(ps, pc, pm), bus_slot(cs, cc, cm))
+            bus_union(bus_slot(ps, pc, pm), bus_slot(cs, cc, cm))
+
+        # The exception to bus_union's rule: a net that carries two bus members on one sheet
+        # ties them together, and KiCad 10 gives its name to the nets of both, the globally
+        # driven ones included (buildConnectionGraph, "buses that have been linked together").
+        # On any other member that net stays apart from another global net.
+        tied = {bus_member(slot) for on in members_on.values() if len(on) > 1
+                for slot in on.values()}
+        for a, b in kept_apart:
+            if any(k[0] == "bus" and bus_member(k) in tied for k in (a, b)):
+                union(a, b)
 
         bus_elements["_unresolved"] = all_unresolved + [
             u for s in sorted(bus_graphs) for u in bus_graphs[s].unresolved]
