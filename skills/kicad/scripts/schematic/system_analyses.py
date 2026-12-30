@@ -2104,7 +2104,7 @@ def analyze_power_sequencing(ctx: AnalysisContext,
             for pname, (net, pnum) in ic_pins.items():
                 # a charger's ~{CE} (or CE#, CE_N, /CE, nCE) with nothing on it is held on by its
                 # internal pull-down
-                if pname in ("~{CE}", "CE#", "CE_N", "/CE", "NCE") and not any(
+                if pname in ("~{CE}", *(n for n in ACTIVE_LOW_ENABLE_NAMES if "CE" in n)) and not any(
                         p["component"] != ref and not p["component"].startswith("#")
                         and is_fitted(comp_lookup.get(p["component"]) or {})
                         for p in nets.get(net, {}).get("pins", [])):

@@ -14,13 +14,15 @@ drive an enable.
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
 
 from domain_detectors import build_power_sequencing_graph  # noqa: E402
-from kicad_core.classify import is_active_low_enable  # noqa: E402
+from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, is_active_low_enable  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
 from schematic.system_analyses import analyze_power_sequencing  # noqa: E402
+from signal_detectors import detect_power_regulators  # noqa: E402
 
 _RAILS = {"+12V", "+5V", "-12V", "GND"}
 
@@ -167,6 +169,18 @@ class ChargerEnablePin(unittest.TestCase):
         self.assertEqual(dep["en_source"], "always_on")
 
 
+class EnablePinInTheRegulatorRecord(unittest.TestCase):
+    def test_an_enable_pin_gives_the_record_nothing(self):
+        def record(name):
+            ctx, _ = _build([("U1", "AP2112K-3.3", [(name, "CTL")], False)])
+            return detect_power_regulators(ctx, [])
+        plain = record("NC")
+        self.assertEqual([(r["input_rail"], r["output_rail"]) for r in plain], [("+12V", "OUT_U1")])
+        for name in ("EN", "ENABLE", "ON", "~{SHDN}", "SHDN", "~{EN}", "EN1", "EN_1"):
+            with self.subTest(name=name):
+                self.assertEqual(record(name), plain)
+
+
 class ActiveLowSpellings(unittest.TestCase):
     """Both readers: power sequencing dependencies and the power tree."""
 
@@ -210,6 +224,31 @@ class ActiveLowSpellings(unittest.TestCase):
         out = _sequencing([("U1", "BQ24078RGTR", [("CE#", "CE_OPEN")], False)])
         self.assertIsNone(next((d for d in out.get("dependencies", []) if d["regulator"] == "U1"), None))
         self.assertNotIn("floating_en_warnings", out)
+
+    def test_every_open_ce_spelling_is_not_a_floating_enable(self):
+        for spelling in ("~{CE}", "CE_N", "/CE", "nCE"):
+            with self.subTest(spelling=spelling):
+                out = _sequencing([("U1", "BQ24078RGTR", [(spelling, "CE_OPEN")], False)])
+                self.assertEqual(out.get("dependencies", []), [])
+                self.assertNotIn("floating_en_warnings", out)
+
+    def test_open_active_low_en_is_still_a_floating_enable(self):
+        # only the CE spellings are a charger's pin with a pull-down inside
+        for spelling in ("EN#", "EN_N", "/EN", "nEN"):
+            with self.subTest(spelling=spelling):
+                out = _sequencing([("U1", "TPS2051BDBVR", [(spelling, "EN_OPEN")], False)])
+                self.assertEqual([w["en_pin"] for w in out["floating_en_warnings"]], [spelling.upper()])
+
+    def test_a_ce_spelling_added_to_the_shared_list_is_read_as_open_ce_too(self):
+        with mock.patch("schematic.system_analyses.ACTIVE_LOW_ENABLE_NAMES",
+                        (*ACTIVE_LOW_ENABLE_NAMES, "CE_B")):
+            out = _sequencing([("U1", "BQ24078RGTR", [("CE_B", "CE_OPEN")], False)])
+        self.assertEqual(out.get("dependencies", []), [])
+        self.assertNotIn("floating_en_warnings", out)
+
+    def test_chip_enable_is_an_enable_to_power_sequencing(self):
+        dep = _dep([("U1", "TPS54331", [("CHIP_ENABLE", "+5V")], False)])
+        self.assertEqual((dep["en_pin"], dep["en_source"]), ("CHIP_ENABLE", "always_on"))
 
     def test_overbar_enable_on_a_rail_stays_always_on(self):
         # A rail on an active-low enable is read as always on: a charger's CE stops charging only

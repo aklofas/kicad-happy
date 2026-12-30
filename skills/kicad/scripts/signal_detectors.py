@@ -2075,7 +2075,6 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
     # Look for regulator pin patterns
     fb_pin = None
     sw_pin = None
-    en_pin = None
     vin_pin = None
     vout_pin = None
     boot_pin = None
@@ -2099,9 +2098,6 @@ def _screen_regulator_candidate(ctx: AnalysisContext, ic: dict) -> _RegulatorCan
                                                and _drives_smps_inductor(ctx, ref, net)):
             if not sw_pin:
                 sw_pin = (pname, net)
-        elif pname in ("EN", "ENABLE", "ON", "~{SHDN}", "SHDN", "~{EN}") or \
-             (pn_base == "EN" and len(pname) <= 4):
-            en_pin = (pname, net)
         elif pn_parts & {"VIN", "VI", "IN", "PVIN", "AVIN", "INPUT"} or pname == "VDDSMPS":
             vin_pin = (pname, net)
         elif pn_parts & _VOUT_PIN_NAMES:
