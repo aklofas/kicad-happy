@@ -178,12 +178,71 @@ class PowerSwitchRails(unittest.TestCase):
         r = switch("LTC4412", pins)
         self.assertEqual((r["input_rails"], r["output_rail"]), (["+3V3"], "VDD_USB"))
 
-    def test_output_rail_alone_is_not_the_input(self):
+    def test_numbered_inputs_and_outputs(self):
         pins = [("1", "GND", "power_in", "GND"), ("2", "IN1", "input", "n1"),
                 ("3", "IN2", "input", "n1"), ("4", "EN", "passive", "DRV"),
                 ("6", "OUT1", "power_out", "+5V"), ("7", "OUT2", "passive", "+5V")]
         r = switch("TPS2051BD", pins)
+        self.assertEqual((r["input_rail"], r["output_rail"]), ("n1", "+5V"))
+
+    def test_output_rail_alone_is_not_the_input(self):
+        r = switch("TPS2051BD", [("1", "GND", "power_in", "GND"), ("4", "EN", "passive", "DRV"),
+                                 ("6", "OUT1", "power_out", "+5V")])
         self.assertEqual((r["input_rail"], r["output_rail"]), (None, "+5V"))
+
+    def test_power_mux_inputs_and_doubled_output(self):
+        # TI TPS2121 (SLVSEA3F, p. 4): IN1, IN2 power inputs, OUT power output
+        for in1, in2, out in (("IN1", "IN2", "OUT"), ("IN_1", "IN_2", "OUT_1"), ("V_{IN1}", "V_{IN2}", "V_{OUT}")):
+            with self.subTest(in1=in1):
+                r = switch("TPS2121", [("7", in1, "power_in", "VDD_USB"), ("2", in2, "power_in", "+5V"),
+                                       ("1", out, "power_out", "SYS"), ("8", "OUT_2", "power_out", "SYS"),
+                                       ("6", "PR1", "input", "+3V3"), ("5", "OV1", "input", "n1")])
+                self.assertEqual((r["input_rails"], r["output_rail"]), (["VDD_USB", "+5V"], "SYS"))
+
+    def test_marked_up_rail_names_of_a_load_switch(self):
+        r = switch("TPS22965", [("1", "V_{IN}", "passive", "n1"), ("7", "V_{OUT}", "passive", "n2"),
+                                ("4", "VBIAS", "passive", "+5V"), ("3", "ON", "input", "DRV")])
+        self.assertEqual((r["input_rail"], r["output_rail"]), ("n1", "n2"))
+
+    def test_two_outputs_of_a_dual_switch_are_not_one_rail(self):
+        r = switch("TPS2052B", [("2", "IN", "power_in", "+5V"), ("3", "EN1", "input", "DRV"),
+                                ("4", "EN2", "input", "DRV2"), ("7", "OUT1", "power_out", "n1"),
+                                ("6", "OUT2", "power_out", "n2")])
+        self.assertEqual((r["input_rail"], r["output_rail"]), ("+5V", None))
+
+    def test_numbered_pins_leave_no_rail_to_guess(self):
+        # two inputs on two nets: the second is not the output
+        dual = [("1", "IN1", "power_in", "+5V"), ("2", "IN2", "power_in", "+3V3"),
+                ("7", "OUT1", "power_out", "VDD_USB"), ("6", "OUT2", "power_out", "VOUT_SW")]
+        r = switch("TPS2052B", dual)
+        self.assertEqual((r["input_rail"], r["output_rail"]), (None, None))
+        for one, two in (("OUT1", "OUT2"), ("out_1", "out_2"), ("V_{OUT1}", "V_{OUT2}")):
+            with self.subTest(one=one):
+                r = switch("TPS2121", [("1", one, "power_out", "+5V"), ("2", two, "power_out", "VOUT_SW")])
+                self.assertEqual((r["input_rails"], r["output_rail"]), ([], None))
+
+    def test_unwired_numbered_pin_leaves_no_rail_to_guess(self):
+        ctx = ctx_of([("U1", "TPS2052B", [("8", "FLG", "output", "+3V3"), ("5", "PG", "output", "+5V")])])
+        self.assertIsNotNone(dd.detect_power_path(ctx)[0]["output_rail"])
+        for name in ("IN1", "OUT2"):
+            with self.subTest(name=name):
+                ctx.components[0]["pins"].append({"number": "2", "name": name, "type": "power_in"})
+                (r,) = dd.detect_power_path(ctx)
+                self.assertEqual((r["input_rail"], r["output_rail"]), (None, None))
+                ctx.components[0]["pins"].pop()
+
+    def test_pins_without_a_number_leave_the_net_order(self):
+        for name in ("IN", "OUTA", "SENSE1", "1N1"):
+            with self.subTest(name=name):
+                ctx = ctx_of([("U1", "NCP380", [("1", "", "passive", "+5V"), ("2", "", "passive", "+3V3")])])
+                ctx.components[0]["pins"].append({"number": "9", "name": name, "type": "passive"})
+                (r,) = dd.detect_power_path(ctx)
+                self.assertEqual((r["input_rail"], r["output_rail"]), ("+5V", "+3V3"))
+
+    def test_names_that_only_start_like_a_rail_pin(self):
+        r = switch("TPS2121", [("1", "1N1", "power_in", "VDD_USB"), ("2", "INT", "output", "+3V3"),
+                               ("3", "OUT", "power_out", "SYS"), ("4", "IN_OK", "output", "n1")])
+        self.assertEqual((r["input_rails"], r["output_rail"]), ([], "SYS"))
 
     def test_status_output_on_a_rail_leaves_the_net_order(self):
         for name in ("FLG", "~{FAULT}"):

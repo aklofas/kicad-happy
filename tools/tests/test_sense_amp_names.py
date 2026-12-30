@@ -61,6 +61,18 @@ SENSE_AMP_FAMILIES = {
                 "Amplifier, 6102fe, p. 1"),
     "LTC6103": ("LTC6103HMS8", "ADI LTC6103 Dual High Voltage, High Side Current Sense Amplifier, 6103f, p. 1"),
     "LTC4151": ("LTC4151CMS", "ADI LTC4151 High Voltage I2C Current and Voltage Monitor, Rev C, p. 1"),
+    "NCS21671": ("NCS21671SQ050T2G", "onsemi NCS21671, NCV21671 Current-Shunt Monitors, Zero-Drift, 40 V "
+                 "Common Mode, Rev. 0 May 2023, p. 1"),
+    "NCS210R/211R/213R/214R": ("NCS214RMUTAG", "onsemi NCS210R, NCS211R, NCS213R, NCS214R (and NCV) "
+                               "Current-Shunt Monitors, Rev. 9 June 2023, p. 1"),
+    "NCV210R/211R/213R/214R": ("NCV211RSQT2G", "same data sheet, p. 1"),
+    "TSC101": ("TSC101CILT", "ST TSC101 High side current sense amplifier, Doc ID 13313 Rev 3, p. 1"),
+    "ACS37002": ("ACS37002LMABTR-050B5", "Allegro ACS37002 400 kHz, High Accuracy Current Sensor, "
+                 "ACS37002-DS Rev. 11, p. 1"),
+    "ACS37612": ("ACS37612LLUATR-015B5", "Allegro ACS37612 Coreless, High Precision, Hall-Effect Current "
+                 "Sensor IC, ACS37612-DS Rev. 3, p. 1"),
+    "ACS37800": ("ACS37800", "Allegro ACS37800 Isolated, Digital Output, Power Monitoring IC, "
+                 "ACS37800-DS Rev. 4, p. 1"),
     "ZXCT": ("ZXCT1010E5TA", "Diodes ZXCT1010 Enhanced High-Side Current Monitor, DS33442 Rev. 11, p. 1"),
 }
 
@@ -79,6 +91,8 @@ NOT_SENSE_AMPS = {
               "SBOS445C revised December 2015, p. 1",
     "INA826": "TI INA826 Precision, 200-uA Supply Current, 3-V to 36-V Supply Instrumentation Amplifier "
               "With Rail-to-Rail Output, SBOS562G revised June 2020, p. 1",
+    "NCS2250SN2T1G": "onsemi NCS2250, NCS2252 Comparator, High Speed, Rev. 6 June 2022, p. 1",
+    "NCS20072DR2G": "onsemi NCS20071, NCS20072, NCS20074 Operational Amplifier, Rev. 15 February 2026, p. 1",
     "TMC7300-Trinamic": "stepper driver; 'ina' inside the maker's name",
 }
 
@@ -149,7 +163,8 @@ class SenseAmpNames(unittest.TestCase):
     def test_sense_amp_part_numbers(self):
         for value, lib in (("INA219", "Analog_ADC:INA219AxD"), ("INA3221", "Power_Management:INA3221"),
                            ("INA180A1", "Amplifier_Current:INA180A1"),
-                           ("ACS712ELCTR-05B-T", "Sensor_Current:ACS712xLCTR-05B")):
+                           ("ACS712ELCTR-05B-T", "Sensor_Current:ACS712xLCTR-05B"),
+                           ("NCS21671SQ050T2G", "lib:NCS21671-shunt-amp"), ("TSC101CILT", "lib:TSC101CILT")):
             with self.subTest(value=value):
                 self.assertEqual(_sense_refs(value, lib), ["U1"])
 

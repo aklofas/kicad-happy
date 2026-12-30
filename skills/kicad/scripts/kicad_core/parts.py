@@ -1149,12 +1149,14 @@ def names_analog_switch(*names: str) -> bool:
 # monitors with an integrated shunt (INA7xx) that no external shunt reaches. Its digits
 # keep INA out of words ("Trinamic"), so a letter may precede it (ModuleINA3221). Then
 # Allegro ACS7xx Hall sensors, AD8210/17/18, MAX9938, MAX4080/81, MAX471, LTC6101-03,
-# LTC4151 and Diodes ZXCT monitors; a whole part number is not followed by another digit
-# (MAX4714 is an analog switch).
+# LTC4151 and Diodes ZXCT monitors, onsemi NCS21671 and NCS210R/211R/213R/214R (NCV: automotive),
+# ST TSC101, Allegro ACS37002, ACS37612 and ACS37800; a whole part number is not followed by
+# another digit (MAX4714 is an analog switch).
 _SENSE_AMP_PN = re.compile(
     r"(?<![0-9])ina(?:[234](?=\d{3}(?!\d)))?(?!188|217)(?:1(?:3[89]|6[89]|70|[89]\d)|2\d\d|3(?:[01]\d|8\d))(?!\d)"
     r"|(?<![a-z0-9])(?:"
-    r"(?:ad821[078]|max9938|max408[01]|max471|ltc610[123]|ltc4151)(?!\d)"
+    r"(?:ad821[078]|max9938|max408[01]|max471|ltc610[123]|ltc4151"
+    r"|nc[sv]21671|nc[sv]21[0134]r|tsc101|acs37(?:002|612|800))(?!\d)"
     r"|acs7|zxct"
     r")")
 

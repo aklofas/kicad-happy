@@ -53,6 +53,23 @@ def _unique_connectors(ctx: AnalysisContext) -> list[dict]:
     return result
 
 
+# The output of an amplifier, driver, timer or logic gate, by its whole pin name: OUT, VO1, -OUT_L,
+# OUTR+, VOUTB, SPKOUT, SPK_L+, SP, Q, 1Y2, O5. A controller pin that lists OUT among other functions
+# (C2OUT/AN4/RA5, 2_OUT2) is not one.
+_DRIVER_OUTPUT_PIN = re.compile(
+    r"(?:CH\d_?)?[+-]?[LR]?(?:V?OUT|VO)_?[A-Z0-9]?[LRNP]?\(?[+-]?\)?|[A-Z]?SPK[A-Z0-9_+-]*|SP|~?\{?Q\}?|\dY\d?|O\d")
+
+
+def _drives_by_driver_output(ctx: AnalysisContext, ref: str, nets: set) -> bool:
+    """IC *ref* reaches one of *nets* through an output that is no GPIO: the pin is named as a
+    driver's output, or has no name and the part is classed as audio. The class alone does not
+    tell: a controller module with I2S in its description has it too."""
+    audio = (ctx.comp_lookup.get(ref) or {}).get("functional_class") == "audio"
+    names = [(p.get("pin_name") or "").upper().replace(" ", "")
+             for net in nets for p in ctx.nets.get(net, {}).get("pins", []) if p["component"] == ref]
+    return any(_DRIVER_OUTPUT_PIN.fullmatch(name) or (audio and name in ("", "~")) for name in names)
+
+
 def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]) -> list[dict]:
     """Detect buzzer/speaker driver circuits."""
     buzzer_speaker_circuits: list[dict] = []
@@ -90,6 +107,7 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
         signal_net = switched or ic_driven or candidates[0]
         net_comps = ctx.nq.components_on_net(signal_net, exclude_refs={ref})
         driver_ic_ref = None
+        driver_nets = {signal_net}
         series_resistor = None
         has_transistor_driver = False
         for nc in net_comps:
@@ -105,6 +123,7 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
                     for rc in ctx.nq.components_on_net(r_other, exclude_refs={nc["reference"]}):
                         if rc["type"] == "ic":
                             driver_ic_ref = rc["reference"]
+                            driver_nets.add(r_other)
             elif nc["type"] == "transistor":
                 has_transistor_driver = True
         # Moved off the first pin, the series resistor read there stays.
@@ -144,7 +163,8 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
                 "reference": series_resistor["reference"],
                 "value": series_resistor.get("value", ""),
             }
-        if not has_transistor_driver and driver_ic_ref:
+        if (not has_transistor_driver and driver_ic_ref
+                and not _drives_by_driver_output(ctx, driver_ic_ref, driver_nets)):
             entry["direct_gpio_drive"] = True
         entry["provenance"] = make_provenance("buzzer_topology", "deterministic", claimed_components=[ref])
         buzzer_speaker_circuits.append(entry)
@@ -3053,6 +3073,33 @@ _CC_PINS = {"CC1", "CC2", "CC"}
 _SBU_PINS = {"SBU1", "SBU2", "SBU"}
 
 
+def _is_supply_pin(name: str, side: str) -> bool:
+    """A power pin by its compact name with a number or markup: *side* ``IN`` takes ``IN1``,
+    ``IN_2`` and ``V_{IN}``."""
+    return re.fullmatch(rf"V?{side}\d?", re.sub(r"[_{}]", "", name)) is not None
+
+
+def _one_supply_net(pin_nets: dict[str, str], side: str) -> str | None:
+    """The net of the pins ``_is_supply_pin`` takes, when it is one: the outputs of a dual switch
+    are two rails."""
+    nets = {net for name, net in pin_nets.items() if _is_supply_pin(name, side)}
+    return nets.pop() if len(nets) == 1 else None
+
+
+def _symbol_pin_names(ctx: AnalysisContext, comp: dict) -> list[str]:
+    """The pin names of the part's own symbol, of all its units: other parts may share an
+    unannotated ``U?``."""
+    return [p.get("name") or "" for c in ctx.components
+            if (c["reference"], c.get("lib_id")) == (comp["reference"], comp.get("lib_id"))
+            for p in c.get("pins") or []]
+
+
+def _has_numbered_supply_pins(ctx: AnalysisContext, comp: dict) -> bool:
+    """The symbol has an ``IN1`` or ``OUT2``: a rail not read from its pins is not to be guessed."""
+    return any(name[-1:].isdigit() and (_is_supply_pin(name, "IN") or _is_supply_pin(name, "OUT"))
+               for name in (re.sub(r"[_{} ]", "", n.upper()) for n in _symbol_pin_names(ctx, comp)))
+
+
 def detect_power_path(ctx: AnalysisContext) -> list[dict]:
     """Detect load switches, ideal diodes, power MUXes, and USB PD controllers."""
     results: list[dict] = []
@@ -3120,9 +3167,11 @@ def detect_power_path(ctx: AnalysisContext) -> list[dict]:
                     output_rail = net
                 elif pname in _ENABLE_PINS or pname.startswith("EN"):
                     enable_net = net
+            input_rail = input_rail or _one_supply_net(pin_nets, "IN")
+            output_rail = output_rail or _one_supply_net(pin_nets, "OUT")
 
             # Fallback: if no named pins found, infer from power nets
-            if not input_rail and not output_rail:
+            if not input_rail and not output_rail and not _has_numbered_supply_pins(ctx, comp):
                 power_nets, output_rail = _rails_without_pin_names(ctx, ref)
                 if output_rail:
                     input_rail = power_nets[0] if power_nets else None
@@ -3152,13 +3201,14 @@ def detect_power_path(ctx: AnalysisContext) -> list[dict]:
             output_rail = None
 
             for pname, net in pin_nets.items():
-                if pname in _POWER_IN_PINS or pname.startswith("VIN"):
+                if pname in _POWER_IN_PINS or pname.startswith("VIN") or _is_supply_pin(pname, "IN"):
                     inputs.append(net)
                 elif pname in _POWER_OUT_PINS or pname.startswith("VOUT"):
                     output_rail = net
+            output_rail = output_rail or _one_supply_net(pin_nets, "OUT")
 
             # Fallback for ideal diodes: anode is input, cathode is output
-            if not inputs and not output_rail:
+            if not inputs and not output_rail and not _has_numbered_supply_pins(ctx, comp):
                 power_nets, output_rail = _rails_without_pin_names(ctx, ref)
                 if output_rail:
                     inputs = power_nets
@@ -4424,9 +4474,31 @@ _VCCA_PINS = {"VCCA", "VA", "VCC_A", "VREF1", "VREF_A", "VIN_A", "VDDA"}
 _VCCB_PINS = {"VCCB", "VB", "VCC_B", "VREF2", "VREF_B", "VIN_B", "VDDB"}
 _LS_ENABLE_PINS = {"OE", "EN", "ENABLE", "DIR"}
 
-# Bidirectional vs unidirectional inference
-_BIDIR_KEYWORDS = ("txb0", "gtl2", "lsf0", "fxma", "nlsx", "sn74cb3", "sn74cbt")
-_UNIDIR_KEYWORDS = ("txs0", "sn74lvc", "sn74avc", "txu0")
+# Level shifter direction by part number
+_BIDIR_KEYWORDS = ("txb0", "txs0", "gtl2", "lsf0", "fxma", "nlsx", "sn74cb3", "sn74cbt")
+_UNIDIR_KEYWORDS = ("sn74lvc", "sn74avc", "txu0")
+
+# The pin that sets a transceiver's direction: DIR, 1DIR, DIR2, A->B or AB/BA on a '245 symbol, and
+# onsemi's transmit / receive input T/R1 (FXL4TD245). The braces and tildes of an overbar are left out.
+_DIR_PIN = re.compile(r"\d?DIR[\dAB]?|A->B|AB/BA|T/R\d?")
+# Transceivers whose DIR pin a symbol without pin names does not show: TI SN74LVC1T45 (SCES515N),
+# SN74LVC2T45 (SCES516N) and SN74AVC2T45 (SCES531N), p. 1.
+_DIR_PART = re.compile(r"sn74(?:lvc[12]|avc2)t45")
+
+
+def _shift_direction(ctx: AnalysisContext, comp: dict) -> str:
+    """How a level shifter's direction is set. The part's own name goes before its symbol's: a
+    CB3T bus switch drawn on a '245 symbol has no DIR pin."""
+    value, lib = comp.get("value", "").lower(), comp.get("lib_id", "").lower()
+    named = next((n for n in (value, lib)
+                  if any(kw in n for kw in _BIDIR_KEYWORDS + _UNIDIR_KEYWORDS)), "")
+    if any(kw in named for kw in _BIDIR_KEYWORDS):
+        return "bidirectional"
+    if "txu0" not in named and (_DIR_PART.search(named) or any(
+            _DIR_PIN.fullmatch(re.sub(r"[_~{} ]", "", name.upper()))
+            for name in _symbol_pin_names(ctx, comp))):
+        return "direction-controlled"
+    return "unidirectional" if any(kw in named for kw in _UNIDIR_KEYWORDS) else "bidirectional"
 
 
 def _infer_voltage(ctx: AnalysisContext, net_name: str | None) -> float | None:
@@ -4533,7 +4605,6 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
         matched_refs.add(ref)
 
         pin_nets = _build_pin_net_map(ctx, ref)
-        all_pins = set(pin_nets.keys())
 
         # Find supply pins
         vcca_net = None
@@ -4570,12 +4641,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
             if net not in shifted_nets:
                 shifted_nets.append(net)
 
-        # Infer direction
-        direction = "bidirectional"
-        if any(kw in combined for kw in _UNIDIR_KEYWORDS):
-            direction = "unidirectional"
-        elif any(kw in combined for kw in _BIDIR_KEYWORDS):
-            direction = "bidirectional"
+        direction = _shift_direction(ctx, comp)
 
         side_a: dict = {"supply_net": vcca_net}
         side_b: dict = {"supply_net": vccb_net}

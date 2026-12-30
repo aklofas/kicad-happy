@@ -29,11 +29,13 @@ class _Nq:
 class _Ctx:
     """The slice of AnalysisContext the detector reads."""
 
-    def __init__(self, parts, pin_types=None):
-        # parts: ref -> (type, {pin: net}); pin_types: (ref, pin) -> electrical type
+    def __init__(self, parts, pin_types=None, classes=None):
+        # parts: ref -> (type, {pin: net}), a pin's name its number, "" for "#4"; pin_types: (ref, pin) ->
+        # electrical type; classes: ref -> functional class
         self.types = {r: t for r, (t, _) in parts.items()}
         self.pins = {r: p for r, (_, p) in parts.items()}
-        self.components = [{"reference": r, "type": t, "value": ""} for r, t in self.types.items()]
+        self.components = [{"reference": r, "type": t, "value": "",
+                            "functional_class": (classes or {}).get(r)} for r, t in self.types.items()]
         self.nq = _Nq(self)
         self.comp_lookup = {c["reference"]: c for c in self.components}
         self.nets = {}
@@ -41,6 +43,7 @@ class _Ctx:
             for pin, net in pins.items():
                 self.nets.setdefault(net, {"pins": []})["pins"].append(
                     {"component": ref, "pin_number": pin,
+                     "pin_name": "" if pin.startswith("#") else pin,
                      "pin_type": (pin_types or {}).get((ref, pin), "passive")})
 
     def is_ground(self, net):
@@ -58,8 +61,8 @@ def _npn(collector, emitter):
     return {"collector_net": collector, "emitter_net": emitter}
 
 
-def _run(parts, circuits, pin_types=None):
-    return detect_buzzer_speakers(_Ctx(parts, pin_types), circuits)
+def _run(parts, circuits, pin_types=None, classes=None):
+    return detect_buzzer_speakers(_Ctx(parts, pin_types, classes), circuits)
 
 
 class BuzzerDrivenSideTest(unittest.TestCase):
@@ -186,6 +189,62 @@ class BuzzerDriverTest(unittest.TestCase):
         }
         (b,) = _run(parts, [])
         self.assertNotIn("driver_ic", b)
+
+
+class BuzzerDriverOutputTest(unittest.TestCase):
+    """A pin named as a driver's output, or an audio part's pin without a name, is no GPIO."""
+
+    def _direct(self, pin, classes=None):
+        (b,) = _run({"LS1": ("speaker", {"1": "SPK", "2": "GND"}), "U1": ("ic", {pin: "SPK"})}, [],
+                    {("U1", pin): "output"}, classes)
+        self.assertEqual(b["driver_ic"], "U1")
+        return b.get("direct_gpio_drive", False)
+
+    def test_driver_output_names(self):
+        for pin in ("OUT", "VO1", "VO+", "VoutB", "-OUT_L", "LOUT+", "OUTR+", "OUTN", "CH1_OUT(+)", "RSPKOUT",
+                    "SPK_L+", "SPK2", "SP", "Q", "~{Q}", "1Y3", "O5"):
+            with self.subTest(pin=pin):
+                self.assertFalse(self._direct(pin))
+
+    def test_controller_pins(self):
+        for pin in ("PA1", "GPIO17", "IO4", "D8", "GP4", "RB5", "P0.22", "C2OUT/AN4/RA5", "2_OUT2",
+                    "(PCINT21/OC0B/T1)PD5", "AREF/PB0", "Q0", "OC1A", "TXD", "OUTPUT_EN"):
+            with self.subTest(pin=pin):
+                self.assertTrue(self._direct(pin))
+
+    def test_audio_part_without_pin_names(self):
+        for pin in ("#4", "~"):
+            with self.subTest(pin=pin):
+                self.assertFalse(self._direct(pin, {"U1": "audio"}))
+                self.assertTrue(self._direct(pin, {"U1": "mcu"}))
+
+    def test_controller_module_classed_as_audio(self):
+        # the I2S in its symbol's description gives an ESP-WROOM-32 the audio class
+        for pin in ("IO5", "GPIO17"):
+            with self.subTest(pin=pin):
+                self.assertTrue(self._direct(pin, {"U1": "audio"}))
+        (b,) = _run({"BZ1": ("buzzer", {"1": "SIG", "2": "GND"}),
+                     "U1": ("ic", {"IO5": "SIG", "#39": "GND"})}, [], classes={"U1": "audio"})
+        self.assertTrue(b["direct_gpio_drive"])
+
+    def test_driver_output_behind_a_series_resistor(self):
+        for pin, direct in (("Q", False), ("IO1", True)):
+            with self.subTest(pin=pin):
+                (b,) = _run({"BZ1": ("buzzer", {"1": "SIG", "2": "GND"}),
+                             "R1": ("resistor", {"1": "SIG", "2": "PIN"}),
+                             "U1": ("ic", {pin: "PIN"})}, [])
+                self.assertEqual(b.get("direct_gpio_drive", False), direct)
+
+    def test_the_output_that_counts_is_on_the_buzzer_net(self):
+        # a controller with an OUT pin elsewhere still drives the buzzer from its I/O pin
+        (b,) = _run({"BZ1": ("buzzer", {"1": "SIG", "2": "GND"}),
+                     "U1": ("ic", {"IO1": "SIG", "OUT": "LED"})}, [])
+        self.assertTrue(b["direct_gpio_drive"])
+
+    def test_output_of_another_part_on_the_net(self):
+        (b,) = _run({"BZ1": ("buzzer", {"1": "SIG", "2": "GND"}),
+                     "J1": ("connector", {"OUT": "SIG"}), "U1": ("ic", {"IO1": "SIG"})}, [])
+        self.assertTrue(b["direct_gpio_drive"])
 
 
 if __name__ == "__main__":
