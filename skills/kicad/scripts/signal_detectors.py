@@ -896,7 +896,7 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
                 rc_entry["pins"] = []
                 rc_entry["recommendation"] = ""
                 rc_entry["report_context"] = {"section": "Passive Filters", "impact": "", "standard_ref": ""}
-                rc_entry["provenance"] = make_provenance("rc_topology", "deterministic", [res["reference"], cap_ref])
+                rc_entry["provenance"] = make_provenance("rc_topology", "deterministic", rc_entry["components"])
 
                 seen_rc_pairs.add(rc_pair)
                 results_rc.append(rc_entry)
@@ -904,12 +904,17 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
 
     # Merge RC filters where the same resistor pairs with multiple caps on
     # the same shared net (parallel caps = one effective filter, not N filters).
+    # Capacitance adds up only between the same two nets, all grounds counted as one: an
+    # RC-network keeps the caps that share the first one's far net.
     _rc_groups: dict[tuple[str, str, str, str], list[dict]] = {}
     for rc, shared_net in zip(results_rc, rc_shared_nets):
-        key = (rc["resistor"]["ref"], rc.get("input_net", ""), rc.get("output_net", ""), shared_net)
+        key = (rc["resistor"]["ref"], shared_net, rc["type"],
+               rc["input_net"] if rc["type"] == "high-pass" else "")
         _rc_groups.setdefault(key, []).append(rc)
     merged_rc: list[dict] = []
     for key, entries in _rc_groups.items():
+        if entries[0]["type"] == "RC-network":
+            entries = [e for e in entries if e["ground_net"] == entries[0]["ground_net"]]
         if len(entries) == 1:
             merged_rc.append(entries[0])
         else:
@@ -925,6 +930,7 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
             base["cutoff_formatted"] = _format_frequency(fc)
             base["summary"] = f"RC filter {base['resistor']['ref']}/{cap_refs[0]} at {round(fc, 2)}Hz"
             base["components"] = group_members(ctx, base["resistor"]["ref"]) + cap_refs
+            base["provenance"] = make_provenance("rc_topology", "deterministic", base["components"])
             merged_rc.append(base)
     return merged_rc
 

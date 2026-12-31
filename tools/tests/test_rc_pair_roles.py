@@ -1,6 +1,7 @@
 # tools/tests/test_rc_pair_roles.py
 """Which resistors and capacitors that share a node are an RC filter. A resistor of a divider,
-any link of a series chain included, is not a filter's resistor."""
+any link of a series chain included, is not a filter's resistor. Capacitors on one node add up
+only when they also share the far net; all grounds count as one."""
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
@@ -45,6 +46,10 @@ def _r(ref, value, n1, n2):
 
 def _c(ref, value, n1, n2):
     return (ref, "capacitor", value, n1, n2)
+
+
+def _rc(ctx):
+    return sd.detect_rc_filters(ctx, [], [], [])
 
 
 def _pairs(ctx, dividers=(), amps=()):
@@ -99,6 +104,43 @@ class SeriesChain(unittest.TestCase):
                    [_in("TAP", name="AIN"), ("U1", "ic", "1", "OUT", "SRC", "output")])
         dividers, _ = self._dividers(ctx)
         self.assertEqual(_pairs(ctx, dividers), [("R4", "C1")])
+
+
+class MergedCaps(unittest.TestCase):
+    def test_only_caps_between_the_same_nets_add_up(self):
+        ctx = _ctx([_r("R1", "10k", "SIG", "NODE"), _c("C1", "100n", "NODE", "X"), _c("C2", "100n", "NODE", "X"),
+                    _c("C3", "1u", "NODE", "Y")])
+        (rc,) = _rc(ctx)
+        self.assertEqual((rc["type"], rc["cutoff_hz"], rc["ground_net"]), ("RC-network", 79.58, "X"))
+        self.assertEqual((rc["capacitor"]["parallel_caps"], rc["capacitor"]["parallel_refs"]),
+                         (["C1", "C2"], ["C1", "C2"]))
+        self.assertEqual(rc["components"], ["R1", "C1", "C2"])
+
+    def test_first_cap_keeps_the_record_when_no_other_shares_its_far_net(self):
+        ctx = _ctx([_r("R1", "10k", "SIG", "NODE"), _c("C1", "100n", "NODE", "X"), _c("C2", "1u", "NODE", "Y"),
+                    _c("C3", "1u", "NODE", "Y")])
+        (rc,) = _rc(ctx)
+        self.assertEqual((rc["capacitor"]["ref"], rc["capacitor"]["value"]), ("C1", "100n"))
+        self.assertNotIn("parallel_caps", rc["capacitor"])
+        self.assertEqual((rc["cutoff_hz"], rc["components"]), (159.15, ["R1", "C1"]))
+        self.assertIn("R1/C1 at 159.15Hz", rc["summary"])
+
+    def test_caps_to_two_grounds_stay_one_filter(self):
+        ctx = _ctx([_r("R1", "10k", "SIG", "NODE"), _c("C1", "100n", "NODE", "GND"), _c("C2", "100n", "NODE", "AGND")])
+        self.assertEqual([(f["type"], f["capacitor"]["parallel_caps"], f["cutoff_hz"]) for f in _rc(ctx)],
+                         [("low-pass", ["C1", "C2"], 79.58)])
+
+    def test_cap_to_ground_and_cap_to_a_signal_stay_two_records(self):
+        ctx = _ctx([_r("R1", "10k", "SIG", "NODE"), _c("C1", "100n", "NODE", "GND"), _c("C2", "1u", "NODE", "X")])
+        self.assertEqual(sorted((f["type"], f["capacitor"]["ref"], f["cutoff_hz"]) for f in _rc(ctx)),
+                         [("RC-network", "C2", 15.92), ("low-pass", "C1", 159.15)])
+
+    def test_record_claims_every_part_it_lists(self):
+        ctx = _ctx([_r("R1", "20k", "SIG", "NODE"), _r("R2", "20k", "SIG", "NODE"),
+                    _c("C1", "100n", "NODE", "GND"), _c("C2", "100n", "NODE", "AGND"),
+                    _r("R3", "1k", "SIG2", "NODE2"), _r("R4", "1k", "SIG2", "NODE2"), _c("C3", "1u", "NODE2", "GND")])
+        got = [(f["components"], f["provenance"]["claimed_components"]) for f in _rc(ctx)]
+        self.assertEqual(got, [(["R1", "R2", "C1", "C2"],) * 2, (["R3", "R4", "C3"],) * 2])
 
 
 if __name__ == "__main__":
