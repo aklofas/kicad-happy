@@ -255,6 +255,9 @@ This project follows [Semantic Versioning](https://semver.org/). Each release is
   - Resistor and capacitor are in series between an output and a load that is no IC input and no feedback or compensation pin (`FB`, `VFB`, `COMP`, `ITH`, `EROUT`, whatever its type), with no other part and no global or hierarchical label on the net between them.
 
   Where several capacitors share the net, the resistor's record can now name another of them.
+- EMC: nets named `VUSB`, `V_USB`, `V_IN`, `V_BAT`, `V_BATT`, `V_SYS`, `V_SUPPLY` or `VBUS` with a number (`VBUS1`) are read as supplies, also with a tail after `_` or `-` that leaves `VIN` or `VBUS` a supply (`V_IN_MAIN`; `V_IN_SENSE` stays a signal). These nets no longer get RP-001, BE-001 and GP-001 coverage findings, and IO-002 no longer counts them as signal pins. IO-001 is info on a connector when they and nets it already read as supply or ground are all it has. The name alone decides, so a measuring tap with one of these names is skipped too.
+- EMC connector filtering (IO-001): a protection device found by the nets it shares with a connector no longer counts when the only shared nets are such supplies. Parts that IO-001 finds by a word in their board value or library, or by an `FB` reference, still count within 25 mm of a connector whatever nets they are on (for example `PRTR5V0U2X`, `USBLC6-2SC6` or a ferrite bead).
+- EMC: reference-plane coverage (GP-001) and trace spacing (XT-001) skip the supplies named above and the protective earth and chassis nets `Earth`, `Earth_Protective`, `Protective_Earth`, `PE` and `CHASSIS`. Supplies with other names that the PCB analyzer does not know as rails, such as `V5` or `PWR`, are still checked.
 
 ## v3.0.3 — 2026-12-19
 

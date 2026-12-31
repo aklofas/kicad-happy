@@ -39,8 +39,8 @@ from kicad_core.parts import (
     default_switching_freq as _default_switching_freq,
 )
 from kicad_core.classify import classify_component
-from kicad_core.netnames import (is_ground_name, is_power_net_name, is_rail_signal_name,
-                                 net_leaf, shown_leaf, unbracket)
+from kicad_core.netnames import (is_earth_name, is_ground_name, is_power_net_name,
+                                 is_rail_signal_name, net_leaf, shown_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map
 from kicad_core.diagnostics import record
 from kicad_core.hotloop import triangle_loop_area
@@ -94,6 +94,23 @@ def _is_power_or_ground_prefix(name: str) -> bool:
     return False
 
 
+# Supply labels the shared name rules leave out. Each is read as the supply it spells, so a tail
+# after it (V_IN_SENSE, VBUS2_EN_N) decides as it does for VIN_SENSE and VBUS_EN.
+_SUPPLY_LABEL = re.compile(r'^\+?(?:V_(?P<word>IN|BATT?|SYS)|V_USB|VUSB|V_SUPPLY|VBUS\d+)(?=$|_|-\w)')
+
+
+def _is_supply_label(leaf_upper: str) -> bool:
+    m = _SUPPLY_LABEL.match(leaf_upper)
+    if not m:
+        return False
+    tail = re.sub(r'_N$', '', leaf_upper[m.end():].replace('-', '_'))
+    return is_power_net_name(('V' + m['word'] if m['word'] else 'VBUS') + tail)
+
+
+def _upper_leaf(name: str) -> str:
+    return re.sub(r'\s+', '_', unescape_string(net_leaf(name)).upper().strip())
+
+
 def _is_power_or_ground(name: str) -> bool:
     """Check if a net name is power or ground.
 
@@ -105,10 +122,15 @@ def _is_power_or_ground(name: str) -> bool:
         return False
     if is_ground_name(name) or is_emc_ground_name(name) or is_power_net_name(name):
         return True
-    leaf = net_leaf(unescape_string(name)).upper()
-    if is_rail_signal_name(re.sub(r'\s+', '_', leaf.strip())):
+    leaf = _upper_leaf(name)
+    if is_rail_signal_name(leaf):
         return False
-    return _is_power_or_ground_prefix(name)
+    return _is_supply_label(leaf) or _is_power_or_ground_prefix(name)
+
+
+def _is_supply_or_earth(name: str) -> bool:
+    """A supply or earth net the PCB analyzer's name rules pass on as a signal."""
+    return is_earth_name(name) or _is_supply_label(_upper_leaf(name or ''))
 
 
 def is_emc_ground_name(name: str) -> bool:
@@ -481,7 +503,7 @@ def check_return_path_coverage(pcb: Dict, severity_threshold: str = 'all') -> Li
         coverage = entry.get('reference_plane_coverage_pct', 100)
         trace_mm = entry.get('total_trace_mm', 0)
 
-        if coverage >= 95:
+        if coverage >= 95 or _is_supply_or_earth(net_name):
             continue
 
         if net_name in touch:
@@ -3038,6 +3060,9 @@ def check_crosstalk_3h_rule(pcb: Dict,
 
         # Only flag on outer layers (inner stripline has lower crosstalk)
         if layer not in ('F.Cu', 'B.Cu', ''):
+            continue
+
+        if _is_supply_or_earth(net_a) or _is_supply_or_earth(net_b):
             continue
 
         pair_key = tuple(sorted([net_a, net_b]))

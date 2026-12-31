@@ -7,6 +7,7 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 ### GP-001: Signal crossing ground plane void
 - **Severity:** error below 80 % reference-plane coverage, or below 95 % on a high-speed or clock net; warning from 80 % to 95 % on other nets. info when return-path data is missing
 - **Threshold:** Reference plane coverage <95% for any signal net
+- **Skipped nets:** The coverage check does not see the nets the PCB analyzer knows as rails or grounds. By the net's own name it also skips `VUSB`, `V_USB`, `V_IN`, `V_BAT`, `V_BATT`, `V_SYS`, `V_SUPPLY` and `VBUS<n>`, and `Earth`, `Earth_Protective`, `Protective_Earth`, `PE` and `CHASSIS`. A tail after a supply name decides as it does after `VIN` or `VBUS`: `V_IN_MAIN` is a supply, `V_IN_SENSE` and `VUSB_DET` are signals. A supply with another name that the PCB analyzer does not know, such as `V5`, `PWR` or `VIN+`, is still checked. A signal with one of the skipped names, such as a measuring tap called `V_IN`, is not.
 - **Plane split crossing:** Separately, a high-speed or clock net whose reference plane changes from one plane net to another (for example `+3V3` to `+5V`) is reported at error severity. A plane net counts only where it holds over about 2 mm of trace, so a pad-sized island is not a split. No finding when a populated capacitor (not DNP) joining the two plane nets sits within 5 mm of the crossing or of either plane sample bounding it; a J or P reference on a capacitor footprint is not a capacitor. The high-speed test matches the net's own name, not its sheet path. Data source: the PCB analyzer's `reference_plane_changes` key (`--full`).
 - **Rationale:** Return current must detour around the gap, creating a large loop antenna. Even "slow" signals have fast edge rates (SPI at 10 MHz has ~10 ns edges = 35 MHz bandwidth).
 - **Source:** Hubing, T.H. "Common PCB Layout Mistakes that Cause EMC Compliance Failures." AltiumLive 2022 Keynote. Identified as the #1 PCB layout cause of EMC failures.
@@ -312,6 +313,7 @@ Source: Goldfarb, E. & Pucha, R. "Modeling Via Grounds in Microstrip." IEEE Micr
 ### XT-001: Trace spacing violation (3H rule)
 - **Severity:** error (aggressor-victim pair: clock or high-speed net near an analog, ADC or sense net), warning (at least one aggressor), info (general)
 - **Threshold:** Parallel trace coupling length ≥5mm with spacing < 3 × dielectric height on outer layers
+- **Skipped nets:** A pair with one of the nets that GP-001 coverage skips on either side.
 - **Rationale:** 3× dielectric height spacing gives <3% near-end crosstalk. Closer spacing creates coupling that adds to emissions and can cause false signal transitions.
 - **Source:** Bogatin, *Signal and Power Integrity*, Ch. 13; Johnson, *High-Speed Digital Design*, Ch. 5.
 - **Fix:** Increase spacing to ≥3H or insert ground guard trace between aggressor and victim.
