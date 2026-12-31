@@ -25,7 +25,9 @@ from schematic.net_analysis import (
     _estimate_rail_voltage,
     can_bus_pairs,
 )
-from validation_detectors import _pin_io_levels, _takes_5v
+from validation_detectors import (
+    _INPUT_PIN_NAME, _OUTPUT_PIN_NAME, _PORT_PIN_NAME, _compact_pin_name, _pin_io_levels, _refs_typing_outputs,
+    _takes_5v)
 from kicad_core.values import (
     format_frequency as _format_frequency,
     component_value,
@@ -362,12 +364,25 @@ _READING_PIN = re.compile(r"N?(?:EN|ENABLE|ON|CE|SHDN)\d*(?:#|_N|/\w+)?|[ADP]?V(
 _OUTPUT_PIN_TYPES = frozenset({"output", "bidirectional", "tri_state", "open_collector", "open_emitter", "power_out"})
 
 
+# A power-good output, and a USB hub's port power control, which some symbols type input
+_CONTROL_OUTPUT_PIN = re.compile(r"N?(?:PG|PGOOD|PWRGD|PGD|POK|POWERGOOD)\d*|PRT(?:CTL|PWR).*")
+
+
+def _only_reads(ctx: AnalysisContext, pin: dict) -> bool:
+    """An IC pin typed input that drives nothing. The type is not trusted on a pin named as an output
+    or a port, nor, unless the pin is named as an input, on a symbol that types no pin as an output."""
+    name = _compact_pin_name(pin.get("pin_name"))
+    if any(names.fullmatch(name) for names in (_OUTPUT_PIN_NAME, _PORT_PIN_NAME, _CONTROL_OUTPUT_PIN)):
+        return False
+    return bool(_INPUT_PIN_NAME.fullmatch(name)) or pin["component"] in _refs_typing_outputs(ctx)
+
+
 def _enable_can_switch(ctx: AnalysisContext, ref: str, net: str, supplies: set[str],
                        standalone_sheet: bool, seen: frozenset = frozenset()) -> bool:
     """True when something can change the level of *net*, the enable of *ref*: a pin of an IC or
     transistor, a connector, a switch or a jumper, there or behind a resistor or diode to another
     signal. Resistors to a supply or ground, clamp diodes, capacitors, test points, the part's own
-    pins and other parts' enable inputs only hold or read it. In a sub-sheet read alone, a
+    pins and other parts' inputs only hold or read it. In a sub-sheet read alone, a
     hierarchical or global label may bring a driver from a sheet that was not read."""
     info = ctx.nets.get(net) or {}
     if standalone_sheet and any(lb.get("type") in ("hierarchical_label", "global_label")
@@ -390,7 +405,8 @@ def _enable_can_switch(ctx: AnalysisContext, ref: str, net: str, supplies: set[s
             ptype = str(p.get("pin_type") or "").split("+")[0]
             name = re.sub(r"[~{}]", "", p.get("pin_name") or "").upper()
             if ctype != "ic" or ptype in _OUTPUT_PIN_TYPES or not (
-                    ptype == "power_in" or _READING_PIN.fullmatch(name)):
+                    ptype == "power_in" or _READING_PIN.fullmatch(name)
+                    or (ptype == "input" and _only_reads(ctx, p))):
                 return True
     return False
 

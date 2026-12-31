@@ -305,6 +305,9 @@ class WhatCanSwitchAnEnable(unittest.TestCase):
                 "divider with a clamp": {"EN": [("R2", "1"), ("R3", "1"), ("D1", "1")], "VIN": [("R2", "2")],
                                          "GND": [("R3", "2"), ("D1", "2")]},
                 "another part's enable input": {"EN": [("U2", "1", "input", "EN")]},
+                "sense input of a part that types no output": {"EN": [("U2", "1", "input", "IN-")]},
+                "monitor input behind a resistor": {"EN": [("R2", "1")], "SOC_ADC": [("U2", "2", "output", "TXD0")],
+                                                    "NODE": [("R2", "2"), ("U2", "1", "input", "SENSOR_VP")]},
                 "resistor to a test point": {"EN": [("R2", "1")], "NODE": [("R2", "2"), ("TP1", "1")]},
                 "pull-up to a supply that has a connector": {"EN": [("R2", "1")], "VIN": [("R2", "2"), ("J1", "1")]},
         }.items():
@@ -317,11 +320,18 @@ class WhatCanSwitchAnEnable(unittest.TestCase):
                           "power good output": ("U1", "1", "open_collector", "PG"),
                           "output named like an enable": ("U1", "1", "output", "EN"),
                           "untyped IC pin": ("U1", "1", "passive", "GPIO4"),
+                          "pin of a symbol that types every pin input": ("U1", "1", "input", "V_{REN}"),
                           "transistor": ("Q1", "3"), "connector": ("J1", "1"), "switch": ("SW1", "1"),
                           "jumper": ("JP1", "1")}.items():
             for seq in (True, False):
                 with self.subTest(name, seq=seq):
                     self.assertTrue(self._off({"EN": [pin, ("R2", "1")], "VIN": [("R2", "2")]}, seq=seq))
+
+    def test_an_output_or_port_pin_typed_input_still_switches_it(self):
+        for name, off in (("GPIO7", True), ("PG", True), ("PRT_CTL1", True), ("SYNC", False), ("CSB", False)):
+            with self.subTest(name):
+                self.assertEqual(self._off({"EN": [("U1", "1", "input", name)],
+                                            "TX": [("U1", "2", "output", "TXD0")]}), off)
 
     def test_a_driver_behind_a_resistor_or_diode_switches_the_rail(self):
         for ref in ("R2", "D1"):
