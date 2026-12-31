@@ -164,7 +164,6 @@ class GlobalNetsOnShortedMembers(unittest.TestCase):
                                    root_label=False), expect("R1", "R2"))
 
 
-
 class GlobalNetsBesideATie(unittest.TestCase):
     """A power net VX ties two members of a bus, on the root sheet or in the first child.  A third
     member, of that bus or of another, is VX on the root sheet and VY in the second child."""
@@ -259,6 +258,24 @@ class EntryOffEveryBus(unittest.TestCase):
                                 c.wire(110, 102.54, 110, 112.54), c.resistor("R2", 110, 116.35, P)]
         self.assertEqual(groups(items), expect("R1", "R2"))
         self.assertEqual(groups(items + [c.junction(102.54, 102.54)]), expect("R1 R2"))
+
+    def test_a_local_label_with_a_bus_name_at_its_end_joins_nothing(self):
+        passing = [c.wire(95, 102.54, 110, 102.54), c.wire(110, 102.54, 110, 112.54),
+                   c.resistor("R2", 110, 116.35, P)]
+        for name in (BUS, "M[0..2]", "B{SCL SDA}"):
+            with self.subTest(name=name):
+                label = c.label("label", name, 102.54, 102.54)
+                self.assertEqual(groups(self.first() + [entry(100, 100), label] + passing), expect("R1", "R2"))
+                self.assertEqual(groups(self.first() + [entry(100, 100), label, c.label("label", name, 150, 105)]
+                                        + self.second(x=150, y=100)), expect("R1", "R2"))
+                # a wire end or a junction there, or a net name, still joins
+                self.assertEqual(groups(self.first() + [entry(100, 100), label] + self.second()), expect("R1 R2"))
+                self.assertEqual(groups(self.first() + [entry(100, 100), label, c.junction(102.54, 102.54)]
+                                        + passing), expect("R1 R2"))
+        for kind, name in (("label", "NB"), ("global_label", BUS), ("hierarchical_label", BUS)):
+            with self.subTest(kind=kind, name=name):
+                self.assertEqual(groups(self.first() + [entry(100, 100), c.label(kind, name, 102.54, 102.54)]
+                                        + passing), expect("R1 R2"))
 
     def test_two_entries_in_a_chain_join_through_a_junction(self):
         items = (self.first() + [entry(100, 100), entry(102.54, 102.54)]

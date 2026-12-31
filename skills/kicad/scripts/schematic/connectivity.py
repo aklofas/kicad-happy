@@ -6,6 +6,8 @@ resolution inside groups, and the _{...}/^{...}/~{...} text-markup exclusion.
 """
 from __future__ import annotations
 
+from collections import Counter
+
 from kicad_core.coords import segment_hit_iu, to_iu
 from kicad_core.diagnostics import record
 from kicad_core.model import Net
@@ -1249,9 +1251,11 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
 
     # A bus entry with neither end on a bus is a piece of wire: it joins what its two ends
     # touch (KiCad 10, updateItemConnectivity). A wire that only passes under an end is not
-    # joined, and an end that meets nothing but another entry or a no-connect-type pin joins
-    # nothing.
+    # joined, and an end that meets nothing but another entry, a no-connect-type pin or a
+    # bus-named local label joins nothing.
     if bus_elements is not None:
+        bus_labels = Counter(key(lbl["x"], lbl["y"], s)
+                             for s, _bare, role, lbl in off_wire_bus_items if role == "local")
         bus_ends: dict[int, list] = {}  # sheet -> the two ends of each bus wire
         for bw in bus_elements.get("bus_wires", []):
             bus_ends.setdefault(bw.get("_sheet", 0), []).append(
@@ -1260,7 +1264,7 @@ def build_net_map(components: list[dict], wires: list[dict], labels: list[dict],
             sheet = be_.get("_sheet", 0)
             k1 = key(be_["x"], be_["y"], sheet)
             k2 = key(be_["x"] + be_["dx"], be_["y"] + be_["dy"], sheet)
-            if k1 in point_info and k2 in point_info and not any(
+            if all(len(point_info.get(k, ())) > bus_labels[k] for k in (k1, k2)) and not any(
                     segment_hit_iu(k[1:], b[:2], b[2:], _BUS_HALF_WIDTH_IU)
                     for b in bus_ends.get(sheet, ()) for k in (k1, k2)):
                 union(k1, k2)
