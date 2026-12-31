@@ -19,7 +19,7 @@ from schematic.erc_pins import pin_kind
 from kicad_core.classify import ACTIVE_LOW_ENABLE_NAMES, is_active_low_enable
 from kicad_core.parts import LED_VF_BY_COLOR, is_load_switch_part, led_color, lookup_regulator_vref
 from kicad_core.values import component_value, format_frequency
-from kicad_core.netnames import net_leaf, parse_voltage_from_net_name
+from kicad_core.netnames import is_earth_name, net_leaf, parse_voltage_from_net_name
 from detector_helpers import (can_line, is_addressable_led, is_fitted, is_led_rail, is_type_c_rd, led_forward_voltage,
                               led_string, match_family, match_ic_keywords, get_unique_ics, get_pin_net, part_label,
                               symbol_name, type_c_cc_controller, type_c_rp, type_c_rp_rows)
@@ -29,7 +29,7 @@ from finding_schema import make_finding, make_provenance
 def _is_rail_switch(ctx: AnalysisContext, tc: dict) -> bool:
     """True when the transistor's emitter or source sits on ground or a supply rail."""
     ref_net = tc.get("emitter_net") or tc.get("source_net")
-    return bool(ref_net) and (ctx.is_ground(ref_net) or ctx.is_power_net(ref_net))
+    return bool(ref_net) and (ctx.is_ground(ref_net) or ctx.is_power_net(ref_net) or is_earth_name(ref_net))
 
 
 def _unique_connectors(ctx: AnalysisContext) -> list[dict]:
@@ -88,7 +88,7 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
         # Find signal nets via direct pin lookup (buzzers/speakers are 2-pin)
         n1, n2 = ctx.get_two_pin_nets(ref)
         candidates = [net for net in (n1, n2)
-                      if net and not ctx.is_ground(net) and not ctx.is_power_net(net)]
+                      if net and not ctx.is_ground(net) and not ctx.is_power_net(net) and not is_earth_name(net)]
         if not candidates:
             continue
         # With neither pin on a rail (the supply side sits behind a jumper, a resistor or a
@@ -119,7 +119,8 @@ def detect_buzzer_speakers(ctx: AnalysisContext, transistor_circuits: list[dict]
                 r_n1, r_n2 = ctx.get_two_pin_nets(nc["reference"])
                 r_other = r_n2 if r_n1 == signal_net else r_n1
                 # an IC on a rail behind the resistor only draws from it
-                if r_other and not ctx.is_ground(r_other) and not ctx.is_power_net(r_other):
+                if (r_other and not ctx.is_ground(r_other) and not ctx.is_power_net(r_other)
+                        and not is_earth_name(r_other)):
                     for rc in ctx.nq.components_on_net(r_other, exclude_refs={nc["reference"]}):
                         if rc["type"] == "ic":
                             driver_ic_ref = rc["reference"]
@@ -282,11 +283,11 @@ def detect_key_matrices(ctx: AnalysisContext) -> list[dict]:
                 for pair in switch_diode_pairs:
                     topo_row_nets.add(pair["row_net"])
                     topo_col_nets.add(pair["col_net"])
-                # Reject if row/col nets are power rails
+                # Reject if row/col nets are power rails, ground or earth
                 topo_row_nets = {n for n in topo_row_nets
-                                 if not ctx.is_power_net(n) and not ctx.is_ground(n)}
+                                 if not ctx.is_power_net(n) and not ctx.is_ground(n) and not is_earth_name(n)}
                 topo_col_nets = {n for n in topo_col_nets
-                                 if not ctx.is_power_net(n) and not ctx.is_ground(n)}
+                                 if not ctx.is_power_net(n) and not ctx.is_ground(n) and not is_earth_name(n)}
                 # Resolve ambiguous nets that appear in both sets
                 ambiguous = topo_row_nets & topo_col_nets
                 if ambiguous:
@@ -539,7 +540,7 @@ def _wired_to(ctx: AnalysisContext, ref: str, targets: set[str], hops: int = 3) 
     nets = {n for n, _ in ctx.ref_pins.get(ref, {}).values() if n}
     if not nets:
         return None
-    frontier = {n for n in nets if not ctx.is_ground(n) and not ctx.is_power_net(n)}
+    frontier = {n for n in nets if not ctx.is_ground(n) and not ctx.is_power_net(n) and not is_earth_name(n)}
     seen_nets, seen_refs = set(frontier), {ref}
     for _ in range(hops + 1):
         nxt: set[str] = set()
@@ -556,7 +557,7 @@ def _wired_to(ctx: AnalysisContext, ref: str, targets: set[str], hops: int = 3) 
                     continue
                 for far, _ in ctx.ref_pins.get(other, {}).values():
                     if (far and far not in seen_nets and not ctx.is_ground(far)
-                            and not ctx.is_power_net(far)):
+                            and not ctx.is_power_net(far) and not is_earth_name(far)):
                         seen_nets.add(far)
                         nxt.add(far)
         frontier = nxt
@@ -660,14 +661,15 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                 if _eth_tx_rx_re.match(pname):
                     net_name, _ = ctx.pin_net.get(
                         (phy["reference"], pin["number"]), (None, None))
-                    if net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name):
+                    if (net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name)
+                            and not is_earth_name(net_name)):
                         phy_diff_nets.add(net_name)
             # Fallback: when PHY pins are empty, scan nets for the PHY ref
             # and match on pin name or net name patterns
             if not phy_diff_nets:
                 phy_ref = phy["reference"]
                 for net_name, ndata in ctx.nets.items():
-                    if ctx.is_ground(net_name) or ctx.is_power_net(net_name):
+                    if ctx.is_ground(net_name) or ctx.is_power_net(net_name) or is_earth_name(net_name):
                         continue
                     for p in ndata.get("pins", []):
                         if p.get("component") == phy_ref:
@@ -710,13 +712,14 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                                 cn, _ = ctx.pin_net.get(
                                     (cref, cpin["number"]), (None, None))
                                 if cn and cn not in visited_nets:
-                                    if not ctx.is_power_net(cn):
+                                    if not ctx.is_power_net(cn) and not is_earth_name(cn):
                                         visited_nets.add(cn)
                                         next_frontier.append(cn)
                             # Also try 2-pin approach
                             cn1, cn2 = ctx.get_two_pin_nets(cref)
                             for cn in (cn1, cn2):
-                                if cn and cn not in visited_nets and not ctx.is_power_net(cn):
+                                if (cn and cn not in visited_nets and not ctx.is_power_net(cn)
+                                        and not is_earth_name(cn)):
                                     visited_nets.add(cn)
                                     next_frontier.append(cn)
                         elif comp["type"] == "connector" and cref in eth_conn_refs:
@@ -755,7 +758,7 @@ def detect_ethernet_interfaces(ctx: AnalysisContext) -> list[dict]:
                 for (ref, pnum), (net_name, _) in ctx.pin_net.items():
                     if ref != mag_ref or not net_name:
                         continue
-                    if ctx.is_power_net(net_name) or ctx.is_ground(net_name):
+                    if ctx.is_power_net(net_name) or ctx.is_ground(net_name) or is_earth_name(net_name):
                         continue
                     if net_name not in ctx.nets:
                         continue
@@ -917,7 +920,8 @@ def detect_hdmi_dvi_interfaces(ctx: AnalysisContext) -> list[dict]:
         for pin in conn.get("pins", []):
             net_name, _ = ctx.pin_net.get(
                 (conn["reference"], pin["number"]), (None, None))
-            if not net_name or ctx.is_ground(net_name) or ctx.is_power_net(net_name):
+            if (not net_name or ctx.is_ground(net_name) or ctx.is_power_net(net_name)
+                    or is_earth_name(net_name)):
                 continue
             if net_name not in ctx.nets:
                 continue
@@ -1000,13 +1004,14 @@ def detect_hdmi_dvi_interfaces(ctx: AnalysisContext) -> list[dict]:
             if _tmds_pin_re.search(pname):
                 net_name, _ = ctx.pin_net.get(
                     (comp_ref, pin["number"]), (None, None))
-                if net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name):
+                if (net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name)
+                        and not is_earth_name(net_name)):
                     tmds_nets.add(net_name)
         # Fallback: scan nets for pin names or TMDS-related net names
         if not tmds_nets:
             _tmds_net_re = re.compile(r'(TMDS|HDMI_D|HDMI_CLK|DVI_D)', re.IGNORECASE)
             for net_name, ndata in ctx.nets.items():
-                if ctx.is_ground(net_name) or ctx.is_power_net(net_name):
+                if ctx.is_ground(net_name) or ctx.is_power_net(net_name) or is_earth_name(net_name):
                     continue
                 for p in ndata.get("pins", []):
                     if p.get("component") == comp_ref:
@@ -1144,7 +1149,8 @@ def detect_memory_interfaces(ctx: AnalysisContext) -> list[dict]:
         for proc in processor_ics:
             proc_nets = {net for net, _ in ctx.ref_pins.get(proc["reference"], {}).values() if net}
             shared = mem_nets & proc_nets
-            signal_shared = [n for n in shared if not ctx.is_power_net(n) and not ctx.is_ground(n)]
+            signal_shared = [n for n in shared if not ctx.is_power_net(n) and not ctx.is_ground(n)
+                             and not is_earth_name(n)]
             if signal_shared:
                 connected_processors.append({
                     "reference": proc["reference"],
@@ -1334,7 +1340,7 @@ def detect_rf_chains(ctx: AnalysisContext) -> list[dict]:
         rf_nets_map = {}
         for ref in all_rf_refs:
             ref_nets = {net for net, _ in ctx.ref_pins.get(ref, {}).values()
-                        if net and not ctx.is_power_net(net) and not ctx.is_ground(net)}
+                        if net and not ctx.is_power_net(net) and not ctx.is_ground(net) and not is_earth_name(net)}
             rf_nets_map[ref] = ref_nets
 
         connections = []
@@ -1577,13 +1583,14 @@ def detect_rf_matching(ctx: AnalysisContext) -> list[dict]:
         ant_nets = set()
         for pin in ant.get("pins", []):
             net_name, _ = ctx.pin_net.get((ant["reference"], pin["number"]), (None, None))
-            if net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name):
+            if (net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name)
+                    and not is_earth_name(net_name)):
                 ant_nets.add(net_name)
         if not ant_nets:
             # Try 2-pin approach
             n1, n2 = ctx.get_two_pin_nets(ant["reference"])
             for n in (n1, n2):
-                if n and not ctx.is_ground(n) and not ctx.is_power_net(n):
+                if n and not ctx.is_ground(n) and not ctx.is_power_net(n) and not is_earth_name(n):
                     ant_nets.add(n)
 
         if not ant_nets:
@@ -1640,7 +1647,7 @@ def detect_rf_matching(ctx: AnalysisContext) -> list[dict]:
                         for cn in (cn1, cn2):
                             if cn and cn not in visited_nets and not ctx.is_power_net(cn):
                                 # Allow ground as shunt element target
-                                if not ctx.is_ground(cn):
+                                if not ctx.is_ground(cn) and not is_earth_name(cn):
                                     visited_nets.add(cn)
                                     next_frontier.append(cn)
                     elif comp["type"] == "ic" and not target_ic:
@@ -2411,7 +2418,7 @@ def detect_motor_drivers(ctx: AnalysisContext) -> list[dict]:
             for fet in external_fets:
                 for pnum, (net, _) in ctx.ref_pins.get(fet["reference"], {}).items():
                     if net and net not in output_nets and not ctx.is_ground(net):
-                        if not ctx.is_power_net(net):
+                        if not ctx.is_power_net(net) and not is_earth_name(net):
                             output_nets.append(net)
 
         freewheeling_diodes: list[dict] = []
@@ -2751,12 +2758,12 @@ def audit_esd_protection(ctx: AnalysisContext,
     for comp in _unique_connectors(ctx):
         interface_type, risk_level = _classify_connector_interface(comp)
 
-        # Collect signal nets on this connector (exclude GND and power rails)
+        # Collect signal nets on this connector (exclude GND, earth and power rails)
         signal_nets: list[str] = []
         for pin_num, (net_name, _) in ctx.ref_pins.get(comp["reference"], {}).items():
             if not net_name:
                 continue
-            if ctx.is_ground(net_name) or ctx.is_power_net(net_name):
+            if ctx.is_ground(net_name) or ctx.is_power_net(net_name) or is_earth_name(net_name):
                 continue
             if _nc_pins_only(ctx.nets.get(net_name)):
                 continue
@@ -3481,7 +3488,8 @@ def detect_adc_circuits(ctx: AnalysisContext,
         # Fallback: for 2-3 pin VREFs (e.g., TL431, LM4040), use non-power, non-ground net
         if not output_net:
             for pin_num, (net_name, _) in ctx.ref_pins.get(ref, {}).items():
-                if net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name):
+                if (net_name and not ctx.is_ground(net_name) and not ctx.is_power_net(net_name)
+                        and not is_earth_name(net_name)):
                     output_net = net_name
                     break
 
@@ -3556,7 +3564,7 @@ def detect_adc_circuits(ctx: AnalysisContext,
         channel_nets: dict[str, str] = {}  # channel_name -> net
         for pname, net in pin_nets.items():
             if any(pname.startswith(prefix) for prefix in _ADC_PIN_PREFIXES):
-                if not ctx.is_power_net(net) and not ctx.is_ground(net):
+                if not ctx.is_power_net(net) and not ctx.is_ground(net) and not is_earth_name(net):
                     input_channels.append(pname)
                     channel_nets[pname] = net
         input_channels.sort()
@@ -3933,7 +3941,7 @@ def _trace_clock_consumers(ctx: AnalysisContext, net_name: str,
             val_lib = (comp.get("value", "") + " " + comp.get("lib_id", "")).lower()
             if any(kw in val_lib for kw in _CLOCK_BUFFER_KEYWORDS):
                 for out_net in ctx.nq.trace_through(net_name, ref):
-                    if ctx.is_ground(out_net) or ctx.is_power_net(out_net):
+                    if ctx.is_ground(out_net) or ctx.is_power_net(out_net) or is_earth_name(out_net):
                         continue
                     for downstream in ctx.nq.ics_on_net(out_net, exclude_ref=ref):
                         dref = downstream["reference"]
@@ -4570,7 +4578,7 @@ def is_single_supply_lvc(ctx: AnalysisContext, comp: dict) -> bool:
     if levels:
         vcc = max(levels)
         for pnum, (net, _) in ctx.ref_pins.get(ref, {}).items():
-            if not net or ctx.is_power_net(net) or ctx.is_ground(net):
+            if not net or ctx.is_power_net(net) or ctx.is_ground(net) or is_earth_name(net):
                 continue
             ptype = next((p.get("pin_type") for p in ctx.nets.get(net, {}).get("pins", [])
                           if p["component"] == ref and p["pin_number"] == pnum), None)
@@ -4640,7 +4648,7 @@ def detect_level_shifters(ctx: AnalysisContext) -> list[dict]:
         for _, pname, _, net in _connected_pins(ctx, ref):
             if pname in _VCCA_PINS | _VCCB_PINS | _LS_ENABLE_PINS:
                 continue
-            if ctx.is_ground(net) or ctx.is_power_net(net):
+            if ctx.is_ground(net) or ctx.is_power_net(net) or is_earth_name(net):
                 continue
             if net not in shifted_nets:
                 shifted_nets.append(net)
@@ -4848,7 +4856,7 @@ def detect_audio_circuits(ctx: AnalysisContext) -> list[dict]:
         output_nets: list[str] = []
         for pname in sorted(all_pins & _AUDIO_OUTPUT_PINS):
             net = pin_nets[pname]
-            if not ctx.is_ground(net) and not ctx.is_power_net(net):
+            if not ctx.is_ground(net) and not ctx.is_power_net(net) and not is_earth_name(net):
                 output_nets.append(net)
 
         # Trace output load
@@ -5031,7 +5039,8 @@ def detect_led_driver_ics(ctx: AnalysisContext) -> list[dict]:
         channels = 0
         for pname in all_pins:
             if any(pname.startswith(prefix) for prefix in _LED_OUTPUT_PREFIXES):
-                if not ctx.is_power_net(pin_nets.get(pname, "")) and not ctx.is_ground(pin_nets.get(pname, "")):
+                net = pin_nets.get(pname, "")
+                if not ctx.is_power_net(net) and not ctx.is_ground(net) and not is_earth_name(net):
                     channels += 1
 
         # Find current set resistor
@@ -5822,7 +5831,7 @@ def build_power_sequencing_graph(ctx: AnalysisContext,
         en_type = "always_on"
 
         if en_net:
-            if ctx.is_ground(en_net):
+            if ctx.is_ground(en_net) or is_earth_name(en_net):
                 en_pin = source_en_pins.get(ref)
                 en_type = ("always_on" if en_pin and is_active_low_enable(
                                en_pin, (ctx.comp_lookup.get(ref) or {}).get("value", ""))
@@ -6024,7 +6033,8 @@ def audit_connector_ground_distribution(ctx: AnalysisContext) -> list[dict]:
     """Check ground pin distribution on multi-pin connectors.
 
     Professional rule: ground pins every 2-3 signal pins for EMI control.
-    Flags connectors with >4 signal pins per ground pin or no ground pins.
+    Flags connectors with >4 signal pins per ground pin or no ground pins. A pin on earth or
+    chassis is neither, unless earth is the circuit ground.
     """
     results: list[dict] = []
     for comp in _unique_connectors(ctx):
@@ -6047,7 +6057,8 @@ def audit_connector_ground_distribution(ctx: AnalysisContext) -> list[dict]:
                 continue
             if ctx.is_ground(net) or _ground_pin_on_wired_unnamed_net(ctx, ref, pin_num, net):
                 gnd_count += 1
-            elif not ctx.is_power_net(net) and (line_connector or not _relay_contact_net(ctx, net)):
+            elif not ctx.is_power_net(net) and not is_earth_name(net) and (
+                    line_connector or not _relay_contact_net(ctx, net)):
                 signal_count += 1
 
         if signal_count == 0:
@@ -6704,7 +6715,8 @@ def detect_headphone_jack(ctx: AnalysisContext) -> list[dict]:
             codec_ref = codec['reference']
             codec_nets = set(net for net, _ in ctx.ref_pins.get(codec_ref, {}).values() if net)
             jack_nets = set(net for net, _ in jack_pins.values() if net)
-            shared = {n for n in (codec_nets & jack_nets) if n and not ctx.is_power_net(n) and not ctx.is_ground(n)}
+            shared = {n for n in (codec_nets & jack_nets)
+                      if n and not ctx.is_power_net(n) and not ctx.is_ground(n) and not is_earth_name(n)}
             if shared:
                 entry['associated_codec'] = {'ref': codec_ref, 'value': codec.get('value', '')}
                 entry['components'].append(codec_ref)

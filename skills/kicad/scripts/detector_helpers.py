@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Iterable
 
 from kicad_core.classify import classify_ic_function
-from kicad_core.netnames import net_leaf, shown_leaf
+from kicad_core.netnames import is_earth_name, net_leaf, shown_leaf
 from kicad_core.parts import LED_VF_BY_COLOR, LED_VF_DEFAULT, led_color
 from kicad_core.values import highest_rated_voltage
 from kicad_types import AnalysisContext
@@ -730,7 +730,7 @@ def is_protection_part(comp: dict, ctx: AnalysisContext, pair_suffixes) -> bool:
     suffixes = tuple(pair_suffixes)
     pair_lines = own_nodes = 0
     for n in sorted(nets):
-        if ctx.is_ground(n) or ctx.is_power_net(n):
+        if ctx.is_ground(n) or ctx.is_power_net(n) or is_earth_name(n):
             continue
         if net_leaf(n).upper().endswith(suffixes):
             pair_lines += 1
@@ -877,8 +877,9 @@ def _is_led_node(ctx: AnalysisContext, net: str, pins: list[dict]) -> bool:
 def is_led_rail(ctx: AnalysisContext, net: str) -> bool:
     """True when *net* is a supply rail as an LED sees it: a net with a power symbol, or a
     power-like name with more than three pins that is not an LED node (``+5V_LED`` shared
-    by parallel LEDs and their resistor, ``VBUS_LED_A``)."""
-    if net in ctx.known_power_rails:
+    by parallel LEDs and their resistor, ``VBUS_LED_A``). Earth counts as one: the other
+    parts on it are not the LED's."""
+    if net in ctx.known_power_rails or is_earth_name(net):
         return True
     pins = ctx.nets.get(net, {}).get("pins", [])
     return ctx.is_power_net(net) and len(pins) > 3 and not _is_led_node(ctx, net, pins)

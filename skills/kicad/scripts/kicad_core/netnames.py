@@ -296,11 +296,12 @@ def is_power_net_name(net_name: str | None, power_rails: set[str] | None = None)
 
     Covers both power-symbol-defined rails (via power_rails set) and nets that
     look like power from their name alone — including local/hierarchical labels
-    like VDD_nRF, VBATT_MCU, V_BATT that lack an explicit power: symbol.
+    like VDD_nRF, VBATT_MCU, V_BATT that lack an explicit power: symbol. An earth
+    net (``is_earth_name``) is no rail, also when the set lists it.
     """
     if not net_name:
         return False
-    if power_rails and net_name in power_rails:
+    if power_rails and net_name in power_rails and not is_earth_name(net_name):
         return True
     # Strip hierarchical sheet path prefix (e.g., "/Power Supply/VCC" → "VCC")
     # The rail set matches only by full name: a sheet-local label is its own net even

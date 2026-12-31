@@ -3,8 +3,9 @@
 A one-pin ground symbol (``power:GND``, the SPICE ground ``0``) on a net that another label
 names makes that net ground: KiCad connects them, so the net is the ground. A ``COM`` net is
 ground when a ground label or an IC ground pin is on it, or when it is the common return of an
-isolated converter. A relay, multiplexer or switch ``COM`` stays a common, and an
-earth-class symbol (Earth, Chassis) is never evidence.
+isolated converter. A relay, multiplexer or switch ``COM`` stays a common. An earth-class
+symbol (Earth, Chassis) is no evidence; an earth net with a part's ground pin on it is the
+ground of a design that has no other.
 """
 import sys, unittest
 from pathlib import Path
@@ -114,16 +115,19 @@ class GroundSymbolEvidence(unittest.TestCase):
                    {"N1": [_sym_pin("#PWR01")]})
         self.assertFalse(ctx.is_ground("N1"))
 
-    def test_earth_named_net_with_only_earth_symbols_stays_earth(self):
-        # An earth-class symbol (Earth, Earth_Protective, Chassis) is never ground evidence.
+    def test_earth_named_net_with_only_earth_symbols(self):
+        # The circuit ground of a design with no other ground, where a part's ground pin sits on
+        # it; beside a GND net it stays earth.
         for name, value in (("Earth", "Earth"), ("Earth_Protective", "Earth_Protective"),
                             ("PE", "Earth_Protective"), ("/power/CHASSIS", "Chassis")):
-            with self.subTest(name=name):
-                ctx = _ctx([_symbol("#PWR01", value, "power:" + value),
-                            _part("U1", "ic", "STM32F103", "MCU:STM32F103", [("1", "VSS")])],
-                           {name: [_sym_pin("#PWR01"), _pin("U1", "1", "VSS", "power_in")]},
-                           labels={name: [name]})
-                self.assertFalse(ctx.is_ground(name))
+            for other in ((), ("GND",)):
+                with self.subTest(name=name, other=other):
+                    nets = {name: [_sym_pin("#PWR01"), _pin("U1", "1", "VSS", "power_in")]}
+                    nets.update({n: [_pin("C1", "2", "~")] for n in other})
+                    ctx = _ctx([_symbol("#PWR01", value, "power:" + value), _cap("C1"),
+                                _part("U1", "ic", "STM32F103", "MCU:STM32F103", [("1", "VSS")])],
+                               nets, labels={name: [name]})
+                    self.assertEqual(ctx.is_ground(name), not other)
 
     def test_earth_named_net_with_a_ground_symbol_is_ground(self):
         # A GND symbol makes the net the circuit ground, whatever KiCad names it.

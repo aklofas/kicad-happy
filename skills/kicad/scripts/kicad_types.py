@@ -58,8 +58,12 @@ def index_components(components: list[dict], diagnostics: list | None = None
 
 
 def scan_power_rails(nets: dict[str, dict]) -> set[str]:
+    """Nets a power symbol or flag sits on, other than protective earth or chassis
+    (``is_earth_name``): that is a return for surge current, no supply."""
     rails: set[str] = set()
     for net_name, net_info in nets.items():
+        if is_earth_name(net_name):
+            continue
         for p in net_info.get("pins", []):
             if p["component"].startswith("#PWR") or p["component"].startswith("#FLG"):
                 rails.add(net_name)
@@ -98,7 +102,7 @@ def _is_ground_symbol_pin(pin: dict, comp: dict) -> bool:
 
 
 def ground_evidence_nets(nets: dict[str, dict], comp_lookup: dict[str, dict],
-                         shared_refs: set[str]) -> frozenset[str]:
+                         shared_refs: set[str], ground_rails: frozenset[str]) -> frozenset[str]:
     """Nets that are ground by what sits on them, whatever they are called.
 
     A ground power symbol (``GND``, or the SPICE ground ``0``) on a net another label names
@@ -109,7 +113,10 @@ def ground_evidence_nets(nets: dict[str, dict], comp_lookup: dict[str, dict],
     it, or it is the common pin of an isolated converter (a part with ``VOUT+`` / ``VOUT-``
     pins); a relay, switch, multiplexer or transformer ``COM`` is a common, not a return. A
     reference two parts share (``#PWR?``) does not say which part sits on the net, so it is
-    no evidence."""
+    no evidence.
+
+    In a design with no ground net at all (*ground_rails* decides ``COM`` and ``0``), an earth
+    net that carries a part's ground pin is the circuit ground (``power:Earth`` drawn for it)."""
     found = set()
     for name, info in nets.items():
         pins = info.get("pins", [])
@@ -137,6 +144,11 @@ def ground_evidence_nets(nets: dict[str, dict], comp_lookup: dict[str, dict],
                     for q in comp.get("pins", [])):
                 found.add(name)
                 break
+    if not found and not any(is_ground_name(name, ground_rails) for name in nets):
+        found = {name for name, info in nets.items() if is_earth_name(name) and any(
+            is_ground_name(p.get("pin_name"))
+            and (comp_lookup.get(p["component"]) or {}).get("type") not in (None, *_SYMBOL_TYPES)
+            for p in info.get("pins", []))}
     return frozenset(found)
 
 
@@ -170,7 +182,7 @@ class AnalysisContext:
         parsed_values: Parsed SI values (ohms, farads, henries) per component.
             ``{ref: float}``.  Only components whose value string parses
             successfully are included.  Built by ``build_analysis_context``.
-        known_power_rails: Net names connected to power symbols (``#PWR``, ``#FLG``).
+        known_power_rails: Net names connected to power symbols (``#PWR``, ``#FLG``), earth left out.
             Used by ``is_power_net()`` to distinguish power rails from signal nets.
         ground_name_rails: The rail set ``is_ground()`` reads (it decides ``COM`` and
             ``0``): ``known_power_rails`` plus every ``COM`` net a ``power_symbol``-typed
@@ -445,7 +457,7 @@ def build_analysis_context(components: list[dict], nets: dict[str, dict], lib_sy
         components=components, nets=nets, lib_symbols=lib_symbols, pin_net=pin_net,
         comp_lookup=comp_lookup, parsed_values=parsed_values, known_power_rails=rails,
         ground_name_rails=ground_rails,
-        ground_evidence=(ground_evidence_nets(nets, comp_lookup, shared_refs)
+        ground_evidence=(ground_evidence_nets(nets, comp_lookup, shared_refs, ground_rails)
                          if known_power_rails is None else frozenset()),
         ref_pins=index_ref_pins(pin_net),
         no_connects=no_connects if no_connects is not None else [],

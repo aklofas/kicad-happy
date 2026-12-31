@@ -16,7 +16,8 @@ import re
 
 from kicad_types import AnalysisContext
 from kicad_core.classify import classify_ic_function
-from kicad_core.netnames import (is_negative_rail_name, is_usb_data_net_name, is_usb_signal_net_name,
+from kicad_core.netnames import (is_earth_name, is_negative_rail_name, is_usb_data_net_name,
+                                 is_usb_signal_net_name,
                                  parse_voltage_from_net_name)
 from kicad_core.parts import (is_load_switch_part, led_color, lookup_regulator_vref, names_analog_switch,
                               names_load_switch)
@@ -331,7 +332,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
         pins = ctx.ref_pins.get(ref, {})
 
         for pnum, (net, _) in pins.items():
-            if not net or ctx.is_power_net(net) or ctx.is_ground(net) or net in supply_nets:
+            if not net or ctx.is_power_net(net) or ctx.is_ground(net) or is_earth_name(net) or net in supply_nets:
                 continue
             if net in checked_nets:
                 continue
@@ -1537,7 +1538,8 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
         return p['pin_type'] == 'input' and p['ref'] in typed_refs
 
     for net_name, net_info in ctx.nets.items():
-        if net_name in checked_nets or ctx.is_power_net(net_name) or ctx.is_ground(net_name):
+        if (net_name in checked_nets or ctx.is_power_net(net_name) or ctx.is_ground(net_name)
+                or is_earth_name(net_name)):
             continue
         if net_name in shifted_nets:
             continue
@@ -1913,7 +1915,7 @@ def validate_spi_bus(ctx: AnalysisContext) -> list[dict]:
         if not is_fitted(ic) or not match_ic_keywords(ic, _SPI_IC_KEYWORDS):
             continue
         cs_net = get_pin_net(ctx, ref, _SPI_CS_NAMES)
-        if cs_net and not ctx.is_power_net(cs_net) and not ctx.is_ground(cs_net):
+        if cs_net and not ctx.is_power_net(cs_net) and not ctx.is_ground(cs_net) and not is_earth_name(cs_net):
             pullups = _find_pullups_on_net(ctx, cs_net, resistor_nets, net_to_resistors)
             if not pullups:
                 findings.append(make_finding(
@@ -2279,7 +2281,7 @@ def _parallel_strings(ctx: AnalysisContext, net: str, string: list[str], far: st
     own = next((p.get('pin_number') for p in pins if p['component'] in string), None)
 
     def key(n):  # every ground and every rail is an always-on return
-        return 'static' if n and (ctx.is_ground(n) or ctx.is_power_net(n)) else n
+        return 'static' if n and (ctx.is_ground(n) or ctx.is_power_net(n) or is_earth_name(n)) else n
     count = 0
     for p in pins:
         if p.get('pin_number') != own:
@@ -2522,7 +2524,7 @@ def _unfitted_load_caps(ctx: AnalysisContext, xc: dict) -> list[dict]:
         return []
     caps, nets = [], []
     for net, _ in ctx.ref_pins.get(ref, {}).values():
-        if not net or net in nets or ctx.is_power_net(net) or ctx.is_ground(net):
+        if not net or net in nets or ctx.is_power_net(net) or ctx.is_ground(net) or is_earth_name(net):
             continue
         for p in ctx.nets.get(net, {}).get('pins', []):
             comp = ctx.comp_lookup.get(p['component']) or {}

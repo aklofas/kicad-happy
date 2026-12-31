@@ -327,7 +327,7 @@ def detect_voltage_dividers(ctx: AnalysisContext) -> dict:
                 # Reject if mid-point is a power rail with many connections —
                 # that's a power bus, not a divider output. Real divider mid-points
                 # connect to 2 resistors + maybe an IC input (≤4 connections).
-                if ctx.is_power_net(mid_net) or ctx.is_ground(mid_net):
+                if ctx.is_power_net(mid_net) or ctx.is_ground(mid_net) or is_earth_name(mid_net):
                     mid_pin_count = len(ctx.nets.get(mid_net, {}).get("pins", []))
                     if mid_pin_count > 4:
                         continue
@@ -805,9 +805,9 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
             if shared_net in junction_nets.get(res["reference"], ()):
                 continue
 
-            # The shared net must NOT be a power/ground rail — those create
+            # The shared net must NOT be a power/ground/earth rail — those create
             # false matches between every R and C on the board.
-            if ctx.is_power_net(shared_net) or ctx.is_ground(shared_net):
+            if ctx.is_power_net(shared_net) or ctx.is_ground(shared_net) or is_earth_name(shared_net):
                 continue
 
             # Reject if shared net has too many non-passive connections.
@@ -976,7 +976,7 @@ def detect_lc_filters(ctx: AnalysisContext) -> list[dict]:
 
             shared_net_lc = shared.pop()
             # Skip if shared net is power/ground (would match all L-C pairs)
-            if ctx.is_power_net(shared_net_lc) or ctx.is_ground(shared_net_lc):
+            if ctx.is_power_net(shared_net_lc) or ctx.is_ground(shared_net_lc) or is_earth_name(shared_net_lc):
                 continue
 
             # Skip high-fanout shared nets — in RF designs, impedance
@@ -1165,7 +1165,8 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
         xtal_nets = set()
         for pin in xtal_pins:
             net_name, _ = ctx.pin_net.get((xtal["reference"], pin["number"]), (None, None))
-            if net_name and not ctx.is_power_net(net_name) and not ctx.is_ground(net_name):
+            if (net_name and not ctx.is_power_net(net_name) and not ctx.is_ground(net_name)
+                    and not is_earth_name(net_name)):
                 xtal_nets.add(net_name)
 
         load_caps = []
@@ -1378,7 +1379,8 @@ def detect_crystal_circuits(ctx: AnalysisContext) -> list[dict]:
             pname = pin.get("name", "")
             if _xtal_pin_re.match(pname):
                 net_name, _ = ctx.pin_net.get((ic["reference"], pin["number"]), (None, None))
-                if net_name and not ctx.is_power_net(net_name) and not ctx.is_ground(net_name):
+                if (net_name and not ctx.is_power_net(net_name) and not ctx.is_ground(net_name)
+                        and not is_earth_name(net_name)):
                     xtal_pin_nets.append((pname, net_name))
         if len(xtal_pin_nets) < 2:
             continue
@@ -1637,8 +1639,8 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
             continue
         # Skip if both nets are power/ground (bulk decoupling, not sensing). A rail known
         # only by its pins is a sense side here: a shunt feeding one is still a shunt.
-        s1_pwr_or_gnd = ctx.is_ground(s_n1) or ctx.is_power_net(s_n1, by_pins=False)
-        s2_pwr_or_gnd = ctx.is_ground(s_n2) or ctx.is_power_net(s_n2, by_pins=False)
+        s1_pwr_or_gnd = ctx.is_ground(s_n1) or ctx.is_power_net(s_n1, by_pins=False) or is_earth_name(s_n1)
+        s2_pwr_or_gnd = ctx.is_ground(s_n2) or ctx.is_power_net(s_n2, by_pins=False) or is_earth_name(s_n2)
         if s1_pwr_or_gnd and s2_pwr_or_gnd:
             # Between two rails (VBAT -> VBAT_LOAD) it is a shunt only when a known
             # sense amplifier has pins on both of them.
@@ -1659,8 +1661,8 @@ def detect_current_sense(ctx: AnalysisContext) -> list[dict]:
 
         # Treat power nets the same as GND — they connect to many ICs
         # through power pins and would cause the same false positive flood.
-        side1_is_pwr = ctx.is_ground(s_n1) or ctx.is_power_net(s_n1, by_pins=False)
-        side2_is_pwr = ctx.is_ground(s_n2) or ctx.is_power_net(s_n2, by_pins=False)
+        side1_is_pwr = s1_pwr_or_gnd
+        side2_is_pwr = s2_pwr_or_gnd
         has_pwr_side = side1_is_pwr or side2_is_pwr
 
         comps_on_n1 = set()
@@ -3284,6 +3286,9 @@ def detect_protection_devices(ctx: AnalysisContext) -> list[dict]:
     protection_types = ("diode", "varistor", "surge_arrester")
     schottky_keywords = ("schottky", "d_schottky")
 
+    def returns(net: str) -> bool:
+        return ctx.is_ground(net) or is_earth_name(net)
+
     for comp in ctx.components:
         if comp["type"] not in protection_types:
             continue
@@ -3337,10 +3342,10 @@ def detect_protection_devices(ctx: AnalysisContext) -> list[dict]:
         prot_type = comp["type"]
 
         if is_schottky and not is_tvs:
-            if ctx.is_power_net(d_n1) and (ctx.is_ground(d_n2) or ctx.is_power_net(d_n2)):
+            if ctx.is_power_net(d_n1) and (returns(d_n2) or ctx.is_power_net(d_n2)):
                 protected_net = d_n1
                 prot_type = "reverse_polarity"
-            elif ctx.is_power_net(d_n2) and (ctx.is_ground(d_n1) or ctx.is_power_net(d_n1)):
+            elif ctx.is_power_net(d_n2) and (returns(d_n1) or ctx.is_power_net(d_n1)):
                 protected_net = d_n2
                 prot_type = "reverse_polarity"
         else:
@@ -3348,6 +3353,8 @@ def detect_protection_devices(ctx: AnalysisContext) -> list[dict]:
                 protected_net = d_n2
             elif ctx.is_ground(d_n2) and not ctx.is_ground(d_n1):
                 protected_net = d_n1
+            elif is_earth_name(d_n1) != is_earth_name(d_n2):  # a clamp to earth or chassis
+                protected_net = d_n2 if is_earth_name(d_n1) else d_n1
             elif ctx.is_power_net(d_n1) and not ctx.is_power_net(d_n2):
                 protected_net = d_n2
             elif ctx.is_power_net(d_n2) and not ctx.is_power_net(d_n1):
@@ -3558,7 +3565,8 @@ def _tell_inputs_apart(inputs: list[tuple], pos_in: tuple | None, neg_in: tuple 
 def _may_take_a_signal(ctx: AnalysisContext, net: str) -> bool:
     """A resistor joins *net* to a net that is neither ground nor a supply."""
     for c in ctx.nq.components_on_net(net, comp_type="resistor"):
-        if any(n != net and not ctx.is_ground(n) and not ctx.is_power_net(n) for n in _part_nets(ctx, c["reference"])):
+        if any(n != net and not ctx.is_ground(n) and not ctx.is_power_net(n) and not is_earth_name(n)
+               for n in _part_nets(ctx, c["reference"])):
             return True
     return False
 
@@ -3606,7 +3614,7 @@ def _signed_input_nets(ctx: AnalysisContext, ref: str) -> set[str]:
     """The signal nets on *ref*'s input-typed pins named for a polarity (+, IN-, INP, VINN, -IN1)."""
     nets = set()
     for net in _part_nets(ctx, ref):
-        if ctx.is_power_net(net) or ctx.is_ground(net):
+        if ctx.is_power_net(net) or ctx.is_ground(net) or is_earth_name(net):
             continue
         if any(p["component"] == ref and p.get("pin_type") == "input"
                and re.fullmatch(r"[+-]|V?IN[+PN-]|[+-]IN\d?", (p.get("pin_name") or "").upper().replace(" ", ""))
@@ -3663,7 +3671,7 @@ def _two_part_feedback(ctx: AnalysisContext, amp: dict, out_net: str, neg_net: s
     for ref, mid in far_nets(neg_net):
         at_input.setdefault(mid, []).append(ref)
     return [(out_ref, in_ref, mid) for out_ref, mid in far_nets(out_net) for in_ref in at_input.get(mid, ())
-            if in_ref != out_ref and not ctx.is_ground(mid) and not ctx.is_power_net(mid)]
+            if in_ref != out_ref and not ctx.is_ground(mid) and not ctx.is_power_net(mid) and not is_earth_name(mid)]
 
 
 def _series_feedback(ctx: AnalysisContext, amp: dict, path: tuple[str, str, str], out_net: str, neg_net: str
@@ -3734,7 +3742,7 @@ def _opamp_gain_adjustable(ctx: AnalysisContext, opamp_ref: str, out_net: str, n
         return found
 
     (out_r, out_sw), (neg_r, neg_sw) = far_nets(out_net), far_nets(neg_net)
-    if any(not (ctx.is_ground(n) or ctx.is_power_net(n) or _driven_by_ic(ctx, n))
+    if any(not (ctx.is_ground(n) or ctx.is_power_net(n) or is_earth_name(n) or _driven_by_ic(ctx, n))
            for n in (out_r & neg_sw | out_sw & neg_r) - {out_net, neg_net}):
         return True
     for p in ctx.nets.get(neg_net, {}).get("pins", []):
@@ -3972,11 +3980,11 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     rf_ref = rf_members[0]
 
         # Input resistor (- to a signal net) and ground leg Rg (- to ground). A resistor
-        # from - to a power rail biases the input; it is neither.
+        # from - to a power rail or earth biases the input; it is neither.
         ri_ref = ri_val = rg_ref = rg_val = None
         ri_members: list[str] = []
         rg_members: list[str] = []
-        neg_biased = False  # a resistor joins it to a supply
+        neg_biased = False  # a resistor joins it to a supply or earth
         leg_unread = False  # one of several that share a reference, on ground or on a signal
         neg_pins = ctx.nets.get(neg_net, {}).get("pins", [])
         # A rail that other parts share has no input resistor; a net only named like one may
@@ -3999,10 +4007,10 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     if not _is_potentiometer(ctx, p["component"]):
                         far = _every_net(ctx, p["component"], neg_net)
                         if len(far) > 1 and (p["component"] in mixed_refs
-                                             or any(ctx.is_ground(n) or ctx.is_power_net(n) for n in far)):
+                                             or any(ctx.is_ground(n) or ctx.is_power_net(n) or is_earth_name(n) for n in far)):
                             leg_unread = True
                             continue
-                    if ctx.is_power_net(other) and not ctx.is_ground(other):
+                    if (ctx.is_power_net(other) or is_earth_name(other)) and not ctx.is_ground(other):
                         neg_biased = True
                     elif not ctx.is_ground(other):
                         if ri_ref is None:
@@ -4021,7 +4029,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
         elif series_rc:
             config = "compensator" if ri_ref else "unknown"
         elif (rf_ref and rf_val and rg_val and not ri_ref and pos_net and pos_net != neg_net
-              and not ctx.is_power_net(pos_net) and not ctx.is_ground(pos_net)):
+              and not ctx.is_power_net(pos_net) and not ctx.is_ground(pos_net) and not is_earth_name(pos_net)):
             config = "non_inverting"
             gain = 1.0 + rf_val / rg_val
             # The ground leg is recorded as input_resistor, where SPICE and what_if read it
@@ -4120,7 +4128,7 @@ def detect_opamp_circuits(ctx: AnalysisContext) -> list[dict]:
                     break
                 elif neighbor["type"] == "capacitor":
                     has_cap_only = True
-            if pos_net and (ctx.is_power_net(pos_net) or ctx.is_ground(pos_net)):
+            if pos_net and (ctx.is_power_net(pos_net) or ctx.is_ground(pos_net) or is_earth_name(pos_net)):
                 has_dc_path = True
             if has_cap_only and not has_dc_path:
                 warnings.append("Non-inverting input AC-coupled with no DC bias path — "
@@ -4361,7 +4369,7 @@ def _is_bridge_leg(ctx: AnalysisContext, ref: str, drain_net: str | None, source
     source are in parallel or back to back, not two legs."""
     is_pchannel = _is_pchannel_fet(ctx.comp_lookup.get(ref) or {})
     for net, own_pin in ((drain_net, "D"), (source_net, "S")):
-        if not net or ctx.is_power_net(net) or ctx.is_ground(net):
+        if not net or ctx.is_power_net(net) or ctx.is_ground(net) or is_earth_name(net):
             continue
         for p in ctx.nets.get(net, {}).get("pins", []):
             if p["component"] == ref:
@@ -4997,7 +5005,7 @@ def _led_return_resistor(ctx: AnalysisContext, tc: dict, to_ground: bool, mixed:
     if _rail_by_symbol_or_pins(ctx, control):  # a gate on ground: a resistor there is no gate pull
         control = None
     named = ctx.is_ground(low) or ctx.is_power_net(low)
-    if named and _rail_by_symbol_or_pins(ctx, low):
+    if named and _rail_by_symbol_or_pins(ctx, low) or is_earth_name(low):
         return True, None
     owner = ctx.comp_lookup.get(tc["reference"], {})
     parts = {c["reference"]: c["type"] for c in ctx.nq.components_on_net(low, exclude_refs={tc["reference"]})
@@ -5128,7 +5136,8 @@ def enrich_transistor_led_drivers(ctx: AnalysisContext, transistor_circuits: lis
             # rail is unrelated. A node with no power symbol that holds only LEDs,
             # connectors and test points is the LED's, even when its name reads as a
             # rail (3V3_LED).
-            if ((ctx.is_power_net(other_net) or ctx.is_ground(other_net))
+            if is_earth_name(other_net) or (
+                    (ctx.is_power_net(other_net) or ctx.is_ground(other_net))
                     and (other_net in ctx.known_power_rails
                          or any(oc["type"] not in ("led", "connector", "test_point")
                                 for oc in other_comps))):
@@ -5428,6 +5437,8 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
         if net_name in connector_nets:
             continue
         real_pins = [p for p in net_info["pins"] if not p["component"].startswith("#")]
+        if is_earth_name(net_name) and len(real_pins) < len(net_info["pins"]):
+            continue  # an earth symbol sits on it; a lone label (PE) may be a signal
         if len(real_pins) == 1:
             p = real_pins[0]
             comp = ctx.comp_lookup.get(p["component"])
@@ -6394,8 +6405,8 @@ def audit_rail_sources(ctx: AnalysisContext,
     for net_name, net_info in nets.items():
         if not _power_rail(net_name, net_info):
             continue
-        if ctx.is_ground(net_name):
-            continue  # ground handled elsewhere
+        if ctx.is_ground(net_name) or is_earth_name(net_name):
+            continue  # ground handled elsewhere; earth has no source to declare
         conductor = conductor_of(ties, net_name)
         if any(_has_direct_source(nets.get(n, {}), n) for n in conductor):
             continue  # sourced directly or through a net tie, nothing to report

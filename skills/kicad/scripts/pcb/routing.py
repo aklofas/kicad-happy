@@ -4,7 +4,7 @@ path, net lengths/impedance, ground domains, trace proximity, current capacity, 
 import heapq
 import math
 
-from kicad_core.netnames import (is_ground_name, is_pin_guarded_signal, is_power_net_name,
+from kicad_core.netnames import (is_earth_name, is_ground_name, is_pin_guarded_signal, is_power_net_name,
                                  is_virtual_ground_name, net_leaf)
 from pcb.geometry import CopperPresence, _arc_length_3pt
 
@@ -106,7 +106,7 @@ def analyze_power_nets(footprints: list[dict], tracks: dict,
     # Identify power/ground nets
     power_nets = {}
     for net_num, name in net_names.items():
-        if (name not in pin_signals and is_power_net_name(name, power_rails)) or is_ground_name(name):
+        if (name not in pin_signals and is_power_net_name(name, power_rails)) or is_ground_name(name) or is_earth_name(name):
             power_nets[net_num] = {"name": name, "widths": set(), "track_count": 0,
                                    "total_length_mm": 0.0}
 
@@ -367,7 +367,7 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
     Flags gaps in the reference plane that could cause return path
     discontinuities and EMI issues.
 
-    Only ground or power-rail zone fills count as the reference: the return
+    Only ground, earth or power-rail zone fills count as the reference: the return
     current of a microstrip flows in the nearest plane, and a power plane
     serves when it is decoupled to ground (Ott, EMC Engineering ch. 16).
     Other nets' fills, tracks and pads are not a reference plane. A fill
@@ -418,7 +418,7 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
     cp = CopperPresence(zone_fills, None, None)
     ref_idxs = {i for i, z in enumerate(zones)
                 if (name := z.get("net_name") or "")
-                and (is_ground_name(name)
+                and (is_ground_name(name) or is_earth_name(name)
                      or (name not in pin_signals and is_power_net_name(name, power_rails)))}
     if stackup is not None:
         ref_layer_map = _build_reference_layer_map(stackup, zone_fills.fill_layers(ref_idxs))
@@ -434,7 +434,8 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
         if net <= 0:
             continue
         net_name = net_names.get(net, "")
-        if (net_name not in pin_signals and is_power_net_name(net_name, power_rails)) or is_ground_name(net_name):
+        if (net_name not in pin_signals and is_power_net_name(net_name, power_rails)) \
+                or is_ground_name(net_name) or is_earth_name(net_name):
             continue
         if signal_nets and net_name not in signal_nets:
             continue
@@ -1070,7 +1071,7 @@ def analyze_trace_proximity(tracks: dict, net_names: dict[int, str],
     for (_layer, _gx, _gy), nets in grid.items():
         signal = sorted(n for n in nets
                         if not ((net_names.get(n, "") not in pin_signals and is_power_net_name(net_names.get(n, ""), power_rails))
-                                or is_ground_name(net_names.get(n, ""), power_rails)))
+                                or is_ground_name(net_names.get(n, ""), power_rails) or is_earth_name(net_names.get(n, ""))))
         if len(signal) < 2:
             continue
         for i in range(len(signal)):
@@ -1187,7 +1188,7 @@ def analyze_current_capacity(tracks: dict, vias: dict, zones: list[dict],
         if data["min_width"] == float("inf"):
             continue
         name = net_names.get(net_num, f"net_{net_num}")
-        is_power = (name not in pin_signals and is_power_net_name(name, power_rails)) or is_ground_name(name)
+        is_power = (name not in pin_signals and is_power_net_name(name, power_rails)) or is_ground_name(name) or is_earth_name(name)
 
         entry = {
             "net": name,
@@ -1307,7 +1308,7 @@ def analyze_layer_transitions(tracks: dict, vias: dict,
         if len(data["layers"]) < 2:
             continue
         name = net_names.get(net_num, f"net_{net_num}")
-        if (name not in pin_signals and is_power_net_name(name, power_rails)) or is_ground_name(name):
+        if (name not in pin_signals and is_power_net_name(name, power_rails)) or is_ground_name(name) or is_earth_name(name):
             continue  # Power/ground layer transitions are expected
 
         entry = {

@@ -23,6 +23,7 @@ from kicad_core.parts import (
 )
 from kicad_core.netnames import (
     parse_voltage_from_net_name as _parse_voltage_from_net_name,
+    is_earth_name,
     is_ground_name,
     is_usb_data_net_name,
     is_vss_name,
@@ -342,7 +343,7 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
     ground. A pin typed passive counts as a supply by its name (VCC, VDD, VIN); other
     passive pins are allowed only beside a pin KiCad types as power (a load-switch FET
     drawn as an IC). A reference node (REF in the name), a net with a resistor to
-    ground (a divider midpoint) and a motor-driver output stay signals. A bridge-named
+    ground (a divider midpoint) and a motor-driver output stay signals, and earth is no rail. A bridge-named
     output (OUT1 beside an OUT2 on another net) of a part not classed as power
     management makes a rail only beside a supply input it feeds (a PMIC's OUT1), not
     alone (an H-bridge's motor lead)."""
@@ -352,7 +353,7 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
 
     found = set()
     for name, info in nets.items():
-        if (name.startswith("__unnamed_") or is_rail(name) or is_ground(name)
+        if (name.startswith("__unnamed_") or is_rail(name) or is_ground(name) or is_earth_name(name)
                 or any("REF" in t for t in _name_tokens(name.rsplit("/", 1)[-1]))):
             continue
         typed_supply = named_supply = untyped_other = 0
@@ -693,7 +694,7 @@ def _detect_cross_domain_signals(ctx: AnalysisContext, power_domains: dict,
             if is_logic_gate(ic) or is_single_supply_lvc(ctx, ic):
                 tolerant_buffers.add(ic["reference"])
     for net_name, net_info in nets.items():
-        if is_power_net(net_name) or is_ground(net_name):
+        if is_power_net(net_name) or is_ground(net_name) or is_earth_name(net_name):
             continue
         # Find all ICs on this net
         ic_refs = set()
@@ -930,7 +931,7 @@ def _detect_i2c_buses(ctx: AnalysisContext) -> list[dict]:
     for net_name, net_info in nets.items():
         if net_name in i2c_seen_nets:
             continue  # Already found by net name
-        if is_ground(net_name) or is_power_net(net_name):
+        if is_ground(net_name) or is_power_net(net_name) or is_earth_name(net_name):
             continue  # an SDA / SCL pin strapped to a rail is no bus line
         if differential_i2c_net(ctx, net_name):
             continue  # the line side of a differential buffer is not an open-drain line
@@ -1093,7 +1094,8 @@ def _detect_spi_buses(ctx: AnalysisContext) -> list[dict]:
         nu = net_name.upper()
         # An SPI pin strapped to a rail is no bus signal. PWR_SPI_MISO, or a signal drawn with
         # a power symbol, counts as a power net but is one.
-        if ctx.is_ground(net_name) or (ctx.is_power_net(net_name) and not _SPI_NET_WORD.search(nu)):
+        if (ctx.is_ground(net_name) or is_earth_name(net_name)
+                or (ctx.is_power_net(net_name) and not _SPI_NET_WORD.search(nu))):
             continue
         for kw in _spi_net_kw:
             if kw in nu:

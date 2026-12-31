@@ -6,7 +6,7 @@ from kicad_types import (
 )
 from detector_helpers import CAN_TRANSCEIVER_KEYWORDS, is_fitted
 from kicad_core.coords import to_iu
-from kicad_core.netnames import unbracket
+from kicad_core.netnames import is_earth_name, unbracket
 from schematic.connectivity import (
     get_net_neighbors,
 )
@@ -505,10 +505,10 @@ def identify_subcircuits(ctx: AnalysisContext) -> list[dict]:
                 ic_nets.add(net_name)
 
         # Find all components that share nets with this IC (1-hop neighbors)
-        # Skip power/ground nets — every IC shares VCC/GND, inflating neighbors
+        # Skip power/ground/earth nets — every IC shares VCC/GND, inflating neighbors
         neighbors = set()
         for net_name in ic_nets:
-            if is_power_net(net_name) or is_ground(net_name):
+            if is_power_net(net_name) or is_ground(net_name) or is_earth_name(net_name):
                 continue
             if net_name in nets:
                 for p in nets[net_name]["pins"]:

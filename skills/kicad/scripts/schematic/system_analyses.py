@@ -19,6 +19,7 @@ from pathlib import (
 )
 from kicad_core.netnames import (
     _clean_hierarchical_name,
+    is_earth_name,
     is_vss_name,
 )
 from schematic.net_analysis import (
@@ -398,7 +399,7 @@ def _enable_can_switch(ctx: AnalysisContext, ref: str, net: str, supplies: set[s
             n1, n2 = ctx.get_two_pin_nets(p["component"])
             far = n2 if n1 == net else n1
             if (far and far not in seen and far not in supplies and not ctx.is_ground(far)
-                    and not ctx.is_power_net(far)
+                    and not ctx.is_power_net(far) and not is_earth_name(far)
                     and _enable_can_switch(ctx, ref, far, supplies, standalone_sheet, seen)):
                 return True
         elif ctype not in _HOLDING_TYPES:
@@ -519,6 +520,8 @@ def analyze_sleep_current(ctx: AnalysisContext,
         elif is_power_net(n2) and not is_ground(n2) and not is_power_net(n1):
             pwr_net, sig_net = n2, n1
         else:
+            continue
+        if is_earth_name(sig_net):
             continue
 
         v_rail = _rail_voltage(pwr_net)
@@ -758,7 +761,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
         if not power_sequencing:
             en_nets = {pin_net.get((reg["ref"], num), (None, None))[0] for num in _enable_pin_numbers(comp)}
             if any(_can_switch(reg["ref"], n) for n in en_nets
-                   if n and n not in supplies and not is_power_net(n) and not is_ground(n)):
+                   if n and n not in supplies and not is_power_net(n) and not is_ground(n) and not is_earth_name(n)):
                 _switched_regs.add(reg["ref"])
         (_switched_rails if reg["ref"] in _switched_regs else _held_rails).add(reg.get("output_rail", ""))
     # A load switch whose enable pin the power path did not name keeps the power tree's answer
@@ -2261,7 +2264,7 @@ def analyze_power_sequencing(ctx: AnalysisContext,
             if (en_pin_name == "CE" or _is_active_low_ce(en_pin_name)) and _ce_only_stops_charging(ic_pins, out_rail):
                 dep_entry["en_source"] = "always_on"
                 dep_entry["en_driven_by"] = en_net
-            elif is_ground(en_net):
+            elif is_ground(en_net) or is_earth_name(en_net):
                 dep_entry["en_source"] = "always_on" if active_low else "tied_to_ground"
                 dep_entry["en_driven_by"] = en_net
             elif is_power_net(en_net) or en_net == reg.get("input_rail"):
