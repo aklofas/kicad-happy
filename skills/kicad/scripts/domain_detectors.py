@@ -2851,6 +2851,10 @@ _DEBUG_CONNECTOR_KEYWORDS = (
 _DEBUG_UNNAMED_PIN_LIMIT = 40
 
 
+# SWC only as a whole word: it is short enough to sit in another name.
+_DEBUG_CLOCK_PIN = re.compile(r"SWD?_?CLK|SWD?CK|TCK|(?<![A-Z0-9])SWC(?![A-Z0-9])")
+
+
 def _single_wire_debug(ctx: AnalysisContext, net: str) -> bool:
     """*net*, directly or behind one two-pin jumper or resistor, reaches an IC's ``SWIO`` pin, and that
     IC has no debug clock pin: a one-wire debug interface, which needs no SWCLK."""
@@ -2864,7 +2868,7 @@ def _single_wire_debug(ctx: AnalysisContext, net: str) -> bool:
                 and "SWIO" in re.split(r"[^A-Z0-9]+", (p.get("pin_name") or "").upper())):
             names = [(q.get("name") or "").upper() for c in ctx.components
                      if c["reference"] == p["component"] for q in c.get("pins") or []]
-            if not any(clock in name for name in names for clock in ("SWCLK", "SWCK", "SWDCK", "TCK")):
+            if not any(_DEBUG_CLOCK_PIN.search(name) for name in names):
                 return True
     return False
 
@@ -5987,14 +5991,20 @@ def _is_relay(ctx: AnalysisContext, ref: str) -> bool:
 
 
 # With the antenna pin names and CANH / CANL: a line that needs its ground also behind a relay.
-_LINE_WORDS = frozenset({"TX", "RX", "TXD", "RXD", "TRANSMIT", "RECEIVE", "CAN"})
+_LINE_WORDS = frozenset({"TX", "RX", "TXD", "RXD", "TRANSMIT", "TRANSMITTER", "RECEIVE", "RECEIVER"})
+# CAN as the bus: the word (not can't, nor TRASH_CAN), or CAN with an H / HI / HIGH, L / LO / LOW line
+# that ends there, not the letters inside SCAN_LAMP or VULCAN_HEATER.
+_CAN_WORD = re.compile(r"(?<![A-Z])CAN(?![A-Z]|['\u2019]T)")
+_CAN_LINE = re.compile(r"(?<!(?<![A-Z])S)CAN_?\d*_?(?:H(?:I|IGH)?|L(?:O|OW)?)(?![A-Z])")
+_TRASH_CAN = re.compile(r"(?:TRASH|GARBAGE|WASTE|RUBBISH)[ _-]?CAN(?![A-Z])")
 
 
 def _names_rf_or_can_line(name: str) -> bool:
     """A net name or connector value that says antenna, RF, transmit, receive or CAN."""
-    words = re.findall(r"[A-Z]+", name.upper())
-    return (any(w in _LINE_WORDS or w in _ANTENNA_PIN_NAMES for w in words)
-            or can_line(name, "H") or can_line(name, "L"))
+    upper = _TRASH_CAN.sub("", name.upper())
+    return (any(w in _LINE_WORDS or w in _ANTENNA_PIN_NAMES for w in re.findall(r"[A-Z]+", upper))
+            or bool(_CAN_WORD.search(upper))
+            or bool(_CAN_LINE.search(upper) and (can_line(upper, "H") or can_line(upper, "L"))))
 
 
 def _relay_contact_net(ctx: AnalysisContext, net: str) -> bool:

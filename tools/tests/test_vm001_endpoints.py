@@ -733,6 +733,16 @@ class TolerantInputs(unittest.TestCase):
                 with self.subTest(value=value, pin=pin, kind=kind):
                     self.assertCrossing(self.net(value, pin=pin, kind=kind, pull="+5V"), "5.0", "3.3")
 
+    def test_output_that_the_symbol_does_not_type_as_one_is_still_an_error(self):
+        for value, pin, kind in (("74AHC244", "B0", "tri_state"), ("74LVC244", "1B1", "tri_state"),
+                                 ("74LVC244", "O0a", "input"), ("CD4049UBE", "G", "input"), ("4050", "L", "input")):
+            with self.subTest(value=value, pin=pin, kind=kind):
+                self.assertCrossing(self.net(value, pin=pin, kind=kind, pull="+5V"), "5.0", "3.3")
+        for value, pin, kind in (("74LVC2G157", "G", "input"), ("SN74LV245APWR", "B0", "tri_state"),
+                                 ("74LVC16245A", "1B1", "tri_state"), ("CD4050B", "F", "input")):
+            with self.subTest(value=value, pin=pin, kind=kind):
+                self.assertEqual(self.net(value, pin=pin, kind=kind, pull="+5V"), [])
+
     def test_another_input_on_the_net_is_still_overdriven(self):
         found = self.net("74LVC245", peers=[("U4", "MCU3V3", "+3V3", "PA0", "input")])
         self.assertCrossing(found, "5.0", "3.3")

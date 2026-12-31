@@ -491,6 +491,10 @@ def snap_to_e_series(value: float, series: str = "E96") -> tuple:
 _RATED_V_RE = re.compile(r'(\d+\.?\d*)\s*(k?)V(DC|AC)?(?:\b|[^a-zA-Z0-9])', re.IGNORECASE)
 
 
+# A ceramic dielectric code right before a rating ("X7R250V") is not a part number.
+_DIELECTRIC_END_RE = re.compile(r'(?<![A-Z0-9])(?:X[5-8][RST]|Y5V|Z5U|C0G|COG|NP0)$', re.IGNORECASE)
+
+
 def _voltage_ratings(value_str):
     """(volts, plain, in_word) for each voltage rating in *value_str*: plain = written in V or
     VDC; in_word = its digits follow a letter, as in a part number ("ERJ-3EKF1001V")."""
@@ -498,7 +502,8 @@ def _voltage_ratings(value_str):
     for m in _RATED_V_RE.finditer(value_str):
         volts = float(m.group(1)) * (1e3 if m.group(2) else 1)
         plain = not m.group(2) and (m.group(3) or "").upper() != "AC"
-        yield volts, plain, m.start() > 0 and value_str[m.start() - 1].isalpha()
+        before = value_str[:m.start()]
+        yield volts, plain, before[-1:].isalpha() and not _DIELECTRIC_END_RE.search(before)
 
 
 def parse_rated_voltage(value_str):

@@ -362,6 +362,7 @@ class Fixed3V3Boards(unittest.TestCase):
                       "XIAO-RP2040-DIP", "Seeed_XIAO", "XIAO-nRF52840-SMD", "NUCLEO-L432KC", "NUCLEO144-F207ZG",
                       "NUCLEOH723ZG", "STM32 NUCLEO-G431KB", "RASPBERRY_PI_4B_4GB", "RP Pico 2",
                       "Socket_BeagleBone_Black", "tinyfpga_bx", "ILI9431_32_TFT", "ILI9341 3.2 SPI",
+                      "ILI9341_3.2_TFT_SPI", "WeMos D1 mini ESP8266", "LOLIN S2 mini ESP32-S2",
                       "Raspberry Pi Pico 2 W",
                       "LD2450", "E22-400T33S", "E22-900T30S"):
             with self.subTest(value=value):

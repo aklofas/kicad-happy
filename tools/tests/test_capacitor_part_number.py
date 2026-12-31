@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 
 from kicad_core.parts import lookup_regulator_vref  # noqa: E402
 from kicad_core.passives import classify_dielectric, decode_capacitor_mpn  # noqa: E402
+from kicad_core.values import highest_rated_voltage  # noqa: E402
 from schematic.pipeline import apply_capacitor_derating, enrich_capacitor_records  # noqa: E402
 
 _NONE = (None, None)
@@ -107,9 +108,15 @@ class Records(unittest.TestCase):
         self._states(self._cap("CL05A106MQ5NUNC", value="10uF/16V"), "X5R", 16.0)
         # With a stated rating above the reader's 100 V the part number is not read at all
         self._states(self._cap("CL05A106MQ5NUNC", value="10uF/2kV"), "X7R", None)
-        for value in ("10uF 250V", "10uF 50VAC", "10uF 250V 16V"):
+        for value in ("10uF 250V", "10uF 50VAC", "10uF 250V 16V", "10uF X7R250V"):
             with self.subTest(value):
                 self._states(self._cap("CL05A106MQ5NUNC", value=value), "X7R", None)
+
+    def test_voltage_right_after_the_dielectric_is_a_rating(self):
+        for value, volts in (("10uF X7R250V", 250.0), ("1nF X7R2kV", 2000.0), ("100pF C0G50V", 50.0),
+                             ("ERJ-3EKF1001V", None), ("C1608X7R1H104K", None)):
+            with self.subTest(value):
+                self.assertEqual(highest_rated_voltage(value), volts)
 
     def test_stated_dielectric_goes_first(self):
         self._states(self._cap("CL05A106MQ5NUNC", value="10uF X7R"), "X7R", 6.3)

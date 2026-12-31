@@ -120,7 +120,8 @@ class SingleWireDebug(unittest.TestCase):
         self.assertEqual(self.status(["SWIO/PD1"], through="jumper"), ("pass", []))
 
     def test_two_wire_header_without_its_clock_is_incomplete(self):
-        for pins in (["PA13/SWDIO", "PA14/SWCLK"], ["PA13/SWDIO"], ["SWIO/PA13", "SWCLK/PA14"]):
+        for pins in (["PA13/SWDIO", "PA14/SWCLK"], ["PA13/SWDIO"], ["SWIO/PA13", "SWCLK/PA14"],
+                     ["PA13/SWIO", "PA14/SWDCLK"], ["PA13/SWIO", "PA14/SWC"]):
             with self.subTest(pins=pins):
                 self.assertEqual(self.status(pins), ("incomplete", ["SWCLK"]))
 
@@ -200,16 +201,19 @@ class RelayContacts(unittest.TestCase):
         return sum(f["signal_pins"] for f in dd.audit_connector_ground_distribution(context(comps, nets)))
 
     def test_rf_and_can_lines_through_a_contact_still_count(self):
-        for value in ("ANTENNA", "TRANSMIT", "RECEIVE", "Power and CAN"):
+        for value in ("ANTENNA", "TRANSMIT", "RECEIVE", "Transmitter", "RECEIVER", "Power and CAN", "Starter_CAN"):
             with self.subTest(value=value):
                 self.assertEqual(self.one_line(value=value), 5)
-        for net in ("RF23", "ANT", "/radio/TX_1", "CANH", "CAN1_L", "G_CAN+"):
+        for net in ("RF23", "ANT", "/radio/TX_1", "RECEIVER_IN", "CANH", "CAN1_L", "G_CAN+", "BMS_CanH", "HSCANL",
+                    "CANH_BMS", "CAN_HIGH", "can_lo", "CAN_{H}", "CANL1"):
             with self.subTest(net=net):
                 self.assertEqual(self.one_line(net=net), 5)
 
     def test_words_that_only_contain_those_letters_do_not_count(self):
         for value, net in (("Conn_Lantern", "N1"), ("Screw", "PLANT"), ("Screw", "/RF/PUMP"), ("Screw", "SCANNER"),
-                           ("AudioJack3", "L_Return")):
+                           ("AudioJack3", "L_Return"), ("Screw", "SCAN_LAMP"), ("Screw", "SCAN_L"),
+                           ("Screw", "VULCAN_HEATER"), ("Screw", "CANLIGHT"), ("Screw", "TRASH_CAN"),
+                           ("??? can't find PN", "N1")):
             with self.subTest(value=value, net=net):
                 self.assertEqual(self.one_line(value, net), 0)
 

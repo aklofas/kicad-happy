@@ -740,7 +740,7 @@ _MODULE_5V_TOLERANT = re.compile(r'(?<![a-z0-9])teensy[ _-]?3[ ._-]?[125](?![0-9
 _FIXED_3V3_BOARDS = re.compile(
     r'esp-?32(?:[ _-]?(?:c3|c6|s3))?[ _-]?dev[ _-]?kit[ _-]?[cm](?![a-z])|hiletgo[ _-]?esp-?32s'
     r'|nodemcu[ _-]?(?:dev[ _-]?kit[ _-]?)?v?1\.0'
-    r'|(?:wemos[ _-]?(?:d1[ _-]?)?|(?<![a-z0-9])d1[ _-]?|(?:wemos|lolin)[ _-]?(?:d1|s[23])[ _-]?)mini(?![ _-]?(?:pro|lite|esp))'
+    r'|(?:wemos[ _-]?(?:d1[ _-]?)?|(?<![a-z0-9])d1[ _-]?|(?:wemos|lolin)[ _-]?(?:d1|s[23])[ _-]?)mini(?![ _-]?(?:pro|lite|esp-?32(?![ _-]?s[23])))'
     r'|(?:wemos|lolin)[ _-]?d32(?![ _-]?pro)'
     r'|xiao[ _-]*(?:samd21|rp2040|nrf52840|ble|esp-?32[ _-]?(?:c3|c6|s3|sense))|esp-?32[ _-]?(?:c3|c6|s3)[ _-]?xiao'
     r'|(?<![a-z])(?:seeed(?:uino)?[ _-]?)?xiao$'
@@ -750,7 +750,7 @@ _FIXED_3V3_BOARDS = re.compile(
     r'|l476rg)(?![ _-]?[pq](?![a-z]))'
     r'|(?:raspberry[ _-]?pi|rpi)[ _-]?4(?!\d|[ _-]?pin)|pico[ _-]?2(?:[ _-]?w)?$'
     r'|beaglebone[ _-]?black(?![ _-]?(?:wireless|industrial))|tinyfpga[ _-]?bx'
-    r'|ili9(?:341|431)[ _-]3\.?2[ _-]?(?:tft$|spi)|msp3218|ld2450'
+    r'|ili9(?:341|431)[ _-]3\.?2[ _-]?(?:tft(?:$|[ _-]?spi)|spi)|msp3218|ld2450'
     r'|e22-(?:(?:230|400|900)t(?:22|30)|400t33)s', re.I)
 # A part for such a board, not the board.
 _BOARD_ACCESSORY = re.compile(
@@ -1160,18 +1160,19 @@ def _is_sink_array(comp: dict) -> bool:
         [comp.get('value') or '', comp.get('mpn') or '', symbol_name(comp.get('lib_id') or '')])))
 
 
-def _can_controller_side(ctx: AnalysisContext, p: dict) -> str | None:
+def _can_controller_side(ctx: AnalysisContext, p: dict, typed_refs: set[str]) -> str | None:
     """'TXD' or 'RXD' for the controller-side pin of a CAN transceiver, else None. The transceiver
     is known by its part number, or is a part of at most eight pins on both a CANH and a CANL line.
     The latter can also be a serial-to-CAN board: there a TX typed as an output is one, and an RX
-    typed input is one if the symbol types some output (one that types every pin input tells nothing)."""
+    typed input is one if the symbol types some output, so is in *typed_refs* (one that types every pin
+    input tells nothing)."""
     name = _compact_pin_name(p.get('pin'))
     if name in ('TX', 'TXD'):
         side = 'TXD'
         contradicted = p.get('pin_type') in ('output', 'tri_state', 'open_collector', 'open_emitter')
     elif name in ('RX', 'RXD'):
         side = 'RXD'
-        contradicted = p.get('pin_type') == 'input' and p['ref'] in _refs_typing_outputs(ctx)
+        contradicted = p.get('pin_type') == 'input' and p['ref'] in typed_refs
     else:
         return None
     if match_ic_keywords(ctx.comp_lookup.get(p['ref'], {}), CAN_TRANSCEIVER_KEYWORDS):
@@ -1184,11 +1185,11 @@ def _can_controller_side(ctx: AnalysisContext, p: dict) -> str | None:
     return side if on_bus else None
 
 
-def _is_input_pin(ctx: AnalysisContext, p: dict) -> bool:
+def _is_input_pin(ctx: AnalysisContext, p: dict, typed_refs: set[str]) -> bool:
     """An input by its type or, where the type does not tell, by its name."""
     name, kind = _compact_pin_name(p.get('pin')), p.get('pin_type')
     # A CAN transceiver's TXD takes the controller's transmit line; its RXD is the output.
-    if can_side := _can_controller_side(ctx, p):
+    if can_side := _can_controller_side(ctx, p, typed_refs):
         return can_side == 'TXD'
     if kind == 'input':
         # An I2C line typed input can still carry a pull-up inside its module.
@@ -1199,12 +1200,12 @@ def _is_input_pin(ctx: AnalysisContext, p: dict) -> bool:
     return kind in ('passive', 'unspecified') and bool(_INPUT_PIN_NAME.fullmatch(name))
 
 
-def _is_output_only(ctx: AnalysisContext, p: dict) -> bool:
+def _is_output_only(ctx: AnalysisContext, p: dict, typed_refs: set[str]) -> bool:
     """An output that never reads its net: typed output, or named as one and typed tri-state,
     passive or unspecified. A tri-state type alone does not tell: bus transceivers and memories
     type their data pins so."""
     name, kind = _compact_pin_name(p.get('pin')), p.get('pin_type')
-    if can_side := _can_controller_side(ctx, p):
+    if can_side := _can_controller_side(ctx, p, typed_refs):
         return can_side == 'RXD'
     return kind == 'output' or (kind in ('tri_state', 'passive', 'unspecified')
                                 and bool(_OUTPUT_PIN_NAME.fullmatch(name)))
@@ -1334,7 +1335,8 @@ _SWITCH_CONTROL_PINS = (
 #     take 5.5 V, A and B stay within VCC + 0.5 V.
 #   74VHC, 5.5 V: onsemi MC74VHC125/D. 74LVX, 5.5 V: onsemi MC74LVX125/D. Not their 245: a
 #     parasitic diode joins bus and VCC, so it "cannot be used to interface" 5 V to 3 V systems
-#     directly (onsemi MC74VHC245/D, MC74LVX245/D, p. 1).
+#     directly (onsemi MC74VHC245/D, MC74LVX245/D, p. 1). For the 74LVX245 the maker's sheets
+#     disagree: onsemi 74LVX245/D rates its data pins to 5.5 V.
 #   74LV-A, 5.5 V: TI SN74LV125A, SCES124O, Recommended Operating Conditions.
 #   74LVT / 74LVTH, 5.5 V: TI SN74LVTH245A, SCBS130T, Recommended Operating Conditions.
 #   74HC4049 / 74HC4050, 15 V: TI CD74HC4050, SCHS205I, "DC Input Voltage, VI". CD4049UB / CD4050B:
@@ -1373,7 +1375,12 @@ _CPLD_INPUT_LIMIT_AT_3V3 = re.compile(r'(?<![A-Z0-9])LC4(?:032|064|128|256|384|5
 _LOGIC_NUMBER = re.compile(r'74[A-Z]*\d|40(?:49|50)|LC4\d|XC95\d|XCR3\d', re.I)
 # Data pins of a logic part, for symbols that do not type them input: A, 1A, 2A1, B7, D0, C.
 _LOGIC_DATA_PIN = re.compile(r'\d?[ABCD]\d*')
-_LOGIC_OUTPUT_PIN = re.compile(r'\d?O\d+')
+_LOGIC_OUTPUT_PIN = re.compile(r'\d?O\d+[A-D]?')
+# The bus transceivers among the rated parts: their B pins, typed tri-state, are inputs too. On another
+# part such a pin is an output.
+_TRANSCEIVER = re.compile(r'74[A-Z]+(?:16)?(?:245|543|646|652|861)(?!\d)', re.I)
+# The outputs of a 4049 / 4050 in the maker's naming (CD4049UB: inputs A to F, outputs G to L).
+_HEX_BUFFER_OUTPUT_PIN = re.compile(r'[G-L]')
 
 
 def _interpolate(points: tuple, v: float) -> float:
@@ -1454,7 +1461,9 @@ def _tolerates(ctx: AnalysisContext, p: dict, v: float) -> bool:
         return False
     if cpld:
         return pin != 'TDO'
-    if _OUTPUT_PIN_NAME.fullmatch(pin) or _LOGIC_OUTPUT_PIN.fullmatch(pin):
+    if (_OUTPUT_PIN_NAME.fullmatch(pin) or _LOGIC_OUTPUT_PIN.fullmatch(pin)
+            or (limit == 15.0 and _HEX_BUFFER_OUTPUT_PIN.fullmatch(pin))
+            or (kind == 'tri_state' and _LOGIC_DATA_PIN.fullmatch(pin) and not _TRANSCEIVER.search(name))):
         return False
     return (kind == 'input' or _LOGIC_DATA_PIN.fullmatch(pin) is not None
             or _INPUT_PIN_NAME.fullmatch(pin) is not None or _OUTPUT_ENABLE_PIN.fullmatch(pin) is not None)
@@ -1624,8 +1633,8 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
         # pull-up never raises it above the endpoints' own levels. An input drives nothing when
         # another part on the net can; with inputs alone the driver is not known, and all count.
         able = [p for p in ic_pins_on_net if not cannot_drive(p)]
-        sources = {p['ref'] for p in able if not _is_input_pin(ctx, p)}
-        drivers = [p['voltage'] for p in able if not (sources - {p['ref']} and _is_input_pin(ctx, p))]
+        sources = {p['ref'] for p in able if not _is_input_pin(ctx, p, typed_refs)}
+        drivers = [p['voltage'] for p in able if not (sources - {p['ref']} and _is_input_pin(ctx, p, typed_refs))]
         v_pu = _pull_up_voltage(ctx, net_name)
         if v_pu:
             drivers.append(min(v_pu, v_max))
@@ -1637,7 +1646,7 @@ def validate_voltage_levels(ctx: AnalysisContext, level_shifters: list[dict] | N
         # higher domain overdrives. A push-pull output reads nothing either, but a pull-up to a
         # rail above its supply does reach its pin. An input rated for the voltage is not overdriven.
         readers = [p['voltage'] for p in ic_pins_on_net if p not in od
-                   and (not _is_output_only(ctx, p) or cannot_drive(p) or (v_pu or 0) > p['voltage'])
+                   and (not _is_output_only(ctx, p, typed_refs) or cannot_drive(p) or (v_pu or 0) > p['voltage'])
                    and not (p['voltage'] < v_max and _tolerates(ctx, p, max(v_max, v_pu or 0)))]
         if not readers or min(readers) >= v_max:
             # Nothing is overdriven, but an input in a higher domain is under-driven when the
