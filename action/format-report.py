@@ -826,9 +826,9 @@ def format_report(schematic_path, pcb_path, spice_path, emc_path,
                 total_uf = sum(c.get("farads", 0) for c in out_caps) * 1e6
                 L.append(f"  - Output caps: {total_uf:.1f}µF ({len(out_caps)} caps)")
         if sleep:
-            total_ua = sleep.get("total_estimated_sleep_uA")
-            if isinstance(total_ua, (int, float)):
-                L.append(f"- Sleep current: {total_ua:.0f}µA estimated")
+            total, always_on = sleep.get("realistic_total_uA"), sleep.get("total_estimated_sleep_uA")
+            if isinstance(total, (int, float)) and isinstance(always_on, (int, float)):
+                L.append(f"- Sleep current: {total:.0f}µA in sleep, {always_on:.0f}µA of it always on (estimated)")
         L.append("")
 
     # === Buses & Protocols ===

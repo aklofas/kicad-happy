@@ -76,14 +76,18 @@ class SleepTableTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sch = os.path.join(tmp, "sch.json")
             with open(sch, "w", encoding="utf-8") as f:
-                json.dump({**SCHEMATIC, "sleep_current_audit": sleep}, f)
+                json.dump({**SCHEMATIC, "sleep_current_audit": sleep, "findings": SCHEMATIC["findings"] + [
+                    {"detector": "detect_power_regulators", "ref": "U2", "output_rail": "+3V3"}]}, f)
             lines = FR.format_full_report(sch, None, None, None, "commercial").splitlines()
+            compact, _ = FR.format_report(sch, None, None, None, "all", "commercial")
         rows = [[c.strip() for c in ln.strip("|").split("|")] for ln in lines if ln.startswith("| +3V3 |")]
         self.assertEqual([(r[1], r[3], r[4], r[5]) for r in rows],
                          [(f"{r} (X)", str(c), str(s), st) for r, _, c, s, st in self.PATHS])
         self.assertEqual(sum(float(r[4]) for r in rows), 1334.5)
         self.assertIn(f"**Total in sleep: {1334.5:.0f}µA** (always on: {1004.5:.0f}µA; "
                       "pull-ups, if their signals are driven low: 330µA)", lines)
+        self.assertIn(f"- Sleep current: {1334.5:.0f}µA in sleep, {1004.5:.0f}µA of it always on (estimated)",
+                      compact.splitlines())
 
 
 if __name__ == "__main__":

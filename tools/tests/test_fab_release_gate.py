@@ -266,6 +266,8 @@ class RoutingTest(unittest.TestCase):
         c = gate.check_routing(dict(PASS_PCB, connectivity_graph={}))[0]
         self.assertEqual(c["message"],
                          "Every net with two or more pads is routed (2 nets have pads)")
+        one = {"connectivity": {"total_nets_with_pads": 1, "unrouted_count": 0, "routing_complete": True}}
+        self.assertIn("(1 net has pads)", gate.check_routing(one)[0]["message"])
 
     def test_pass_wording_does_not_count_single_pad_nets_as_routed(self):
         from pcb.routing import analyze_connectivity
