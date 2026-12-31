@@ -528,12 +528,20 @@ def _chain_link(ctx: AnalysisContext, ref: str, ohms: float) -> dict:
     return link
 
 
+def _arm_refs(arm: dict) -> list[str]:
+    """Every resistor of a divider arm: its series links and their parallel members."""
+    return [ref for link in arm.get("chain_resistors") or [arm]
+            for ref in link.get("parallel_refs") or [link["ref"]]]
+
+
 def _merge_series_dividers(voltage_dividers: list[dict], ctx: AnalysisContext) -> list[dict]:
     """Merge series resistors in voltage divider chains.
 
     When a divider's top_net or bottom_net is a pass-through node (connects
     to exactly 2 resistors and no IC/active pins), extend the chain through
-    it, combining series resistances.
+    it, combining series resistances. A feedback divider is also in the caller's feedback
+    list, so the record is extended in place; the result holds a copy, because finding ids
+    follow the list a record is first met in.
     """
     # Build resistor-net index (one entry per parallel group, fitted parts only)
     all_resistors = group_reps(ctx, [c for c in get_components_by_type(ctx, "resistor", with_parsed_values=True)
@@ -612,35 +620,26 @@ def _merge_series_dividers(voltage_dividers: list[dict], ctx: AnalysisContext) -
             vd["_closed_chain"] = True
             continue
 
-        new_vd = dict(vd)
-
-        if top_extra:
-            all_top = [(r_top_ref, vd["r_top"]["ohms"])] + top_extra
-            total_top = sum(o for _, o in all_top)
-            new_vd["r_top"] = dict(vd["r_top"])
-            new_vd["r_top"]["ohms"] = total_top
-            new_vd["r_top"]["chain_resistors"] = [_chain_link(ctx, r, o) for r, o in all_top]
-            new_vd["top_net"] = new_top_net
-            for r, _ in all_top:
-                chain_member_refs.add(r)
-
-        if bot_extra:
-            all_bot = [(r_bot_ref, vd["r_bottom"]["ohms"])] + bot_extra
-            total_bot = sum(o for _, o in all_bot)
-            new_vd["r_bottom"] = dict(vd["r_bottom"])
-            new_vd["r_bottom"]["ohms"] = total_bot
-            new_vd["r_bottom"]["chain_resistors"] = [_chain_link(ctx, r, o) for r, o in all_bot]
-            new_vd["bottom_net"] = new_bot_net
-            for r, _ in all_bot:
-                chain_member_refs.add(r)
+        for arm, end, start_ref, extra, end_net in (
+                ("r_top", "top_net", r_top_ref, top_extra, new_top_net),
+                ("r_bottom", "bottom_net", r_bot_ref, bot_extra, new_bot_net)):
+            if not extra:
+                continue
+            links = [(start_ref, vd[arm]["ohms"])] + extra
+            vd[arm] = dict(vd[arm], ohms=sum(o for _, o in links), value=f"{len(links)} resistors series",
+                           chain_resistors=[_chain_link(ctx, r, o) for r, o in links])
+            vd[end] = end_net
+            chain_member_refs.update(r for r, _ in links)
+        vd["components"] = _arm_refs(vd["r_top"]) + _arm_refs(vd["r_bottom"])
+        vd["provenance"] = make_provenance("vd_two_resistor", "deterministic", vd["components"])
 
         # Recalculate ratio
-        r_t = new_vd["r_top"]["ohms"]
-        r_b = new_vd["r_bottom"]["ohms"]
+        r_t = vd["r_top"]["ohms"]
+        r_b = vd["r_bottom"]["ohms"]
         if r_t + r_b > 0:
-            new_vd["ratio"] = round(r_b / (r_t + r_b), 6)
+            vd["ratio"] = round(r_b / (r_t + r_b), 6)
 
-        result.append(new_vd)
+        result.append(dict(vd))
 
     # Mark sub-pair dividers whose resistors are all part of a chain
     for vd in result:
@@ -718,7 +717,7 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
                 and "chain_resistors" not in vd["r_top"]
                 and _feeds_inputs_only(ctx, vd["top_net"], vd["r_top"]["ref"]))
         for arm in ("r_top", "r_bottom"):
-            refs = [vd[arm]["ref"], *vd[arm].get("parallel_refs", ())]
+            refs = _arm_refs(vd[arm])
             if arm == "r_top" and load:
                 for ref in refs:
                     junction_nets.setdefault(ref, set()).add(vd["mid_net"])
