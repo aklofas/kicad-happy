@@ -3,9 +3,12 @@ path, net lengths/impedance, ground domains, trace proximity, current capacity, 
 
 import heapq
 import math
+import re
 
 from kicad_core.netnames import (is_earth_name, is_ground_name, is_pin_guarded_signal, is_power_net_name,
-                                 is_virtual_ground_name, net_leaf)
+                                 is_virtual_ground_name, net_leaf, shown_leaf)
+from kicad_core.classify import classify_component
+from detector_helpers import is_fitted
 from pcb.geometry import CopperPresence, _arc_length_3pt
 
 
@@ -20,6 +23,31 @@ def board_pin_signals(footprints: list[dict], power_rails: set[str] | None = Non
     return frozenset(
         n for n, types in pin_types.items()
         if n not in (power_rails or ()) and is_pin_guarded_signal(n, [(t, None) for t in types]))
+
+
+def virtual_ground_planes(zones: list[dict] | None, footprints: list[dict] | None,
+                          power_rails: set[str] | None = None) -> frozenset[str]:
+    """Virtual-ground nets (VGND) whose pour is a reference plane: it is filled, and a fitted
+    capacitor joins the net to a ground or a supply, so it carries return current as a
+    supply plane does. Without the capacitor it is a bias voltage at whatever impedance its
+    divider or amplifier has. So is a net named after something else at the virtual ground
+    (VGND_V+, the input of its buffer; Virtual_Switch), capacitor or not. *footprints* are
+    parser parts (pads) or report parts (connected_nets)."""
+    poured = {z["net_name"] for z in zones or []
+              if z.get("is_filled") and is_virtual_ground_name(z.get("net_name"))
+              and re.search(r"(?:GND|GROUND)\d*$", shown_leaf(z["net_name"]), re.IGNORECASE)}
+    planes: set[str] = set()
+    for fp in (footprints or []) if poured else []:
+        nets = set(fp.get("connected_nets")
+                   or (p["net_name"] for p in fp.get("pads") or [] if p.get("net_name")))
+        joined = nets & poured
+        if (len(nets) == 2 and joined and is_fitted(fp)
+                and classify_component(fp.get("reference") or "", fp.get("library") or "",
+                                       fp.get("value") or "") == "capacitor"
+                and any(is_ground_name(n, power_rails) or is_power_net_name(n, power_rails)
+                        for n in nets - joined)):
+            planes |= joined
+    return frozenset(planes)
 
 
 def analyze_connectivity(footprints: list[dict], tracks: dict, vias: dict,
@@ -367,7 +395,8 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
     Flags gaps in the reference plane that could cause return path
     discontinuities and EMI issues.
 
-    Only ground, earth or power-rail zone fills count as the reference: the return
+    Only ground, earth or power-rail zone fills, and a bypassed virtual ground's
+    (`virtual_ground_planes`), count as the reference: the return
     current of a microstrip flows in the nearest plane, and a power plane
     serves when it is decoupled to ground (Ott, EMC Engineering ch. 16).
     Other nets' fills, tracks and pads are not a reference plane. A fill
@@ -382,7 +411,8 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
         signal_nets: Optional set of net names to check (default: all non-power)
         ref_layer_map: Layer → opposite reference layer mapping (used when
             no stackup is given)
-        footprints: Accepted for callers; pads are not a reference plane.
+        footprints: Parts, for the capacitors that make a virtual-ground pour a
+            reference plane (`virtual_ground_planes`); pads are not one.
         radius_mm: Radius (mm) for copper-presence search (default 0.5)
         debug_samples: If a list is passed, per-sample dicts are appended
             with keys {net, x, y, layer, hit} for GP-001 diagnostics.
@@ -420,6 +450,8 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
                 if (name := z.get("net_name") or "")
                 and (is_ground_name(name) or is_earth_name(name)
                      or (name not in pin_signals and is_power_net_name(name, power_rails)))}
+    virtual_planes = virtual_ground_planes(zones, footprints, power_rails)
+    ref_idxs |= {i for i, z in enumerate(zones) if z.get("net_name") in virtual_planes}
     if stackup is not None:
         ref_layer_map = _build_reference_layer_map(stackup, zone_fills.fill_layers(ref_idxs))
 
@@ -438,6 +470,8 @@ def analyze_return_path_continuity(tracks, net_names, zones, zone_fills,
                 or is_ground_name(net_name) or is_earth_name(net_name):
             continue
         if signal_nets and net_name not in signal_nets:
+            continue
+        if net_name in virtual_planes:
             continue
         net_segments.setdefault(net, []).append(seg)
 

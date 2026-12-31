@@ -40,7 +40,8 @@ from kicad_core.parts import (
 )
 from kicad_core.classify import classify_component
 from kicad_core.netnames import (is_earth_name, is_ground_name, is_power_net_name,
-                                 is_rail_signal_name, net_leaf, shown_leaf, unbracket)
+                                 is_rail_signal_name, is_virtual_ground_name, net_leaf,
+                                 shown_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map
 from kicad_core.diagnostics import record
 from kicad_core.hotloop import triangle_loop_area
@@ -49,6 +50,7 @@ from kicad_core.render import normalize_severity
 from kicad_core.sexp import unescape_string
 from detector_helpers import is_fitted, names_protection
 from finding_schema import Det, get_findings
+from pcb.routing import virtual_ground_planes
 from pcb.geometry import (_outline_shape_points, outline_edge_distance, outline_loops,
                           point_in_outline)
 
@@ -136,13 +138,13 @@ def _is_supply_or_earth(name: str) -> bool:
 def is_emc_ground_name(name: str) -> bool:
     """Check if a net name is specifically a ground net (the EMC rules' policy).
 
-    Differs from kicad_core.netnames.is_ground_name: also accepts EARTH, VEE
-    and a virtual ground ending in GND (VGND, HP_VGND); does not accept COM,
-    AVSS, DVSS, GROUND, a ground word inside a longer name (AGND_CODEC,
-    ESP_GND2), the 0V<suffix> family (0VA, 0V_A, +0V; only the literal 0V),
-    or battery-negative names (BATT-, VBAT_N, ...).
+    Differs from kicad_core.netnames.is_ground_name: also accepts EARTH and VEE;
+    does not accept COM, AVSS, DVSS, GROUND, a ground word inside a longer name
+    (AGND_CODEC, ESP_GND2), the 0V<suffix> family (0VA, 0V_A, +0V; only the literal
+    0V), or battery-negative names (BATT-, VBAT_N, ...). A virtual ground is a signal
+    by name; _virtual_planes finds the ones whose copper serves as a ground.
     """
-    if not name:
+    if not name or is_virtual_ground_name(name):
         return False
     name = unescape_string(name)
     # Strip hierarchical sheet path prefix (e.g., "/Power Supply/GND" → "GND")
@@ -157,6 +159,11 @@ def is_emc_ground_name(name: str) -> bool:
     if low.startswith('vss'):
         return True
     return False
+
+
+def _virtual_planes(pcb: Dict) -> frozenset:
+    """Virtual grounds that count as a ground in the rules on copper (virtual_ground_planes)."""
+    return virtual_ground_planes(pcb.get('zones'), pcb.get('footprints'))
 
 
 def _touch_nets(pcb: Dict) -> set:
@@ -644,7 +651,9 @@ def check_ground_zone_coverage(pcb: Dict) -> List[Dict]:
     copper_layers = [l['name'] for l in layers if l.get('type') in ('signal', 'power')]
 
     # Find ground zones
-    gnd_zones = [z for z in zones if is_emc_ground_name(z.get('net_name', ''))]
+    virtual = _virtual_planes(pcb)
+    gnd_zones = [z for z in zones
+                 if is_emc_ground_name(z.get('net_name', '')) or z.get('net_name') in virtual]
 
     if not gnd_zones and len(copper_layers) >= 2:
         rec = ('Add a solid ground pour on at least one inner layer.'
@@ -968,7 +977,18 @@ def _is_rail_net(name: str) -> bool:
     """A supply or ground, also behind the prefix a panel tool adds (Board_3-+3V3). "0" is the
     ground of a schematic drawn for SPICE."""
     name = re.sub(r'^Board_\d+-', '', name)
-    return name == '0' or _is_power_or_ground(name)
+    return name == '0' or _is_connector_rail(name)
+
+
+def _is_connector_rail(name: str) -> bool:
+    return _is_power_or_ground(name) or _is_virtual_return(name)
+
+
+def _is_virtual_return(name: str) -> bool:
+    """A virtual ground at a connector pin (HP_VGND of a headphone jack, VGND of a split
+    supply) is a return. A numbered one (VGND1) can be an amplifier's summing node, and
+    Virtual_Switch is no ground."""
+    return is_virtual_ground_name(name) and shown_leaf(name).upper().endswith('GND')
 
 
 def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> List[Dict]:
@@ -1038,7 +1058,7 @@ def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> Li
                             if c.get('reference') == conn_ref
                             for n in (c.get('pin_nets') or {}).values()}
             conn_nets = {n for n in set(_connector_net_names(conn)) | sch_pin_nets
-                         if n and not _is_power_or_ground(n)}
+                         if n and not _is_connector_rail(n)}
             dnp = {c.get('reference') for c in schematic.get('components', []) if not is_fitted(c)}
             if conn_nets:
                 for pd in get_findings(schematic, Det.PROTECTION_DEVICES):
@@ -1083,7 +1103,7 @@ def check_connector_filtering(pcb: Dict, schematic: Optional[Dict] = None) -> Li
             ]
             power_only = (
                 bool(all_pad_nets)
-                and all(_is_power_or_ground(n) for n in all_pad_nets)
+                and all(_is_connector_rail(n) for n in all_pad_nets)
             )
             if power_only:
                 severity = 'INFO'
@@ -1149,7 +1169,7 @@ def check_connector_ground_pins(pcb: Dict,
             net = pad_data.get('net', '') if isinstance(pad_data, dict) else ''
             if not net or net in ('', 'unconnected'):
                 continue
-            if is_emc_ground_name(net):
+            if is_emc_ground_name(net) or _is_virtual_return(net):
                 gnd_count += 1
             elif not _is_power_or_ground(net):
                 sig_count += 1
@@ -1485,7 +1505,9 @@ def check_crystal_guard_ring(pcb: Dict, schematic: Optional[Dict] = None) -> Lis
             fp_pos[ref] = (fp.get('x', 0), fp.get('y', 0))
 
     # Find ground zones with bounding boxes
-    gnd_zones = [z for z in zones if is_emc_ground_name(z.get('net_name', ''))]
+    virtual = _virtual_planes(pcb)
+    gnd_zones = [z for z in zones
+                 if is_emc_ground_name(z.get('net_name', '')) or z.get('net_name') in virtual]
 
     for xtal in crystals:
         ref = xtal.get('reference', '')
@@ -1568,6 +1590,7 @@ def check_via_stitching(pcb: Dict, schematic: Optional[Dict] = None) -> List[Dic
         # Build net ID → name mapping to resolve numeric via net IDs
         net_id_map = _build_net_id_to_name(pcb)
         gnd_via_count = 0
+        virtual = _virtual_planes(pcb)
         for v in via_list:
             v_net = v.get('net', 0)
             if isinstance(v_net, str):
@@ -1576,7 +1599,7 @@ def check_via_stitching(pcb: Dict, schematic: Optional[Dict] = None) -> List[Dic
                 net_name = net_id_map[v_net]
             else:
                 net_name = ''
-            if is_emc_ground_name(net_name):
+            if is_emc_ground_name(net_name) or net_name in virtual:
                 gnd_via_count += 1
         if not gnd_via_count and not _ground_fill_layers(pcb):
             return findings  # no ground via and no ground fill: nothing to stitch
@@ -1676,6 +1699,7 @@ def _reference_plane_layers(pcb: Dict) -> set:
     """
     fill: Dict[str, float] = {}
     island: Dict[str, float] = {}
+    virtual = _virtual_planes(pcb)
     power_typed = {l.get('name') for l in pcb.get('layers') or []
                    if l.get('type') in ('power', 'mixed')}
     for zone in pcb.get('zones') or []:
@@ -1684,7 +1708,7 @@ def _reference_plane_layers(pcb: Dict) -> set:
         net = zone.get('net_name') or ''
         if not net:
             continue
-        is_rail = _is_power_or_ground(net)
+        is_rail = _is_power_or_ground(net) or net in virtual
         for layer in zone.get('layers') or []:
             area = _zone_layer_area_mm2(zone, layer)
             if area <= 0:
@@ -2709,6 +2733,7 @@ def check_trace_near_board_edge(pcb: Dict,
 
     # Track which nets we've already flagged to avoid duplicates
     flagged_nets = set()
+    virtual = _virtual_planes(pcb)
     near_edge_count = 0
 
     for seg in segments:
@@ -2718,7 +2743,7 @@ def check_trace_near_board_edge(pcb: Dict,
 
         net_id = seg.get('net', 0)
         net_name = net_name_map.get(net_id, '') if isinstance(net_id, int) else str(net_id)
-        if _is_power_or_ground(net_name):
+        if _is_power_or_ground(net_name) or net_name in virtual:
             continue
 
         if net_name in flagged_nets:
@@ -2822,7 +2847,9 @@ def check_ground_pour_ring(pcb: Dict) -> List[Dict]:
     if not edges:
         return findings
 
-    gnd_zones = [z for z in zones if is_emc_ground_name(z.get('net_name', ''))]
+    virtual = _virtual_planes(pcb)
+    gnd_zones = [z for z in zones
+                 if is_emc_ground_name(z.get('net_name', '')) or z.get('net_name') in virtual]
     if not gnd_zones:
         return findings  # GP-002 already flags missing ground planes
 
@@ -3302,13 +3329,16 @@ def check_esd_protection_path(pcb: Dict,
 
     # Build footprint position lookup
     fp_positions = {}
+    fp_nets = {}
     for fp in footprints:
         ref = fp.get('reference', '')
         fp_positions[ref] = (fp.get('x') or 0, fp.get('y') or 0)
+        fp_nets[ref] = set(fp.get('connected_nets') or [])
 
     # Count ground vias near each protection device
     vias_data = pcb.get('vias', {})
     all_vias = vias_data.get('vias', [])
+    virtual = _virtual_planes(pcb)
 
     for pd in protection:
         ref = pd.get('reference', pd.get('ref', ''))
@@ -3366,13 +3396,16 @@ def check_esd_protection_path(pcb: Dict,
             ))
 
         # ES-002: Check ground via count near TVS. A discrete TVS diode or a varistor
-        # clamping to a supply rail or another line has no ground return to count.
+        # clamping to a supply rail or another line has no ground return to count; one
+        # clamping to a virtual-ground plane has. The schematic and the board can name that
+        # net differently, and two sheets can each have a VGND: the device's own pads decide.
         clamp_net = pd.get('clamp_net')
         # The device's own return net is its ground when the schematic classes it so
         # (GLV-, AVSS, -BATT), whatever its name.
         clamp_is_ground = bool(clamp_net) and net_class.get(clamp_net) == 'ground'
         if all_vias and not (ptype in ('diode', 'varistor') and clamp_net
-                             and not is_emc_ground_name(clamp_net)):
+                             and not is_emc_ground_name(clamp_net)
+                             and net_leaf(clamp_net) not in {net_leaf(n) for n in fp_nets[ref] & virtual}):
             gnd_vias_near = 0
             for via in all_vias:
                 vx = via.get('x', 0)
@@ -3384,7 +3417,7 @@ def check_esd_protection_path(pcb: Dict,
                         net_name = net_id_map.get(net_id, '')
                     else:
                         net_name = via.get('net_name', '') if isinstance(via.get('net_name'), str) else ''
-                    if is_emc_ground_name(net_name) or (
+                    if is_emc_ground_name(net_name) or net_name in virtual or (
                             clamp_is_ground and net_leaf(net_name) == net_leaf(clamp_net)):
                         gnd_vias_near += 1
 
@@ -4223,6 +4256,7 @@ def check_pdn_distributed(pcb: Optional[Dict],
 def _ground_via_positions(pcb: Dict) -> List[tuple]:
     """(x, y) of every via on a ground net (empty without the --full via list)."""
     nets = pcb.get('nets', {})
+    virtual = _virtual_planes(pcb)
     positions = []
     for via in (pcb.get('vias') or {}).get('vias') or []:
         net = via.get('net_name', via.get('net', ''))
@@ -4230,7 +4264,7 @@ def _ground_via_positions(pcb: Dict) -> List[tuple]:
             net = nets.get(net, nets.get(str(net), '')) if isinstance(nets, dict) else ''
         elif not isinstance(net, str):
             continue
-        if is_emc_ground_name(str(net)):
+        if is_emc_ground_name(str(net)) or net in virtual:
             positions.append((via.get('x', 0), via.get('y', 0)))
     return positions
 
@@ -4238,10 +4272,11 @@ def _ground_via_positions(pcb: Dict) -> List[tuple]:
 def _ground_fill_layers(pcb: Dict) -> set:
     """Copper layers carrying filled copper of a ground-net zone."""
     layers = set()
+    virtual = _virtual_planes(pcb)
     for zone in pcb.get('zones') or []:
         if not isinstance(zone, dict) or zone.get('is_keepout'):
             continue
-        if not is_emc_ground_name(zone.get('net_name') or ''):
+        if not is_emc_ground_name(zone.get('net_name') or '') and zone.get('net_name') not in virtual:
             continue
         for layer in zone.get('layers') or []:
             if layer.endswith('.Cu') and _zone_layer_area_mm2(zone, layer) > 0:
@@ -4310,11 +4345,12 @@ def check_layer_transition_stitching(pcb: Dict,
             dp_nets.add(pair.get('negative', ''))
 
     flagged_nets = set()
+    virtual = _virtual_planes(pcb)
     touch = _touch_nets(pcb)  # Touch-net transitions cross an intentional void
 
     for lt in layer_trans:
         net_name = lt.get('net', '')
-        if not net_name or _is_power_or_ground(net_name):
+        if not net_name or _is_power_or_ground(net_name) or net_name in virtual:
             continue
         if net_name in flagged_nets:
             continue

@@ -8,6 +8,9 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 - **Severity:** error below 80 % reference-plane coverage, or below 95 % on a high-speed or clock net; warning from 80 % to 95 % on other nets. info when return-path data is missing
 - **Threshold:** Reference plane coverage <95% for any signal net
 - **Skipped nets:** The coverage check does not see the nets the PCB analyzer knows as rails or grounds. By the net's own name it also skips `VUSB`, `V_USB`, `V_IN`, `V_BAT`, `V_BATT`, `V_SYS`, `V_SUPPLY` and `VBUS<n>`, and `Earth`, `Earth_Protective`, `Protective_Earth`, `PE` and `CHASSIS`. A tail after a supply name decides as it does after `VIN` or `VBUS`: `V_IN_MAIN` is a supply, `V_IN_SENSE` and `VUSB_DET` are signals. A supply with another name that the PCB analyzer does not know, such as `V5`, `PWR` or `VIN+`, is still checked. A signal with one of the skipped names, such as a measuring tap called `V_IN`, is not.
+- **Virtual ground:** A net named as a mid-rail (`VGND`, `HP_VGND`, `VGND1`, `Virtual_Ground`) is a signal by name. Its pour is a reference plane, like a ground or supply pour, when the name ends in `GND` or `GROUND`, with or without a number, the zone is filled and a fitted capacitor with two nets joins the net to a ground or a supply. The PCB analyzer then leaves the net out of the coverage check, and GP-002, GP-003, GP-004, CK-004, VS-001, SU-001, DP-003, BE-001, BE-002, RP-001 and ES-002 treat its copper as ground. The capacitor's value and the size of the pour are not judged. Without such a capacitor, or without a pour, the net is checked as a signal.
+  - *Other side of the capacitor:* a name the PCB analyzer reads as a ground or a rail, such as `GND`, `AGND`, `+5V`, `VCC`, `VEE`, `VIN`, `VBUS` or `VBAT`. The further supplies under "Skipped nets" (`V_IN`, `VUSB`, `V_BAT`, `VBUS1` and the like) and the earth names do not count, so a pour bypassed only to one of them is no plane, and GP-002 is reported when the board has no other ground zone.
+  - *Rail list:* a PCB analysis run with `--schematic` or `--power-rails` also takes the nets of that list as rails. In its coverage check a listed virtual ground is a rail: its filled pour is a reference plane with or without a capacitor, and the net is not checked. A listed net also counts there as the other side of the capacitor. The EMC rules above do not see the list and go by the names and the capacitor alone, so GP-002 can be reported beside full coverage.
 - **Plane split crossing:** Separately, a high-speed or clock net whose reference plane changes from one plane net to another (for example `+3V3` to `+5V`) is reported at error severity. A plane net counts only where it holds over about 2 mm of trace, so a pad-sized island is not a split. No finding when a populated capacitor (not DNP) joining the two plane nets sits within 5 mm of the crossing or of either plane sample bounding it; a J or P reference on a capacitor footprint is not a capacitor. The high-speed test matches the net's own name, not its sheet path. Data source: the PCB analyzer's `reference_plane_changes` key (`--full`).
 - **Rationale:** Return current must detour around the gap, creating a large loop antenna. Even "slow" signals have fast edge rates (SPI at 10 MHz has ~10 ns edges = 35 MHz bandwidth).
 - **Source:** Hubing, T.H. "Common PCB Layout Mistakes that Cause EMC Compliance Failures." AltiumLive 2022 Keynote. Identified as the #1 PCB layout cause of EMC failures.
@@ -65,7 +68,7 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 
 ### IO-002: Insufficient ground pins on connector
 - **Severity:** warning (high-speed: USB, HDMI, Ethernet, PCIe), info (general)
-- **Threshold:** Ground pins < max(2, signal_pins / 4) for connectors with >2 signal pins
+- **Threshold:** Ground pins < max(2, signal_pins / 4) for connectors with >2 signal pins. A virtual-ground pin whose name ends in `GND` (`VGND`, `HP_VGND`) counts as a ground pin, as it does in IO-001: it is taken as the return of a headphone jack or a split supply. A numbered one (`VGND1`) counts as a signal
 - **Rationale:** High-speed connectors need adequate ground pins for return current paths and cable shielding to maintain signal integrity and reduce emissions.
 - **Fix:** Add ground pins or use a connector variant with integrated shielding.
 
@@ -342,7 +345,7 @@ Source: Goldfarb, E. & Pucha, R. "Modeling Via Grounds in Microstrip." IEEE Micr
 - **Fix:** Move TVS within 10mm of connector. Keep ESD current path as short as possible.
 
 ### ES-002: Insufficient ground vias near ESD device
-- **Severity:** error (no ground via within 3mm), info (single ground via); a discrete TVS diode or a varistor whose clamp net is not a ground is not checked
+- **Severity:** error (no ground via within 3mm), info (single ground via); a discrete TVS diode or a varistor whose clamp net is neither a ground nor a virtual-ground plane (GP-001) is not checked
 - **Threshold:** <2 ground stitching vias within 3mm of the TVS footprint centre; checked only for a device within 50mm of a detected connector, and only when the PCB JSON has vias
 - **Rationale:** TVS ground path inductance is the most critical parasitic in ESD protection. Two parallel vias halve the inductance (~0.5 nH → ~0.25 nH), improving clamping by ~9V at 37.5 GA/s.
 - **Fix:** Add ≥2 ground vias directly adjacent to the TVS. Use short, wide traces to ground plane.

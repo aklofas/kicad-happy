@@ -1,13 +1,21 @@
-"""EMC net classes: a supply label (VUSB, V_IN, VBUS1) and earth are not signals in the EMC rules."""
+"""EMC net classes: a supply label (VUSB, V_IN, VBUS1) and earth are not signals in the EMC rules;
+a virtual ground is one, unless its pour is a reference plane."""
 import sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 sys.path.insert(0, str(ROOT / "skills" / "emc" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from emc_rules import (_is_power_or_ground, check_connector_filtering, check_crosstalk_3h_rule,  # noqa: E402
-                       check_return_path_coverage)
+from emc_rules import (_ground_fill_layers, _ground_via_positions, _is_power_or_ground,  # noqa: E402
+                       _reference_plane_layers, check_connector_filtering, check_connector_ground_pins,
+                       check_crosstalk_3h_rule, check_crystal_guard_ring, check_esd_protection_path,
+                       check_ground_pour_ring, check_ground_zone_coverage, check_layer_transition_stitching,
+                       check_return_path_coverage, check_trace_near_board_edge, check_via_stitching,
+                       is_emc_ground_name)
+from pcb.routing import virtual_ground_planes  # noqa: E402
+from test_pcb_return_path_reference import analyze, board, coverage, zone  # noqa: E402
 
 SUPPLIES = ["VUSB", "/VUSB", "V_USB", "V_IN", "/pwr/V_BAT", "V_BATT", "V_SYS", "V_SUPPLY", "VBUS1", "VBUS2_F", "V_IN_MAIN"]
 NOT_SUPPLIES = ["V_SW", "V_EN", "V_REF", "V_MID", "V5", "VBUS1_EN_N", "V_SUPPLY_ADC", "VUSB_DET", "VUSB-DET", "V_INT", "/io/SDA{slash}VUSB"]
@@ -69,6 +77,204 @@ class ClampOnASupply(unittest.TestCase):
 
     def test_signal_clears_the_connector(self):
         self.assertEqual(self.found("OUT3"), [])
+
+
+def cap(ref="C1", nets=("GND", "VGND"), **extra):
+    return {"reference": ref, "library": "Capacitor_SMD:C_0603", "value": "100n", "connected_nets": list(nets), **extra}
+
+
+def pour(net="VGND", filled=True):
+    return {"net_name": net, "layers": ["B.Cu"], "is_filled": filled, "filled_layers": {"B.Cu": 900.0},
+            "filled_area_mm2": 900.0}
+
+
+class NetClasses(unittest.TestCase):
+    def test_virtual_ground_is_not_ground(self):
+        for name in ("GND", "AGND", "VEE", "AGND{slash}VGND"):
+            with self.subTest(name=name):
+                self.assertTrue(is_emc_ground_name(name))
+        for name in ("VGND", "/HP_VGND", "Vgnd", "HP-VGND"):
+            with self.subTest(name=name):
+                self.assertFalse(is_emc_ground_name(name))
+                self.assertFalse(_is_power_or_ground(name))
+
+
+class VirtualGroundPlane(unittest.TestCase):
+    def planes(self, *parts, zones=None, rails=None):
+        return set(virtual_ground_planes([pour()] if zones is None else zones, list(parts), rails))
+
+    def test_filled_and_bypassed_pour_is_a_plane(self):
+        self.assertEqual(self.planes(cap()), {"VGND"})
+        self.assertEqual(self.planes(cap(nets=("+9V", "VGND"))), {"VGND"})
+        self.assertEqual(self.planes(cap(nets=("SYSRAIL", "VGND")), rails={"SYSRAIL"}), {"VGND"})
+
+    def test_other_spellings(self):
+        for name in ("Vgnd", "/HP_VGND", "VGND1", "Virtual_Ground"):
+            with self.subTest(name=name):
+                self.assertEqual(self.planes(cap(nets=("GND", name)), zones=[pour(name)]), {name})
+
+    def test_parser_parts_with_pads(self):
+        part = cap(pads=[{"net_name": "GND"}, {"net_name": "VGND"}])
+        del part["connected_nets"]
+        self.assertEqual(self.planes(part), {"VGND"})
+
+    def test_not_a_plane(self):
+        for why, parts, zones in (
+                ("no capacitor", [], None),
+                ("not filled", [cap()], [pour(filled=False)]),
+                ("not fitted", [cap(dnp=True)], None),
+                ("resistor", [cap("R1", library="Resistor_SMD:R_0603")], None),
+                ("to a signal", [cap(nets=("OUT", "VGND"))], None),
+                ("bias input of its buffer", [cap(nets=("GND", "VGND_V+"))], [pour("VGND_V+")]),
+                ("not a ground", [cap(nets=("GND", "Virtual_Switch"))], [pour("Virtual_Switch")])):
+            with self.subTest(why=why):
+                self.assertEqual(self.planes(*parts, zones=zones), set())
+
+    def test_the_virtual_ground_is_not_its_own_supply(self):
+        self.assertEqual(self.planes(cap(nets=("OUT", "VGND")), rails={"VGND"}), set())
+        self.assertEqual(self.planes(cap(nets=("VGND1", "VGND2")), zones=[pour("VGND1"), pour("VGND2")],
+                                     rails={"VGND1"}), set())
+
+
+class VirtualGroundInTheRules(unittest.TestCase):
+    """A poured and bypassed virtual ground keeps its place as a ground in the rules on copper;
+    any other one is a signal there."""
+    def pcb(self, *parts, **extra):
+        return {"zones": [pour()], "footprints": list(parts), "layers": [
+                    {"name": "F.Cu", "type": "signal"}, {"name": "B.Cu", "type": "signal"}],
+                "nets": {"1": "VGND", "2": "SDA"},
+                "vias": {"vias": [{"net": 1, "x": 0, "y": 0}, {"net": 2, "x": 20, "y": 20}]}, **extra}
+
+    def rules(self, findings):
+        return [f["rule_id"] for f in findings]
+
+    def test_ground_plane_present(self):
+        self.assertNotIn("GP-002", self.rules(check_ground_zone_coverage(self.pcb(cap()))))
+        self.assertIn("GP-002", self.rules(check_ground_zone_coverage(self.pcb())))
+
+    def test_vias_and_fill(self):
+        self.assertEqual(_ground_via_positions(self.pcb(cap())), [(0, 0)])
+        self.assertEqual(_ground_fill_layers(self.pcb(cap())), {"B.Cu"})
+        self.assertEqual((_ground_via_positions(self.pcb()), _ground_fill_layers(self.pcb())), ([], set()))
+
+    def test_vias_of_the_plane_stitch(self):
+        vias = {"vias": [{"net": 1, "x": x, "y": y} for x in range(0, 40, 4) for y in range(0, 40, 4)]}
+        size = {"vias": vias, "statistics": {"board_width_mm": 40, "board_height_mm": 40}}
+        self.assertEqual(self.rules(check_via_stitching(self.pcb(cap(), **size))), [])
+
+    def test_layer_change(self):
+        change = {"layer_transitions": [{"net": "VGND", "copper_layers": ["F.Cu", "B.Cu"],
+                                         "via_positions": [{"x": 5, "y": 5}]}]}
+        ground = {"vias": {"vias": [{"net": 3, "x": 30, "y": 30}]}, "nets": {"1": "VGND", "3": "GND"}}
+        self.assertEqual(self.rules(check_layer_transition_stitching(self.pcb(cap(), **change, **ground))), [])
+        self.assertEqual(self.rules(check_layer_transition_stitching(self.pcb(**change, **ground))), ["RP-001"])
+
+    def boxed(self, *parts, **extra):
+        return self.pcb(*parts, zones=[{**pour(), "filled_bbox": [0, 0, 30, 30]}], **extra)
+
+    def test_crystal_over_the_pour(self):
+        crystal = {"findings": [{"detector": "detect_crystal_circuits", "reference": "Y1", "frequency": 16e6}]}
+        y1 = {"reference": "Y1", "x": 10, "y": 10}
+        self.assertEqual(self.rules(check_crystal_guard_ring(self.boxed(cap(), y1), crystal)), [])
+        self.assertEqual(self.rules(check_crystal_guard_ring(self.boxed(y1), crystal)), ["CK-004"])
+
+    def test_inner_layer_is_a_plane(self):
+        inner = {"zones": [{**pour(), "layers": ["In1.Cu"], "filled_layers": {"In1.Cu": 900.0}}],
+                 "layers": [{"name": n, "type": "signal"} for n in ("F.Cu", "In1.Cu", "B.Cu")],
+                 "statistics": {"board_area_mm2": 1000.0}}
+        self.assertEqual(_reference_plane_layers(self.pcb(cap(), **inner)), {"In1.Cu"})
+        self.assertEqual(_reference_plane_layers(self.pcb(**inner)), set())
+
+    EDGES = {"edges": [{"type": "line", "start": a, "end": b} for a, b in (
+        ([0, 0], [30, 0]), ([30, 0], [30, 30]), ([30, 30], [0, 30]), ([0, 30], [0, 0]))]}
+
+    def test_track_at_the_board_edge(self):
+        near = {"board_outline": self.EDGES, "tracks": {"segments": [
+            {"net": 1, "layer": "F.Cu", "x1": 5, "y1": 0.05, "x2": 25, "y2": 0.05}]}}
+        self.assertEqual(self.rules(check_trace_near_board_edge(self.pcb(cap(), **near))), [])
+        self.assertEqual(self.rules(check_trace_near_board_edge(self.pcb(**near))), ["BE-001"])
+
+    def test_pour_along_the_board_edge(self):
+        half = {"zones": [{**pour(), "filled_bbox": [0, 0, 30, 10]}], "board_outline": self.EDGES}
+        self.assertEqual(self.rules(check_ground_pour_ring(self.boxed(cap(), board_outline=self.EDGES))), [])
+        self.assertEqual(self.rules(check_ground_pour_ring(self.pcb(cap(), **half))), ["BE-002"])
+
+    def esd(self, *parts, kind="diode", clamp="VGND", board_net="VGND", d1_net=None, vias=()):
+        """D1 from LINE to d1_net (the poured board_net unless given), 5 mm from J1."""
+        d1_net = d1_net or board_net
+        pcb = self.pcb({"reference": "J1", "value": "Conn_01x04", "library": "Connector:Conn_01x04", "x": 0, "y": 0},
+                       {"reference": "D1", "x": 5, "y": 0, "connected_nets": ["LINE", d1_net]}, *parts,
+                       zones=[pour(board_net)], nets={"1": d1_net},
+                       vias={"vias": [{"net": 1, "x": x, "y": y} for x, y in (*vias, (40, 40))]})
+        schematic = {"findings": [{"detector": "detect_protection_devices", "type": kind, "ref": "D1",
+                                   "protected_net": "LINE", "clamp_net": clamp}]}
+        return [(f["rule_id"], f["severity"]) for f in check_esd_protection_path(pcb, schematic)]
+
+    def test_clamp_to_the_plane_needs_vias(self):
+        bypass = cap(nets=("+5V", "VGND"))
+        for kind in ("diode", "varistor", "esd_ic"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.esd(bypass, kind=kind), [("ES-002", "error")])
+                self.assertEqual(self.esd(bypass, kind=kind, vias=[(5, 1), (6, 0)]), [])
+
+    def test_schematic_and_board_can_name_the_plane_differently(self):
+        bypass = cap(nets=("+5V", "/A/VGND"))
+        self.assertEqual(self.esd(bypass, board_net="/A/VGND"), [("ES-002", "error")])
+        self.assertEqual(self.esd(bypass, board_net="/A/VGND", vias=[(5, 1), (6, 0)]), [])
+
+    def test_clamp_to_another_sheets_virtual_ground(self):
+        self.assertEqual(self.esd(cap(nets=("+5V", "/A/VGND")), board_net="/A/VGND", d1_net="/B/VGND",
+                                  clamp="/B/VGND", vias=[(5, 1)]), [])
+
+    def test_clamp_to_a_bias_voltage_has_no_ground_return(self):
+        self.assertEqual(self.esd(), [])
+
+
+class VirtualGroundPin(unittest.TestCase):
+    """At a connector a virtual ground is a return (a headphone jack, a split supply), poured or not."""
+    def connector(self, *nets):
+        return {"reference": "J1", "value": "Conn", "library": "Connector:Conn", "x": 0, "y": 0,
+                "pad_nets": {str(i): {"net": n} for i, n in enumerate(nets, 1)}}
+
+    def test_counts_as_a_ground_pin(self):
+        pcb = {"footprints": [self.connector("A", "B", "C", "VGND", "VGND")]}
+        self.assertEqual(check_connector_ground_pins(pcb), [])
+
+    def test_summing_nodes_do_not(self):
+        pcb = {"footprints": [self.connector("A", "B", "C", "VGND1", "Virtual_Switch")]}
+        self.assertEqual([f["rule_id"] for f in check_connector_ground_pins(pcb)], ["IO-002"])
+
+    def test_split_supply_connector_is_power_only(self):
+        (f,) = check_connector_filtering({"footprints": [self.connector("+9V", "VGND", "-9V")]})
+        self.assertEqual((f["rule_id"], f["severity"]), ("IO-001", "info"))
+        self.assertIn("power-only", f["recommendation"])
+
+    def test_clamp_to_the_virtual_ground_protects(self):
+        clamp = {"reference": "D1", "value": "SMAJ5.0A", "library": "Diode_SMD:D_SMA", "x": 5, "y": 0,
+                 "pad_nets": {"1": {"net": "LINE"}, "2": {"net": "VGND"}}}
+        self.assertEqual(check_connector_filtering({"footprints": [self.connector("LINE", "GND"), clamp]}), [])
+
+
+class VirtualGroundBoard(unittest.TestCase):
+    """SIG and a VGND track over a VGND pour on B.Cu, through the board analyzer."""
+    def text(self, other="GND"):
+        cap_ = ('(footprint "Capacitor_SMD:C_0603" (layer "F.Cu") (at 30 30) (attr smd)\n'
+                '(property "Reference" "C1" (at 0 0) (layer "F.SilkS"))\n(property "Value" "100n" (at 0 0) (layer "F.Fab"))\n'
+                f'(pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu") (net 7 "VGND"))\n'
+                f'(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net {2 if other == "GND" else 3} "{other}")))\n')
+        track = '(segment (start 30 40) (end 45 40) (width 0.2) (layer "F.Cu") (net 7))\n'
+        plane = zone("GND", "B.Cu").replace('(net 2) (net_name "GND")', '(net 7) (net_name "VGND")')
+        return board(cap_ + track + plane).replace('(net 6 "+5V")\n', '(net 6 "+5V")\n(net 7 "VGND")\n')
+
+    def test_bypassed_pour_is_the_reference_plane(self):
+        out = analyze(self.text())
+        self.assertEqual(out["return_path_continuity"], [])
+        self.assertNotIn("GP-002", [f["rule_id"] for f in check_ground_zone_coverage(out)])
+
+    def test_pour_without_bypass_is_not(self):
+        text = self.text("SIG2")
+        self.assertEqual(coverage(text), 0.0)
+        self.assertEqual({e["net"] for e in analyze(text)["return_path_continuity"]}, {"SIG", "VGND"})
 
 
 if __name__ == "__main__":
