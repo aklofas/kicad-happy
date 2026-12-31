@@ -165,12 +165,21 @@ _VOLTAGE_SIGNAL_SUFFIXES = frozenset({"EN", "ENABLE", "ON", "OFF", "FB", "PG",
 # VBUS_SENSE) is a signal about the rail. INT is left out: 5V_INT is a rail.
 RAIL_SIGNAL_SUFFIXES = _VOLTAGE_SIGNAL_SUFFIXES | frozenset({
     "PGOOD", "PWRGD", "PGD", "GOOD", "SNS", "MON", "DETECT", "CTRL", "CTL",
-    "SHDN", "RESET", "RST", "NEN"})
+    "SHDN", "RESET", "RST", "NEN", "BUT", "BUTTON", "BTN", "HOLD", "WAKE", "WAKEUP",
+    "WKUP", "ALRT", "ALERT", "IRQ", "SCL", "SDA", "UVLO"})
+# The words that also mark a signal when glued to a voltage (3V3EN) or between other words
+# (1V8_RESET_IN_N). CTRL and CTL are left out: 3.3VCTL and +3.3V_CTRL_A can supply a controller.
+_GLUED_OR_INNER_SIGNAL_WORDS = RAIL_SIGNAL_SUFFIXES - {"CTRL", "CTL"}
+# The net at a programming pin of a converter or an eFuse, named after the rail it serves
+# (24V_{FREQ}, 5V_SS, 3V3_EFUSE_ILM); after a supply word it can be a supply (AVDD_COMP).
+_PROGRAM_PIN_TAILS = frozenset({"COMP", "SS", "RT", "FREQ", "FREQM", "CNFG", "CNFGM", "ILIM",
+                                "ILM", "ITIMER", "DVDT", "PGTH"})
 # <control>_..._<supply-tail> (EN_VCC, EN_EXT_VDD) drives or senses the supply; it is not the supply.
 _SUPPLY_TAIL_CONTROL_PREFIXES = frozenset({"EN", "ENA", "ENABLE", "PWM", "CTRL", "SENSE",
                                            "SNS", "VSNS"})
 # V<number> followed directly by one of these is a rail (V5REG, V12SW, V7.5V) ...
-_V_NUMBER_RAIL_WORDS = frozenset({"V", "REG", "SW", "USB", "BAT", "SB", "AUX"})
+_V_NUMBER_RAIL_WORDS = frozenset({"V", "REG", "SW", "USB", "BAT", "SB", "AUX", "PWR", "POWER",
+                                  "SYS", "MAIN", "BUS", "LDO", "CORE", "SUPPLY", "RAIL"})
 # ... and by one of these only after a voltage or two digits (V3P3D, V33IO, V36IN):
 # V1A, V2OUT are channels.
 _V_NUMBER_VOLTAGE_SUFFIXES = frozenset({"IO", "IN", "OUT", "O", "A", "D", "N", "P"})
@@ -180,8 +189,12 @@ _RAIL_MONITOR_TAILS = frozenset({"FAULT", "ISENSE", "ISNS", "FBM", "PWRGOOD"})
 # A divider or ADC tap on a rail (VBAT_MEAS, VBUS_DIV, VIN_SENSED); after a supply word the
 # same tail names a supply pin's rail (VCC_DIV, a synthesizer's divider supply).
 _RAIL_SENSE_TAILS = frozenset({"MEAS", "MEASURE", "MESURE", "DIV", "DIVIDED", "READ", "SENSED"})
-# Rail words whose _ADC tail is a sense tap (VBAT_ADC); VDD_ADC and +3V3_ADC supply an ADC.
+# Rail words whose _ADC tail is a sense tap (VBAT_ADC), as it is after a voltage above any
+# ADC's supply (12V_ADC); VDD_ADC and +3V3_ADC supply an ADC.
 _ADC_TAP_RAILS = frozenset({"VBAT", "VBATT", "VBUS", "VIN", "VSYS"})
+_ABOVE_ADC_SUPPLY = re.compile(r'\+?(?:[6-9]|[1-9]\d+)(?:V|\.\d+V)')
+# A word glued to a voltage (5VEN, 3V3EN, 1V35PG, +12VSENSE).
+_GLUED_WORD = re.compile(r'\+?\d+(?:V\d*|\.\d+V)([A-Z]+)')
 # Words that make a spaced name describe a signal or a node at a voltage, not a rail.
 _SPACED_NOT_RAIL_WORDS = frozenset({"FOR", "SIGNAL", "DATA", "RETURN"})
 # A power-indicator LED's node (PWR_LED, POWER_LED_K); 3V3_LED or PWR_LED_24V supplies LEDs.
@@ -189,21 +202,38 @@ _POWER_LED_NODE = re.compile(r'(?:PWR|POWER)_LED\d*(?:_(?:K|A|AN))?')
 
 
 def is_rail_signal_name(nu: str) -> bool:
-    """A signal about a rail by the last word of its upper-cased leaf *nu*: a control or
-    status suffix (VCC_EN, 3V3_PG, PWR_OK2, 3V3_{FB}, 3V3_~{SHDN}), a monitor tail, a sense
-    tap, or a power-LED node."""
+    """A signal about a rail by the words of its upper-cased leaf *nu*: a control or status
+    word after the rail (VCC_EN, 3V3EN, 3V3_PG_N, PWR_OK2, 3V3_{FB}, 3V3_~{SHDN}), a monitor
+    tail, a sense tap, a programming pin's net, or a power-LED node. A supply word at the end
+    names a supply (PG_LED_VCC), as do the two sides of a sense resistor (5V_SENSE_IN)."""
     if _POWER_LED_NODE.fullmatch(nu):
         return True
-    tokens = nu.split("_")
-    if len(tokens) < 2:
+    glued = _GLUED_WORD.fullmatch(nu)
+    if glued and glued[1] in _GLUED_OR_INNER_SIGNAL_WORDS:
+        return True
+    words = [w.replace("~", "").strip("{}#+-").rstrip("0123456789") for w in nu.split("_")]
+    if len(words) < 2:
         return False
-    last = tokens[-1].replace("~", "").strip("{}#").rstrip("0123456789")
+    first, last = words[0], words[-1]
     if last in RAIL_SIGNAL_SUFFIXES or last in _RAIL_MONITOR_TAILS:
         return True
-    first = tokens[0].lstrip("+")
-    if last in _RAIL_SENSE_TAILS:
+    if last not in _SUPPLY_TAILS and any(map(_is_signal_word_inside, words, words[1:], words[2:])):
+        return True
+    if last in _RAIL_SENSE_TAILS or last in _PROGRAM_PIN_TAILS:
         return first not in _SUPPLY_TAILS
-    return last == "ADC" and first in _ADC_TAP_RAILS
+    if last == "KEY":
+        return first in ("PWR", "POWER")   # 12V_KEY is an ignition-switched supply
+    return last == "ADC" and (first in _ADC_TAP_RAILS or bool(_ABOVE_ADC_SUPPLY.match(nu)))
+
+
+def _is_signal_word_inside(before: str, word: str, after: str) -> bool:
+    """*word*, between two others, makes the name a signal's (1V8_RESET_IN_N, PWR_ON_3V3);
+    3V3_ON_BOARD, +3.3V_CTRL_A (a controller's supply) and 5V_SENSE_IN stay rails."""
+    if word in ("ON", "OFF"):
+        return before in ("PWR", "POWER")
+    if word in ("SENSE", "SNS"):
+        return after not in ("IN", "OUT")
+    return word in _GLUED_OR_INNER_SIGNAL_WORDS
 
 
 def _is_v_number_rail(nu: str) -> bool:
@@ -327,7 +357,7 @@ def is_power_net_name(net_name: str | None, power_rails: set[str] | None = None)
     # 0V is a ground name (is_ground_name); a control suffix (5VEN, 12VPG,
     # 5VOK) names a signal about the rail, not the rail.
     m = re.match(r'^(\d+)V([A-Z][0-9A-Z]*)?$', nu)
-    if m and int(m.group(1)) != 0 and (m.group(2) or "") not in _VOLTAGE_SIGNAL_SUFFIXES:
+    if m and int(m.group(1)) != 0 and (m.group(2) or "") not in _GLUED_OR_INNER_SIGNAL_WORDS:
         return True
     # Decimal voltages (3.3V, 5.5V, 3.3V_OUT, 1.25V_REF). 3.3VPG and 3.3V_SDA are
     # signals at or about the rail.
@@ -390,7 +420,7 @@ def is_pin_gated_rail_name(net_name: str | None) -> bool:
     nu = re.sub(r'\s+', '_', shown_leaf(net_name).strip().upper())
     if nu in ("PWR", "POWER") or re.fullmatch(r'V\d+[+-]', nu):
         return True
-    m = re.fullmatch(r'(.+)_(?:ON|OFF)|(\d+V\d*)(?:ON|OFF)', nu)
+    m = re.fullmatch(r'(.+)_(?:ON|OFF)|(\+?\d+V\d*)(?:ON|OFF)', nu)
     return bool(m) and is_power_net_name(m.group(1) or m.group(2))
 
 
