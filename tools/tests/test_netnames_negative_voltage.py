@@ -123,6 +123,18 @@ class Callers(unittest.TestCase):
         obs = detect_design_observations(ctx, {"power_regulators": [reg]})
         self.assertEqual([o for o in obs if "vout_net_mismatch" in o], [])
 
+    def test_negative_regulator_on_a_rail_named_without_the_sign(self):
+        from signal_detectors import detect_design_observations
+        for rail, expected in (("VEE_12V", [58.3]), ("5V_N", []), ("+12V", []), ("-12V", [])):
+            with self.subTest(rail):
+                reg = {"ref": "U1", "value": "LM337", "estimated_vout": -5.0, "output_rail": rail,
+                       "feedback_divider": {}, "assumed_vref": 1.25, "topology": "LDO"}
+                ctx = _ctx([{"reference": "U1", "type": "ic", "value": "LM337"}],
+                           {rail: [("U1", "1", "power_out")]}, {rail})
+                obs = detect_design_observations(ctx, {"power_regulators": [reg]})
+                self.assertEqual([o["vout_net_mismatch"]["percent_diff"] for o in obs if "vout_net_mismatch" in o],
+                                 expected)
+
     def test_regulator_on_a_rail_named_0v_is_no_mismatch_and_no_crash(self):
         from signal_detectors import detect_design_observations
         reg = {"ref": "U1", "value": "X", "estimated_vout": 3.3, "output_rail": "0V",

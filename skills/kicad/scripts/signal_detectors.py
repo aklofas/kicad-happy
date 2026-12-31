@@ -5223,7 +5223,7 @@ def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> boo
     # Only resistors, capacitors, test points and IC inputs on the net, a resistor of at least
     # 1 kohm to a rail and one to ground: a bias or reference tap (a 2V5 midpoint), not a supply
     # rail. Nor is a net with a resistor to ground whose only IC pins are program pins, unless a
-    # power symbol names it: there the pin is strapped to a rail.
+    # power symbol names it (there the pin is strapped to a rail) or a resistor feeds a signal from it.
     to_rail = to_ground = program = strapped = False
     for p in net_info.get("pins", []):
         ref = p.get("component") or ""
@@ -5257,6 +5257,8 @@ def _divider_tap_net(ctx: AnalysisContext, net_name: str, net_info: dict) -> boo
                 if ohms is None or ohms < 1000:
                     return False  # a series feed from a rail (4.7 ohm): the net is a supply
                 to_rail = True
+            elif far:
+                strapped = True
     return to_ground and (to_rail or (program and not strapped))
 
 
@@ -5586,10 +5588,11 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
             }
             out_rail = reg.get("output_rail", "")
             rail_v = _parse_voltage_from_net_name(out_rail)
-            if rail_v and reg["estimated_vout"] > 0:
-                # A negative rail is estimated as a magnitude here (inverting
-                # regulators are not always recognised), so compare |Vout| to |Vrail|.
-                pct_diff = abs(reg["estimated_vout"] - abs(rail_v)) / abs(rail_v)
+            # A negative rail can be estimated as a magnitude (inverting regulators are not
+            # always recognised), and its name can leave out the sign (VEE_12V).
+            if rail_v and (reg["estimated_vout"] > 0
+                           or (rail_v > 0 and not net_leaf(out_rail).startswith("+"))):
+                pct_diff = abs(abs(reg["estimated_vout"]) - abs(rail_v)) / abs(rail_v)
                 if pct_diff > 0.15:
                     obs["vout_net_mismatch"] = {
                         "net_name": out_rail,

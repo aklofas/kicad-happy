@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" 
 from kicad_core.parts import is_negative_output_part, lookup_regulator_vref  # noqa: E402
 from kicad_types import build_analysis_context  # noqa: E402
 from schematic.system_analyses import analyze_inrush_current, analyze_power_budget  # noqa: E402
-from signal_detectors import _infer_rail_voltage, detect_power_regulators  # noqa: E402
+from signal_detectors import _infer_rail_voltage, detect_design_observations, detect_power_regulators  # noqa: E402
 
 _TYPES = {"U": "ic", "L": "inductor", "R": "resistor", "C": "capacitor"}
 
@@ -262,6 +262,15 @@ class NegativePartSign(unittest.TestCase):
         reg = self._reg("LT3015EQ-2.5", fb="SENSE")
         self.assertEqual(reg["estimated_vout"], -2.5)
 
+    def test_a_mismatch_with_a_rail_named_without_the_sign_is_recorded(self):
+        # 1 + 1k / 3k times 1.25 V is 1.667 V, 86.1 % away from 12 V
+        for out in ("VEE_12V", "12V_N"):
+            with self.subTest(out):
+                reg = self._reg("LM337_TO220", out=out)
+                obs = detect_design_observations(_ctx([]), {"power_regulators": [dict(reg, ref="U1")]})
+                self.assertEqual([o["vout_net_mismatch"]["percent_diff"] for o in obs if "vout_net_mismatch" in o],
+                                 [86.1])
+
     def test_a_plus_name_keeps_the_output_positive(self):
         reg = self._reg("LM337_TO220", out="+5V")
         self.assertNotIn("inverting", reg)
@@ -273,6 +282,17 @@ class NegativePartSign(unittest.TestCase):
             reg = self._reg(value, "Regulator_Linear:LM337_SOT223", out="3V3")
             self.assertNotIn("inverting", reg, value)
             self.assertGreater(reg["estimated_vout"], 0, value)
+
+    def test_bare_number_or_positive_voltage_on_a_negative_symbol_stays_positive(self):
+        lib = "Regulator_Linear:LM337_SOT223"
+        for value in ("1117", "317", "+5V", "LDO 3V3", "5V"):
+            with self.subTest(value):
+                self.assertFalse(is_negative_output_part(value, lib))
+                self.assertGreater(self._reg(value, lib, out="VOUT")["estimated_vout"], 0)
+        for value in ("337", "LDO -5VA", "NEG 5V", "VEE 12V", "-3V3"):
+            with self.subTest(value):
+                self.assertTrue(is_negative_output_part(value, lib))
+        self.assertTrue(is_negative_output_part("LDO -5VA", "Lib:LM338T", "LM337LZ/LFT3"))
 
     def test_listed_79xx_codes(self):
         for name in ("7905", "79L05", "79M12", "LM7906", "MC7908CT", "L7909CV", "LM79L15", "KA7918", "NJM7924",

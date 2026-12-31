@@ -179,6 +179,11 @@ class TapParts(unittest.TestCase):
         self.assertEqual(self._reported("+3V3", [("U2", "1", "MODE", "input"), ("R1", "2", "~", "passive")],
                                         ("SIG", ("R1", "1", "~", "passive"))), (True, True))
 
+    def test_program_pin_on_a_net_that_feeds_a_signal(self):
+        pins = [self.TO_GROUND, ("U2", "1", "MODE", "input"), ("C1", "1", "~", "passive"),
+                ("R1", "2", "~", "passive")]
+        self.assertEqual(self._reported("+3V3", pins, ("OUT", ("R1", "1", "~", "passive"))), (True, True))
+
     def test_program_pin_strapped_to_a_rail(self):
         strap = [self.TO_GROUND, ("U2", "1", "MODE", "input")]
         for name, load in (("supply typed as a supply", ("U3", "1", "VIN", "power_in")),

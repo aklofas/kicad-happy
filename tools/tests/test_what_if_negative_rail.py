@@ -44,6 +44,11 @@ class NegativeRailTest(unittest.TestCase):
         self.assertEqual(_targets("-5V", 4.8), [])
         self.assertEqual(_targets("+5V", -4.8), [])
 
+    def test_a_name_without_the_sign_is_a_negative_rail(self):
+        self.assertEqual(_targets("VEE_5V", -4.8), [0.24])
+        self.assertIn("implies -5.0V (error 4.0%)", _scan_fixable(_signal("VEE_5V", -4.8))[0]["issue"])
+        self.assertEqual(_targets("VEE_5V", -4.95), [])
+
     def test_zero_or_unnamed_rail_is_skipped(self):
         self.assertEqual(_targets("0V", 4.8), [])
         self.assertEqual(_targets("0V", -4.8), [])

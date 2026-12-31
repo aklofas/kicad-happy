@@ -215,6 +215,14 @@ def _get_datasheet_thermal(mpn: str, extract_dir: str) -> dict:
 # Power dissipation estimators
 # ---------------------------------------------------------------------------
 
+def _dropout_text(pdiss: dict) -> str:
+    """The voltage across a linear regulator as text: by magnitude for a negative one."""
+    vin, vout = pdiss.get("vin_estimated_V", "?"), pdiss.get("vout_V", "?")
+    if isinstance(vout, (int, float)) and vout < 0:
+        return f"(|{vin}V| - |{vout}V|)"
+    return f"({vin}V - {vout}V)"
+
+
 def _estimate_all_power_dissipation(schematic: dict) -> tuple:
     """Build list of all components with estimated power dissipation.
 
@@ -311,8 +319,7 @@ def _estimate_all_power_dissipation(schematic: dict) -> tuple:
                         "value": reg.get("value", ""),
                         "type": "ldo",
                         "pdiss_w": round(p_w, 4),
-                        "pdiss_source": (f"({pdiss.get('vin_estimated_V', '?')}V - "
-                                         f"{pdiss.get('vout_V', '?')}V) × "
+                        "pdiss_source": (f"{_dropout_text(pdiss)} × "
                                          f"{load_a:.3f}A power budget load"),
                         "pdiss_confidence": "heuristic",
                         "vin_v": pdiss.get("vin_estimated_V"),
@@ -336,8 +343,7 @@ def _estimate_all_power_dissipation(schematic: dict) -> tuple:
                     "value": reg.get("value", ""),
                     "type": "ldo",
                     "pdiss_w": round(p_w, 4),
-                    "pdiss_source": (f"({pdiss.get('vin_estimated_V', '?')}V - "
-                                     f"{pdiss.get('vout_V', '?')}V) × "
+                    "pdiss_source": (f"{_dropout_text(pdiss)} × "
                                      f"{pdiss.get('estimated_iout_A', '?')}A"),
                     "pdiss_confidence": "heuristic",
                     "vin_v": pdiss.get("vin_estimated_V"),

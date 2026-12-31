@@ -544,12 +544,27 @@ def _names_another_part(earlier: list[str], later: str) -> bool:
                for c in earlier)
 
 
+# A Value that is only a number names a part (1117, 317); LM337 is also written 337.
+_BARE_PART_NUMBER = re.compile(r"\d{3,4}[A-Z]{0,2}")
+# A voltage written with a minus sign or a word for one (LDO -5VA, NEG 5V, VEE 12V)
+_NEGATIVE_WORD = re.compile(r"[-\u2212]\s*\d+(?:[.,]\d+)?V|NEG|MINUS|VEE")
+
+
+def _names_positive_output(value: str, name: str) -> bool:
+    """True when *value*, on a symbol or MPN *name* of a negative regulator, is the bare number of
+    another part or states a voltage without a minus sign."""
+    if _BARE_PART_NUMBER.fullmatch(value):
+        return value[:3] not in name
+    return bool(_stated_voltages(value)) and not _NEGATIVE_WORD.search(value)
+
+
 def is_negative_output_part(value: str, lib_id: str, mpn: str = "") -> bool:
     """True when the value names a regulator or inverting converter whose output is negative, or the
-    symbol or MPN does under a value that names no other part."""
+    symbol or MPN does under a value that names no other part and no positive voltage."""
     v = _strip_marks(value).upper()
     return bool(_NEGATIVE_OUTPUT_PART.match(v)) or any(
         _NEGATIVE_OUTPUT_PART.match(name) and not _names_another_part([v], name)
+        and not _names_positive_output(v, name)
         for name in (_strip_marks(lib_id).split(":")[-1].upper(), _strip_marks(mpn).upper()))
 
 
@@ -1084,8 +1099,7 @@ _PCHANNEL_FET_PARTS = (
     "AO3407", "AO3415", "AO3423", "AO4407A", "AOD403", "AOD417", "AOD4185", "AONS21321",
     "BSL207SP", "BSS308PE", "DMG2305UX", "DMG3415U", "FDG6316P", "FDN302P", "FDN360P",
     "FDS6673BZ", "FDV304P", "FQD5P20", "FQT5P10", "FQU5P20", "IRF5305", "IRFR5305", "IRFU5305",
-    "IRLML2244",
-    "NDS356AP", "NDT456P", "NTD25P03L", "NTF6P02", "NTLJF3117P", "NTR4171P", "PMN30XP",
+    "IRLML2244", "NDS356AP", "NDT456P", "NTD25P03L", "NTF6P02", "NTLJF3117P", "NTR4171P", "PMN30XP",
     "PMPB14XP", "PMV28XPEA", "SI2301CDS", "SI2347DS", "SI3483CDV", "SI7101DN", "SI7463DP",
     "SIS427EDN", "SISS05DN", "SQ2315ES", "SQJ407EP", "SQJ479EP", "SSM3J133TU", "SSM3J358R",
     "SSM6J507NU", "TPC8107", "WSP4409A",

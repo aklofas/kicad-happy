@@ -1060,7 +1060,7 @@ def _scan_fixable(signal_analysis: dict) -> list:
       'value_fix' — component value change via inverse solver
       'derating'  — package or voltage rating recommendation
     """
-    from kicad_core.netnames import parse_voltage_from_net_name
+    from kicad_core.netnames import net_leaf, parse_voltage_from_net_name
 
     issues = []
 
@@ -1076,7 +1076,10 @@ def _scan_fixable(signal_analysis: dict) -> list:
             continue
         rail = reg.get("output_rail", "")
         rail_v = parse_voltage_from_net_name(rail)
-        # An inverting regulator's rail and Vout are both negative
+        # An inverting regulator's rail and Vout are both negative; the name can leave out the
+        # sign (VEE_12V)
+        if rail_v and vout < 0 < rail_v and not net_leaf(rail).startswith("+"):
+            rail_v = -rail_v
         if not rail_v or (rail_v < 0) != (vout < 0):
             continue
         # Compare estimated_vout with voltage parsed from rail name

@@ -184,6 +184,14 @@ class RegulatorLoadFromPowerBudget(unittest.TestCase):
         findings = sorted((f["rule_id"], f["severity"]) for f in out["findings"] if ref in f["components"])
         return assessed, findings
 
+    def test_negative_ldo_dropout_is_written_by_magnitude(self):
+        reg = _ldo("U10", "LM337", -9.0, -6.974, [10e-6], "VEE")
+        reg["power_dissipation"].update(dropout_V=2.026, estimated_pdiss_W=0.203)
+        for budget, load in (({}, "0.1A"), ({"VEE": 200}, "0.200A power budget load")):
+            with self.subTest(budget=budget):
+                out = self.run_thermal([reg], budget, [_fp("U10", "Package_TO_SOT_SMD:SOT-223-3_TabPin2")])
+                self.assertEqual(self.of(out, "U10")[0]["pdiss_source"], f"(|-9.0V| - |-6.974V|) × {load}")
+
     def test_ldo_with_large_output_caps_and_a_light_load_runs_cool(self):
         # 12 V to 5 V with 4 x 47 uF on the output and 10 mA of budget load: 7 V x 10 mA = 0.07 W.
         out = self.run_thermal([_ldo("U10", "NCP1117-5.0", 12.0, 5.0, [47e-6] * 4, "AVDD")], {"AVDD": 10},
