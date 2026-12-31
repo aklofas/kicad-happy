@@ -743,6 +743,17 @@ class TolerantInputs(unittest.TestCase):
             with self.subTest(value=value, pin=pin, kind=kind):
                 self.assertEqual(self.net(value, pin=pin, kind=kind, pull="+5V"), [])
 
+    def test_tri_state_type_on_a_buffer_or_flip_flop_input(self):
+        """A, C and D are inputs whatever their type; B is the output of a buffer drawn from A to B."""
+        for value, pin in (("74LVC1G125", "A"), ("74LVC125", "1A"), ("74LVC244", "1A1"), ("74LVC1G79", "D"),
+                           ("74LVC374", "D0"), ("74LVC1G79", "C"), ("74LVC245", "A0"), ("74LVC245", "B0")):
+            with self.subTest(value=value, pin=pin):
+                self.assertEqual(self.net(value, pin=pin, kind="tri_state"), [])
+        for value, pin in (("74LVC1G125", "B"), ("74LVC125", "1B"), ("74LVC244", "1B1"), ("74LVC1G125", "Y"),
+                           ("74LVC374", "Q0"), ("74LVC374", "O0")):
+            with self.subTest(value=value, pin=pin):
+                self.assertCrossing(self.net(value, pin=pin, kind="tri_state", pull="+5V"), "5.0", "3.3")
+
     def test_another_input_on_the_net_is_still_overdriven(self):
         found = self.net("74LVC245", peers=[("U4", "MCU3V3", "+3V3", "PA0", "input")])
         self.assertCrossing(found, "5.0", "3.3")

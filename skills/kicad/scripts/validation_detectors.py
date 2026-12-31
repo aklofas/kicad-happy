@@ -1376,8 +1376,9 @@ _LOGIC_NUMBER = re.compile(r'74[A-Z]*\d|40(?:49|50)|LC4\d|XC95\d|XCR3\d', re.I)
 # Data pins of a logic part, for symbols that do not type them input: A, 1A, 2A1, B7, D0, C.
 _LOGIC_DATA_PIN = re.compile(r'\d?[ABCD]\d*')
 _LOGIC_OUTPUT_PIN = re.compile(r'\d?O\d+[A-D]?')
-# The bus transceivers among the rated parts: their B pins, typed tri-state, are inputs too. On another
-# part such a pin is an output.
+# A B pin typed tri-state is the output of a buffer drawn from A to B, but an input too on a bus
+# transceiver. A, C and D are inputs of the other rated parts, whatever their type.
+_BUFFER_OUTPUT_PIN = re.compile(r'\d?B\d*')
 _TRANSCEIVER = re.compile(r'74[A-Z]+(?:16)?(?:245|543|646|652|861)(?!\d)', re.I)
 # The outputs of a 4049 / 4050 in the maker's naming (CD4049UB: inputs A to F, outputs G to L).
 _HEX_BUFFER_OUTPUT_PIN = re.compile(r'[G-L]')
@@ -1463,7 +1464,7 @@ def _tolerates(ctx: AnalysisContext, p: dict, v: float) -> bool:
         return pin != 'TDO'
     if (_OUTPUT_PIN_NAME.fullmatch(pin) or _LOGIC_OUTPUT_PIN.fullmatch(pin)
             or (limit == 15.0 and _HEX_BUFFER_OUTPUT_PIN.fullmatch(pin))
-            or (kind == 'tri_state' and _LOGIC_DATA_PIN.fullmatch(pin) and not _TRANSCEIVER.search(name))):
+            or (kind == 'tri_state' and _BUFFER_OUTPUT_PIN.fullmatch(pin) and not _TRANSCEIVER.search(name))):
         return False
     return (kind == 'input' or _LOGIC_DATA_PIN.fullmatch(pin) is not None
             or _INPUT_PIN_NAME.fullmatch(pin) is not None or _OUTPUT_ENABLE_PIN.fullmatch(pin) is not None)
