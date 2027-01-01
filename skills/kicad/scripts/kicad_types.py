@@ -552,7 +552,7 @@ def build_analysis_context(components: list[dict], nets: dict[str, dict], lib_sy
     ctx.vss_supply_rails = vss_supply_rail_nets(ctx)
     from schematic.net_analysis import topology_rail_nets  # local: net_analysis imports this module
     ctx.topology_rails = topology_rail_nets(
-        nets, comp_lookup, ctx.ref_pins, ctx.is_power_net, ctx.is_ground)
+        nets, comp_lookup, ctx.ref_pins, ctx.is_power_net, ctx.is_ground, ctx.ties)
     from netlist_queries import NetlistQueries  # local: netlist_queries annotates with this class
     ctx.nq = NetlistQueries(ctx)
     return ctx

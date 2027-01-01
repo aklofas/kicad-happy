@@ -21,6 +21,7 @@ from validation_detectors import (
 from kicad_core.parts import (
     _OUTPUT_DRIVE_KEYWORDS,
 )
+from kicad_core.netquery import conductor_of
 from kicad_core.netnames import (
     parse_voltage_from_net_name as _parse_voltage_from_net_name,
     is_earth_name,
@@ -336,7 +337,7 @@ def _has_sibling_bridge_output(ref: str, net: str, ref_pins: dict) -> bool:
 
 
 def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_pins: dict,
-                       is_rail, is_ground) -> frozenset[str]:
+                       is_rail, is_ground, ties: dict[str, frozenset[str]]) -> frozenset[str]:
     """Named nets that are supply rails by their pins, whatever their name.
 
     Every IC pin on the net is a supply input or a power output, and a capacitor goes to
@@ -346,19 +347,19 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
     ground (a divider midpoint) and a motor-driver output stay signals, and earth is no rail. A bridge-named
     output (OUT1 beside an OUT2 on another net) of a part not classed as power
     management makes a rail only beside a supply input it feeds (a PMIC's OUT1), not
-    alone (an H-bridge's motor lead)."""
+    alone (an H-bridge's motor lead). A net tie (*ties*) to a rail, or to a net with a capacitor to
+    ground and nothing that makes it a signal, stands in for the net's own capacitor; a net tied to
+    ground is no rail."""
     def far_net(ref: str, net: str) -> str | None:
         others = {n for n, _ in ref_pins.get(ref, {}).values() if n != net}
         return next(iter(others)) if len(others) == 1 else None
 
-    found = set()
-    for name, info in nets.items():
-        if (name.startswith("__unnamed_") or is_rail(name) or is_ground(name) or is_earth_name(name)
-                or any("REF" in t for t in _name_tokens(name.rsplit("/", 1)[-1]))):
-            continue
+    def supply_pins(name: str) -> tuple[bool, bool]:
+        """Whether IC pins make the net *name* a supply, and whether a capacitor goes from it to
+        ground; neither on a net with a pin or a resistor that makes it a signal."""
         typed_supply = named_supply = untyped_other = 0
         cap_to_ground = False
-        for p in info.get("pins", []):
+        for p in nets[name].get("pins", []):
             ref = p.get("component") or ""
             kind = (comp_lookup.get(ref) or {}).get("type")
             if kind == "ic":
@@ -370,13 +371,13 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
                 if ptype == "power_out" and not excluded:
                     function = _ic_function(comp_lookup.get(ref) or {})
                     if function == "motor_driver":
-                        break
+                        return False, False
                     if (function != "power_management" and _bridge_output_name(pname)
                             and _has_sibling_bridge_output(ref, name, ref_pins)):
                         continue   # not a supply by itself: needs a supply input beside it
                     typed_supply += 1
                 elif "".join(tokens) == "VS" and _has_bootstrap_pin(ref, ref_pins):
-                    break
+                    return False, False
                 elif ptype == "power_in" and _is_supply_pin_name(pname):
                     typed_supply += 1
                 elif (ptype in ("passive", "unspecified", "") and _SUPPLY_PIN_FULL_NAME.fullmatch(
@@ -385,17 +386,26 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
                 elif ptype in ("passive", "unspecified", "") and not excluded:
                     untyped_other += 1
                 else:
-                    break
+                    return False, False
             elif kind in ("capacitor", "resistor"):
                 far = far_net(ref, name)
                 if kind == "capacitor" and far and is_ground(far):
                     cap_to_ground = True
                 elif kind == "resistor" and far and is_ground(far):
-                    break
-        else:
-            if (cap_to_ground and (typed_supply or named_supply)
-                    and (typed_supply or not untyped_other)):
-                found.add(name)
+                    return False, False
+        return bool(typed_supply or named_supply and not untyped_other), cap_to_ground
+
+    found = set()
+    for name in nets:
+        tied = [n for n in conductor_of(ties, name) if n != name]
+        if (name.startswith("__unnamed_") or is_rail(name) or is_ground(name) or is_earth_name(name)
+                or any(is_ground(n) for n in tied)
+                or any("REF" in t for t in _name_tokens(name.rsplit("/", 1)[-1]))):
+            continue
+        supply, cap_to_ground = supply_pins(name)
+        if supply and (cap_to_ground or any(
+                is_rail(n) or (supply_pins(n)[1] and not is_earth_name(n)) for n in tied)):
+            found.add(name)
     return frozenset(found)
 
 

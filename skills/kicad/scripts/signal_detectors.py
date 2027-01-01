@@ -5369,11 +5369,13 @@ def _is_unvalued_capacitor(ctx: AnalysisContext, pin: dict, comp: dict) -> bool:
                                             "NOT FITTED", "NOT MOUNTED", "NOT POPULATED"))
 
 
-def _has_cap_to_ground(ctx: AnalysisContext, net: str, ref: str | None = None) -> bool:
+def _has_cap_to_ground(ctx: AnalysisContext, net: str, ref: str | None = None, *,
+                       over_ties: bool = False) -> bool:
     """*net* carries a fitted capacitor, valued or not, whose other pin is on ground or on *ref*'s
     own GND-pin net (a regulator's input or output cap on a net the decoupling detector does not
     read as a rail). A GND pin on a voltage-named net (+5V, or an inverting converter's -5V
-    output) is not the part's ground."""
+    output) is not the part's ground. With *over_ties* the other pin may also reach ground through
+    a net tie, unless the same ties join it to *net*."""
     own_ground = _own_ground_nets(ctx, ref) if ref else set()
     for p in ctx.nets.get(net, {}).get("pins", []):
         cap = p["component"]
@@ -5384,7 +5386,10 @@ def _has_cap_to_ground(ctx: AnalysisContext, net: str, ref: str | None = None) -
             continue
         n1, n2 = ctx.get_two_pin_nets(cap)
         other = n2 if n1 == net else n1
-        if other and other != net and (ctx.is_ground(other) or other in own_ground):
+        if not other or other == net:
+            continue
+        far = ctx.conductor(other) if over_ties else (other,)
+        if any(ctx.is_ground(n) or n in own_ground for n in ((other,) if net in far else far)):
             return True
     return False
 
@@ -5408,6 +5413,11 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
     # Deduplicate multi-unit ICs (same ref, different units)
     unique_ics = get_unique_ics(ctx)
 
+    def has_cap(net: str, ref: str | None = None) -> bool:
+        # net ties are copper: a capacitor may sit, and return to ground, across one
+        return any(n in decoupled_rails or _has_cap_to_ground(ctx, n, ref, over_ties=True)
+                   for n in ctx.conductor(net) if n == net or not is_earth_name(n))
+
     # 1. IC power pin decoupling status (a reference node nothing drives is not a rail)
     regulator_outputs = {r.get("output_rail") for r in results.get("power_regulators", [])}
     for ic in unique_ics:
@@ -5415,12 +5425,12 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
         if not is_fitted(ic):
             continue
         ic_power_nets = {net for net, _ in ctx.ref_pins.get(ref, {}).values()
-                         if net and ctx.is_power_net(net) and not ctx.is_ground(net)
+                         if net and ctx.is_power_net(net)
+                         and not any(ctx.is_ground(n) for n in ctx.conductor(net))
                          and not _returns_to(ctx, ref, net)
                          and not _reference_net(ctx, net, regulator_outputs)
                          and not _divider_tap_net(ctx, net, ctx.nets.get(net, {}))}
-        undecoupled = sorted([r for r in ic_power_nets
-                              if r not in decoupled_rails and not _has_cap_to_ground(ctx, r)])
+        undecoupled = sorted(r for r in ic_power_nets if not has_cap(r))
         if undecoupled:
             design_observations.append({
                 "category": "decoupling",
@@ -5450,11 +5460,9 @@ def detect_design_observations(ctx: AnalysisContext, results: dict) -> list[dict
         in_rail = reg.get("input_rail")
         out_rail = reg.get("output_rail")
         missing = {}
-        if (in_rail and in_rail not in decoupled_rails
-                and not _has_cap_to_ground(ctx, in_rail, reg["ref"])):
+        if in_rail and not has_cap(in_rail, reg["ref"]):
             missing["input"] = in_rail
-        if (out_rail and out_rail not in decoupled_rails and not reg.get("output_capacitors")
-                and not _has_cap_to_ground(ctx, out_rail, reg["ref"])):
+        if out_rail and not reg.get("output_capacitors") and not has_cap(out_rail, reg["ref"]):
             missing["output"] = out_rail
         if missing:
             design_observations.append({
