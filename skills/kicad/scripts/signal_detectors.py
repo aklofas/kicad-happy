@@ -790,6 +790,26 @@ def _is_feedback_cap(ctx: AnalysisContext, node: str, c_far: str) -> bool:
     return False
 
 
+def _is_miller_cap(ctx: AnalysisContext, node: str, c_far: str) -> bool:
+    """A transistor has its gate or base on *node* and its drain or collector on *c_far*. Both pins
+    belong to one placed unit and share the digit of a dual part (G1, D1). A drain on a rail or
+    ground does not move, so a cap there is a shunt."""
+    if ctx.is_ground(c_far) or is_earth_name(c_far) or ctx.is_power_net(c_far):
+        return False
+    for p in ctx.nets.get(node, {}).get("pins", []):
+        control = re.fullmatch(r"([GB])(\d?)", (p.get("pin_name") or "").upper())
+        if not control or (ctx.comp_lookup.get(p["component"]) or {}).get("type") != "transistor":
+            continue
+        switched = {"G": "D", "B": "C"}[control[1]] + control[2]
+        far = {q["pin_number"] for q in ctx.nets.get(c_far, {}).get("pins", [])
+               if q["component"] == p["component"] and (q.get("pin_name") or "").upper() == switched}
+        for unit in ctx.components:
+            numbers = {q["number"] for q in unit.get("pins") or []}
+            if unit["reference"] == p["component"] and p["pin_number"] in numbers and far & numbers:
+                return True
+    return False
+
+
 def _joins_outputs_of_two_ics(ctx: AnalysisContext, node: str, r_far: str) -> bool:
     """An IC output at the resistor's far end feeds a small *node* whose own output pins are all
     signal outputs of other ICs (sense pins a library types as outputs, a shared line)."""
@@ -808,7 +828,7 @@ def _rc_pair_is_no_filter(ctx: AnalysisContext, node: str, r_far: str, c_far: st
     if (_output_on_net(ctx, node, amp_outputs)
             and not (c_grounded and (ctx.is_power_net(r_far) or _joins_outputs_of_two_ics(ctx, node, r_far)))):
         return True
-    return _is_feedback_cap(ctx, node, c_far)
+    return _is_feedback_cap(ctx, node, c_far) or _is_miller_cap(ctx, node, c_far)
 
 
 def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],

@@ -454,6 +454,7 @@ Detectors share one netlist query method and one helper function:
 - R < 10Ω → likely series termination, not filter
 - An IC output drives the shared net → R and C are two loads on it (two cases with a capacitor to ground stay: a pull-up to a rail, as on a reset or open-drain line, and a resistor from another IC's output to a net of at most 6 pins with only `output`-typed IC outputs)
 - Capacitor from an amplifier's output to its own inverting input → feedback, not filter
+- Capacitor from a transistor's gate to its own drain, or base to its own collector (pins `G` / `D`, `B` / `C`, same digit in a dual part) → dropped: it is feedback that slows the switching or, where the drain is the input side (an inrush or slew limiter), sets the ramp with the gate resistor. Kept when the drain or collector net reads as a rail or ground, where the capacitor is a shunt
 
 **Cutoff frequency**: `f = 1 / (2π × R × C)`
 

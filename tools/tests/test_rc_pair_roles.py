@@ -2,8 +2,8 @@
 """Which resistors and capacitors that share a node are an RC filter. A resistor of a divider,
 any link of a series chain included, is not a filter's resistor. Capacitors on one node add up
 only when they also share the far net; all grounds count as one. A node that an IC output
-drives and a capacitor in an amplifier's feedback path make no filter, and the input of an RC
-network is its driven end."""
+drives, a capacitor in an amplifier's feedback path and one from a transistor's gate or base to
+its drain or collector make no filter, and the input of an RC network is its driven end."""
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
@@ -326,6 +326,60 @@ class OpAmpInputSide(unittest.TestCase):
         parts = [_r("R1", "10k", "SIG", "SUM"), _c("C1", "1n", "SUM", "AMP"), _c("C2", "100n", "SUM", "VCM")]
         amp = [_out("AMP", ref="U3"), _in("SUM", ref="U3", name="-", pin="2")]
         self.assertEqual(_pairs(_ctx(parts, amp)), [("R1", "C2")])
+
+
+class MillerCap(unittest.TestCase):
+    R_GATE = _r("R1", "100", "DRV", "GATE")
+
+    def _fet(self, far="LOAD", names=("G", "S", "D")):
+        return [("Q1", "transistor", str(n), name, net, "passive")
+                for n, (name, net) in enumerate(zip(names, ("GATE", "SRC", far)), 1)]
+
+    def test_cap_from_control_pin_to_drain_or_collector(self):
+        cap = _c("C1", "1n", "GATE", "LOAD")
+        for names in (("G", "S", "D"), ("B", "E", "C"), ("G1", "S1", "D1"), ("b", "e", "c")):
+            with self.subTest(pins=names):
+                self.assertEqual(_pairs(_ctx([self.R_GATE, cap], self._fet(names=names))), [])
+
+    def test_pull_down_on_the_gate_makes_no_high_pass(self):
+        ctx = _ctx([_r("R1", "100k", "GATE", "GND"), _c("C1", "1n", "GATE", "LOAD")], self._fet())
+        self.assertEqual(_pairs(ctx), [])
+
+    def test_cap_to_source_stays(self):
+        for source in ("SRC", "GND"):
+            with self.subTest(source=source):
+                ctx = _ctx([self.R_GATE, _c("C1", "1n", "GATE", source)], self._fet())
+                self.assertEqual(_pairs(ctx), [("R1", "C1")])
+
+    def test_cap_to_a_drain_on_a_rail_or_ground_stays(self):
+        for far in ("+5V", "GND", "Earth"):
+            with self.subTest(drain=far):
+                ctx = _ctx([self.R_GATE, _c("C1", "1n", "GATE", far)], self._fet(far))
+                self.assertEqual(_pairs(ctx), [("R1", "C1")])
+
+    def test_cap_to_the_drain_of_another_transistor_stays(self):
+        q2 = ("Q2", "transistor", "3", "D", "OTHER", "passive")
+        ctx = _ctx([self.R_GATE, _c("C1", "1n", "GATE", "OTHER")], self._fet() + [q2])
+        self.assertEqual(_pairs(ctx), [("R1", "C1")])
+
+    def test_gate_and_drain_of_an_ic_stay(self):
+        pins = [(ref, "ic", *rest) for ref, _, *rest in self._fet()]
+        self.assertEqual(_pairs(_ctx([self.R_GATE, _c("C1", "1n", "GATE", "LOAD")], pins)), [("R1", "C1")])
+
+    def test_halves_of_a_dual_part(self):
+        parts = [self.R_GATE, _c("C1", "1n", "GATE", "LOAD")]
+        for gates in (("G1", "G2", "D1", "D2"), ("G", "G", "D", "D")):
+            for own in (True, False):
+                with self.subTest(gates=gates, own=own):
+                    nets = ("GATE", "X", "LOAD", "Y") if own else ("GATE", "X", "Y", "LOAD")
+                    pins = [("Q1", "transistor", str(n), name, net, "passive")
+                            for n, (name, net) in enumerate(zip(gates, nets), 1)]
+                    ctx = _ctx(parts, pins, units={"Q1": (("1", "3"), ("2", "4"))})
+                    self.assertEqual(_pairs(ctx), [] if own else [("R1", "C1")])
+
+    def test_another_cap_on_the_gate_keeps_its_filter(self):
+        ctx = _ctx([self.R_GATE, _c("C1", "1n", "GATE", "LOAD"), _c("C2", "10n", "GATE", "SRC")], self._fet())
+        self.assertEqual([(f["components"], f["cutoff_hz"]) for f in _rc(ctx)], [(["R1", "C2"], 159154.94)])
 
 
 if __name__ == "__main__":
