@@ -10,7 +10,7 @@ from schematic.pipeline import build_rail_map  # noqa: E402
 def _ctx(nets):
     # Only the names the rail map reads; no net counts as a power net by name here.
     return SimpleNamespace(nets=dict.fromkeys(nets, []), vss_supply_rails=set(),
-                           rail_overrides={}, rail_ignore=(),
+                           rail_overrides={}, rail_ignore=(), ties={},
                            is_power_net=lambda n, by_pins=True: False,
                            is_ground=lambda n: False)
 

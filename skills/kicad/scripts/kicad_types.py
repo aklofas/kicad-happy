@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kicad_core.model import PinNetEntry
-from kicad_core.netquery import build_pin_to_net_map
+from kicad_core.netquery import (
+    build_bridge_facts, build_pin_to_net_map, build_ref_pins, conductor_of, tie_conductors,
+)
 from kicad_core.netnames import (
     configured_rail_voltage, is_earth_name, is_ground_name, is_pin_gated_rail_name,
     is_pin_guarded_signal, is_power_net_name, is_vss_name, names_own_pin, net_leaf,
@@ -249,6 +251,8 @@ class AnalysisContext:
         regulator_refs: Parts the regulator detector reported as a regulator of their own
             (not an IC that only contains one), filled by the schematic pipeline.
         charger_refs: Parts the battery-charger detector reported, filled by the pipeline.
+        ties: Every net a net tie touches -> the nets it is one conductor with
+            (``tie_conductors``); read it through ``conductor``.
         parallel_group_cache: ``detector_helpers.parallel_groups`` results per part type.
 
     Methods:
@@ -262,7 +266,9 @@ class AnalysisContext:
         config_rail_voltage(net): The user's override for *net*, or None.
         rail_ignored(net): True if *net* matches an ``ignore`` pattern.
         rail_voltage_or(net, estimate): None for an ignored rail, else the override,
-            else ``estimate(net)``.
+            else ``estimate(net)``, else for a rail or ground the voltage of the nets tied to it.
+        conductor(net): *net* and every net a net tie joins to it, sorted.
+        tied_voltage(net, estimate): The voltage the nets tied to a rail or ground agree on.
         rail_source_fields(*nets): The finding key marking a config-sourced voltage.
         get_two_pin_nets(ref): Returns ``(net1, net2)`` for a 2-pin component.
             Handles standard "1"/"2" numbering and falls back to enumerating
@@ -297,6 +303,7 @@ class AnalysisContext:
     rail_by_net: dict[str, float] = field(default_factory=dict, repr=False)
     rail_overrides: dict[str, float] = field(default_factory=dict, repr=False)
     rail_ignore: tuple[str, ...] = field(default=(), repr=False)
+    ties: dict[str, frozenset[str]] = field(default_factory=dict, repr=False)
     parallel_group_cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def is_power_net(self, name: str | None, *, by_pins: bool = True) -> bool:
@@ -312,6 +319,24 @@ class AnalysisContext:
         regulator drives (``vss_supply_rails``) is a supply, not ground."""
         return name not in self.vss_supply_rails and (
             name in self.ground_evidence or is_ground_name(name, self.ground_name_rails))
+
+    def conductor(self, net: str) -> tuple[str, ...]:
+        """*net* and every net a net tie joins to it, sorted. The netlist keeps them apart, as
+        KiCad does; a check that follows current or voltage reads them as one."""
+        return conductor_of(self.ties, net)
+
+    def tied_voltage(self, net: str, estimate) -> float | None:
+        """The one voltage ``estimate`` gives the nets tied to the rail or ground *net*, or None
+        when they give none or differ. A signal (a reset strap) or an earth net tied to a rail
+        gets none, an ignored net neither gives nor takes one, and a VSS net that is a supply
+        (``vss_supply_rails``) takes no positive one."""
+        if (net not in self.ties or self.rail_ignored(net)
+                or not (self.is_power_net(net) or self.is_ground(net))):
+            return None
+        volts = {v for n in self.conductor(net)
+                 if n != net and not self.rail_ignored(n) and (v := estimate(n)) is not None}
+        v = volts.pop() if len(volts) == 1 else None
+        return None if v is not None and v > 0 and net in self.vss_supply_rails else v
 
     def rail_voltage(self, net: str | None) -> float | None:
         """Voltage of the exact net *net* (full hierarchical name) from the rail map.
@@ -339,15 +364,29 @@ class AnalysisContext:
 
     def rail_voltage_or(self, net: str | None, estimate) -> float | None:
         """None for an ignored rail, else the configured voltage, else ``estimate(net)``; a net
-        named after a pin on it (``names_own_pin``: V2P3 on pin 3 of V2) has no estimate."""
-        if not net:
+        named after a pin on it (``names_own_pin``: V2P3 on pin 3 of V2) has no estimate. On a net
+        tie the rail map comes before the estimate: it weighs the voltages of all the tied nets.
+        Before the map is built, a rail or ground without an estimate takes that of the rails
+        tied to it (``tied_voltage``)."""
+        if not net or self.rail_ignored(net):
             return None
-        if self.rail_ignored(net):
-            return None
+
+        def own(name: str) -> float | None:
+            v = self.config_rail_voltage(name)
+            if v is None and not names_own_pin(name, (self.nets.get(name) or {}).get("pins")):
+                v = estimate(name)
+            return v
+
         v = self.config_rail_voltage(net)
-        if v is None and names_own_pin(net, (self.nets.get(net) or {}).get("pins")):
-            return None
-        return v if v is not None else estimate(net)
+        if v is None and net in self.ties:
+            v = self.rail_by_net.get(net)
+        if v is None:
+            v = own(net)
+        if v is None and not self.rail_by_net:
+            # a signal's name (EN_3V3) or a ground's (PGND_5V) is no voltage
+            v = self.tied_voltage(net, lambda n: own(n) if self.is_power_net(n) and not self.is_ground(n)
+                                  else self.config_rail_voltage(n))
+        return v
 
     def get_two_pin_nets(self, ref: str) -> tuple[str | None, str | None]:
         n1, _ = self.pin_net.get((ref, "1"), (None, None))
@@ -497,6 +536,7 @@ def build_analysis_context(components: list[dict], nets: dict[str, dict], lib_sy
         ground_evidence=(ground_evidence_nets(nets, comp_lookup, shared_refs, ground_rails)
                          if known_power_rails is None else frozenset()),
         ref_pins=index_ref_pins(pin_net),
+        ties=tie_conductors(build_bridge_facts(components, build_ref_pins(nets), None)),
         no_connects=no_connects if no_connects is not None else [],
         source=source,
         cache_dir=cache_dir, project_dir=project_dir, diagnostics=diagnostics,

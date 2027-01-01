@@ -475,8 +475,8 @@ def analyze_sleep_current(ctx: AnalysisContext,
         if not r_val or r_val <= 0:
             continue
         n1, n2 = _get_two_pin_nets(ref)
-        if not n1 or not n2:
-            continue
+        if not n1 or not n2 or n2 in ctx.conductor(n1):
+            continue    # no current through a resistor a net tie bridges
 
         pwr_net = None
         gnd_net = None
@@ -629,7 +629,7 @@ def analyze_sleep_current(ctx: AnalysisContext,
                 # Find what power rail this LED circuit connects to
                 r_n1, r_n2 = _get_two_pin_nets(r_comp["reference"])
                 for rn in (r_n1, r_n2):
-                    if rn and rn != net_name and is_power_net(rn) and not is_ground(rn):
+                    if rn and rn not in ctx.conductor(net_name) and is_power_net(rn) and not is_ground(rn):
                         v_rail = _rail_voltage(rn)
                         if v_rail and v_rail > 0:
                             # LED forward voltage ~2V typical

@@ -351,8 +351,9 @@ def build_rail_map(ctx: AnalysisContext, power_regulators: list[dict]) -> dict[s
     the voltage in the name of a power or ground net (signed on a split supply named in
     pairs, ``split_rail_voltages``) or of a regulator output (another
     net that is a supply only by its pins gets none from its name, and a VSS net that is a supply, ``vss_supply_rails``,
-    gets no positive estimate, and by name only the negative voltage of a label or power symbol on it). The project config has the
-    last word: an ignored rail is dropped and an override is set on every net it names.
+    gets no positive estimate, and by name only the negative voltage of a label or power symbol on it). The project config comes
+    next: an ignored rail is dropped and an override is set on every net it names. Last, a rail
+    or ground still unset takes the one voltage of the nets a net tie joins it to.
     """
     by_net: dict[str, float] = {}
     split = split_rail_voltages(ctx.nets)
@@ -424,6 +425,8 @@ def build_rail_map(ctx: AnalysisContext, power_regulators: list[dict]) -> dict[s
             v = ctx.config_rail_voltage(net_name)
             if v is not None:
                 by_net[net_name] = v
+    by_net.update({n: v for n in sorted(ctx.ties) if n not in by_net
+                   and (v := ctx.tied_voltage(n, by_net.get)) is not None})
     return by_net
 
 
