@@ -147,6 +147,89 @@ class GroundSymbolEvidence(unittest.TestCase):
         self.assertFalse(ctx.is_ground("Earth"))
 
 
+class Symbols(unittest.TestCase):
+    """A ground symbol whose value was cleared names no net; its library symbol still says what
+    was drawn."""
+
+    def test_ground_symbol_with_a_cleared_value(self):
+        for value, lib_id, ground in (("", "power:GNDREF", True), ("~", "power:GND", True),
+                                      (" ", "power:GND", True), ("", "pspice:0", True),
+                                      ("", "power:Earth", False), ("", "power:VCC", False),
+                                      ("", "", False), ("SIG", "power:GND", False)):
+            with self.subTest(value=value, lib_id=lib_id):
+                ctx = _ctx([_symbol("#PWR01", value, lib_id), _cap("C1")],
+                           {"N1": [_sym_pin("#PWR01"), _pin("C1", "2", "~")],
+                            "GND": [_pin("C1", "1", "~")]})
+                self.assertEqual(ctx.is_ground("N1"), ground)
+
+    def test_shared_reference_is_no_evidence(self):
+        ctx = _ctx([_symbol("#PWR?", "+5V", "power:+5V"), _symbol("#PWR?", "", "power:GND"),
+                    _cap("C1")],
+                   {"N1": [_sym_pin("#PWR?"), _pin("C1", "1", "~")]})
+        self.assertFalse(ctx.is_ground("N1"))
+
+    def test_supply_named_net_stays_power(self):
+        ctx = _ctx([_symbol("#PWR01", "", "power:GND"), _cap("C1")],
+                   {"+5V": [_sym_pin("#PWR01"), _pin("C1", "1", "~")]}, labels={"+5V": ["+5V"]})
+        self.assertFalse(ctx.is_ground("+5V"))
+
+    def test_earth_is_not_the_circuit_ground_beside_it(self):
+        def ctx(*extra):
+            return _ctx([_symbol("#PWR01", "", "power:GND"), _symbol("#PWR02", "", "power:+5V"),
+                         _symbol("#PWR03", "Earth", "power:Earth"), _cap("C1"),
+                         _part("U1", "ic", "X", "L:X", [("1", "GND")])],
+                        {"N1": [_sym_pin("#PWR01"), _pin("C1", "2", "~"), *extra],
+                         "Earth": [_sym_pin("#PWR03"), _pin("U1", "1", "GND", "power_in")]})
+        ground = ctx()
+        self.assertTrue(ground.is_ground("N1"))
+        self.assertFalse(ground.is_ground("Earth"))
+        # with a cleared supply joined to it, N1 is no ground and Earth is the only one left
+        joined = ctx(_sym_pin("#PWR02"))
+        self.assertFalse(joined.is_ground("N1"))
+        self.assertTrue(joined.is_ground("Earth"))
+
+    def test_on_a_vss_net_a_regulator_drives(self):
+        # GND joins the net to the board ground, VSS does not: the same with and without a value
+        for value, lib_id, supply in (("GND", "power:GND", False), ("", "power:GND", False),
+                                      ("VSS", "power:VSS", True), ("", "power:VSS", True)):
+            with self.subTest(value=value, lib_id=lib_id):
+                ctx = _ctx([_symbol("#PWR01", value, lib_id), _cap("C1"),
+                            _part("U1", "ic", "TPS72301", "L:X", [("1", "GND"), ("5", "OUT")])],
+                           {"VSS": [_sym_pin("#PWR01"), _pin("U1", "5", "OUT", "power_out")],
+                            "GND": [_pin("U1", "1", "GND", "power_in"), _pin("C1", "2", "~")]})
+                self.assertEqual("VSS" in ctx.vss_supply_rails, supply)
+
+
+class ClearedSymbolsOnOneNet(unittest.TestCase):
+    """KiCad joins all symbols with a cleared value into one net, whatever they were."""
+
+    def _ground(self, *symbols):
+        comps = [_symbol(*s) for s in symbols]
+        return _ctx([*comps, _cap("C1")],
+                    {"N1": [*(_sym_pin(s[0]) for s in symbols), _pin("C1", "2", "~")]},
+                    labels={"N1": ["N1"]}).is_ground("N1")
+
+    def test_a_cleared_supply_symbol_beside_it_is_no_ground(self):
+        for lib_id in ("import:+3V3", "import:VEE", "import:RXD"):
+            with self.subTest(lib_id=lib_id):
+                self.assertFalse(self._ground(("#PWR01", "", "import:GND"),
+                                              ("#PWR02", "", lib_id)))
+
+    def test_cleared_grounds_and_earth_together_are_ground(self):
+        for lib_id in ("import:GND", "pspice:0", "power:Earth"):
+            with self.subTest(lib_id=lib_id):
+                self.assertTrue(self._ground(("#PWR01", "", "import:GND"),
+                                             ("#PWR02", "", lib_id)))
+
+    def test_a_ground_symbol_with_its_value_keeps_its_net_ground(self):
+        self.assertTrue(self._ground(("#PWR01", "GND", "power:GND"),
+                                     ("#PWR02", "", "power:+3V3")))
+
+    def test_a_symbol_with_a_shared_reference_may_be_the_cleared_supply(self):
+        self.assertFalse(self._ground(("#PWR01", "", "power:GND"), ("#PWR?", "", "power:+3V3"),
+                                      ("#PWR?", "", "power:GND")))
+
+
 class ComEvidence(unittest.TestCase):
     """A relay, multiplexer or switch COM pin is a common, not a return."""
 

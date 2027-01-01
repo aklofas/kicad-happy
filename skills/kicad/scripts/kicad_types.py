@@ -88,17 +88,55 @@ _NEGATIVE_CONVERTER_OUTPUT_PIN = re.compile(r'^-V_?OUT$|^V_?OUT-$|^-VO$|^VO-$')
 _POSITIVE_CONVERTER_OUTPUT_PIN = re.compile(r'^\+V_?OUT$|^V_?OUT\+$|^\+VO$|^VO\+$')
 
 
+def _has_cleared_value(comp: dict) -> bool:
+    return str(comp.get("value") or "").strip() in ("", "~")
+
+
+def _power_symbol_names(comp: dict) -> tuple[str, str]:
+    """A power symbol's value and its library symbol, which stands in for a cleared value."""
+    symbol = str(comp.get("lib_id") or "").rsplit(":", 1)[-1]
+    return symbol if _has_cleared_value(comp) else str(comp["value"]), symbol
+
+
 def _is_ground_symbol_pin(pin: dict, comp: dict) -> bool:
     """*pin* is the pin of a one-pin power symbol drawn as a ground: the symbol's value and its
     library symbol both read as ground (``power:GND``, ``power:GNDREF``) or are the SPICE ground
-    ``0`` (``Simulation_SPICE:0``, ``pspice:0``), and the pin itself carries no other name. An
-    earth-class symbol (``power:Earth``, ``Earth_Protective``, ``Chassis``) is not one."""
+    ``0`` (``Simulation_SPICE:0``, ``pspice:0``), and the pin itself carries no other name. A
+    symbol whose value was cleared is judged by its library symbol alone. An earth-class symbol
+    (``power:Earth``, ``Earth_Protective``, ``Chassis``) is not one."""
     if comp.get("type") != "power_symbol" or len(comp.get("pins") or ()) > 1:
         return False
     pin_name = str(pin.get("pin_name") or "")
-    names = (str(comp.get("value") or ""), str(comp.get("lib_id") or "").rsplit(":", 1)[-1])
     return ((pin_name in ("", "~", "0") or is_ground_name(pin_name))
-            and all(n == "0" or is_ground_name(n) and not is_earth_name(n) for n in names))
+            and all(n == "0" or is_ground_name(n) and not is_earth_name(n)
+                    for n in _power_symbol_names(comp)))
+
+
+def _is_cleared_supply_symbol(comp: dict) -> bool:
+    """A power symbol with a cleared value whose library symbol is not recognised by name as
+    ground or earth: a supply (``+3V3``), but also ``COM`` or ``SHIELD``."""
+    symbol = _power_symbol_names(comp)[1]
+    return (comp.get("type") == "power_symbol" and _has_cleared_value(comp) and symbol != "0"
+            and not is_ground_name(symbol) and not is_earth_name(symbol))
+
+
+def _carries_ground_symbol(pins: list[dict], comp_lookup: dict[str, dict],
+                           shared_refs: set[str]) -> bool:
+    """A ground symbol sits on the net. KiCad joins all symbols with a cleared value into one
+    net, supplies too, so one with a cleared value does not count beside a cleared symbol not
+    recognised as ground or earth, or a power symbol that may be one (a shared reference)."""
+    cleared_ground = other = False
+    for p in pins:
+        comp = comp_lookup.get(p["component"]) or {}
+        if p["component"] in shared_refs:
+            other = other or comp.get("type") == "power_symbol"
+        elif _is_ground_symbol_pin(p, comp):
+            if not _has_cleared_value(comp):
+                return True
+            cleared_ground = True
+        else:
+            other = other or _is_cleared_supply_symbol(comp)
+    return cleared_ground and not other
 
 
 def ground_evidence_nets(nets: dict[str, dict], comp_lookup: dict[str, dict],
@@ -108,7 +146,8 @@ def ground_evidence_nets(nets: dict[str, dict], comp_lookup: dict[str, dict],
     A ground power symbol (``GND``, or the SPICE ground ``0``) on a net another label names
     makes that net ground (a global label ``THERMISTOR_B`` drawn on the board ground, or a board
     ground KiCad names ``Earth``), unless the name reads as a supply or nothing but power
-    symbols sits on the net. A ``COM`` net is
+    symbols sits on the net. A ground symbol with a cleared value does not always
+    count (``_carries_ground_symbol``). A ``COM`` net is
     ground when a ground label is also on it, an IC ground pin (``GND1``, ``AGND``) sits on
     it, or it is the common pin of an isolated converter (a part with ``VOUT+`` / ``VOUT-``
     pins); a relay, switch, multiplexer or transformer ``COM`` is a common, not a return. A
@@ -121,9 +160,7 @@ def ground_evidence_nets(nets: dict[str, dict], comp_lookup: dict[str, dict],
     for name, info in nets.items():
         pins = info.get("pins", [])
         if (not is_power_net_name(name)
-                and any(p["component"] not in shared_refs
-                        and _is_ground_symbol_pin(p, comp_lookup.get(p["component"]) or {})
-                        for p in pins)
+                and _carries_ground_symbol(pins, comp_lookup, shared_refs)
                 and (info.get("labels") or any(
                     (comp_lookup.get(p["component"]) or {}).get("type") not in _SYMBOL_TYPES
                     for p in pins))):
@@ -359,7 +396,7 @@ def _carries_board_ground_symbol(ctx: AnalysisContext, info: dict, shared_refs: 
         if p["component"] in shared_refs:
             continue
         comp = ctx.comp_lookup.get(p["component"]) or {}
-        if _is_ground_symbol_pin(p, comp) and not is_vss_name(str(comp.get("value") or "")):
+        if _is_ground_symbol_pin(p, comp) and not is_vss_name(_power_symbol_names(comp)[0]):
             return True
     return False
 
