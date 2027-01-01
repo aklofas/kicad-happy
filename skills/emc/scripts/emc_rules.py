@@ -16,6 +16,7 @@ Zero external dependencies beyond Python 3.10+ stdlib.
 
 import math
 import re
+from functools import lru_cache
 from typing import List, Dict, Optional
 
 from emc_formulas import (
@@ -208,30 +209,129 @@ def _touch_nets(pcb: Dict) -> set:
     return nets
 
 
-def _is_clock_net(name: str) -> bool:
-    """Heuristic: is this net name likely a clock signal?"""
-    if not name:
-        return False
-    low = name.lower()
-    clock_patterns = ('clk', 'clock', 'xtal', 'osc', 'mclk', 'bclk',
-                      'sclk', 'pclk', 'hclk', 'fclk', 'lrclk', 'sck',
-                      'hse', 'lse', 'xin', 'xout', 'clkin', 'clkout')
-    for p in clock_patterns:
-        if p in low:
+# A net KiCad names after a pin: Net-(U1-PB3/SCK-Pad4) gives the part, then the pin's function.
+_PIN_NET = re.compile(r'(?:Net|unconnected)-\((?P<part>.+?\d[A-Z]?|[^-]+)-(?P<pin>.+)\)(?:_\d+)?$')
+_CLOCK_WORD = re.compile(r'\w*(?:clk|clock|xtal|extal)|^sck|^\w*sck$|^osc|^\w*osc[io]?$|^[hl]se(?=i|o|in|out|$)'
+                         r'|^(?:d|[lh]f?|rtc)?x(?:in|out)$')
+_BUS_WORD = re.compile(r'^usb|^(?!v|reg|dec|gnd|stat).*usb(?:d[pmn]?)?$|hdmi|^eth|rgmii|sgmii|pcie|^(?:lp|g)?ddr'
+                       r'|sdram|lvds|mipi|sata')
+# A control, status or supply line of a clock or a fast bus is slow, whatever bus it names.
+_SLOW_WORD = re.compile(r'^n?(?:en|ena|enable|oe|dis|disable|id|det|detect|sense|sel|select|req|rst|reset|int|intr'
+                        r'|irq|pg|oc|flt|fault|boot|wake|perst|led\w*)[nbl]?$|vdd|vss|gnd|pwr|power|vref')
+_SLOW_BUS_WORD = re.compile(r'^(?:sda|scl|cec|hpd|hotplug|mdio|mdc|cc|sbu|rts|cts|dtr|dsr|dcd|sh|shell|shield)$'
+                            r'|vcc|vbus|vconn')
+_BUS_SUPPLY = re.compile(r'(?i)(?:usb|hdmi|eth|pcie|ddr|mipi|lvds|sata)\w?[_\-. ]*\+?\d+v\d*$')
+# A clock at a named level (3V3_JOY1_CLK, PWR_SPI_CLK) reads as a rail; 3V3_CLK is the clock's supply.
+_LEVEL_CLOCK = re.compile(r'(?i)\+?(?:\d+v\d*|pwr|power)_\w*[a-z]\w*_(?:\w*clk|sck|clock)$')
+_USB_DATA_PAIR = re.compile(r'(?i)(?:^|[_.\-])d[+-]$')
+_LVDS_LANE = re.compile(r'(?i)[tr]x(?:in|out)_?\d_?[pn+-]$')  # RxIN0+, TXOUT_1_N
+
+# Lines whose sheet or part, not their own name, names the bus or clock (/USB/D+, /DDR/DQ0, /Clock/OUT0):
+# only a name shaped like a line of that kind counts.
+_PAIR_LINE = re.compile(r"""(?xi)
+    (?<!v)[a-z0-9]_?[+-]$ | [_.][pnm]$
+  | (?:^|[_.\-]) (?:u|h|ss|q)? (?:d|[tr][xd]|trx|trxd|trd|tr|mdi|pe[tr]|tp(?:in|out)) \d*_?[pnm]\d*[ab]?
+    (?:_[a-z]{1,4})?$                                     # D1P, TXP_C, SSTXM_C, TPOUTN
+""")
+_BUS_LINE = re.compile(r"""(?xi) (?:^|[_.\-]) (?:
+    s?[ul]?dqs[pn]?_?\d*[pn]? | (?:sd?)?d?dq[sm]?\d* | [ul]?dm\d* | dmi\d* | data\d+ | (?:dram|mem|m)_?addr\d+
+  | (?:sd?)? (?:d|a|ba|bs|ca)\d* | (?:sd?n?)?(?:cs|we|ras|cas|odt|cke?)[#]?\d*(?:_?[bpn])? | sdne\d* | nb[ls]\d
+  | sd(?:io|mmc)?\d?[_\-]?(?:d|dat|data|cmd)\d*            # SD card
+  | [tr]xd?\d* | [tr]xc | [tr]x_?ctl | tx_?en | crs(?:_?dv)? | rx_?(?:dv|er)     # Ethernet MAC to PHY
+  | ulpi_(?:dir|nxt|stp) | [tr]x_datak\d* | x[io] | ref_?ck | \d+mhz(?:_\d+v\d*)?
+  )(?:_[rt])?$                                          # TX_D0_R: behind its series resistor
+""")
+_CLOCK_LINE = re.compile(r"""(?xi)
+    (?:^|_) (?:out|ref_?(?:in|out)|sfout[ab]?) (?=_|\d|$)
+  | (?:^|_) (?:\w?ck\d* | \w*crystal(?:in|out)? | \w*ref(?:_[ab])? | x[abio])$
+  | (?:^|[a-z._]) \d+m$ | \d\s*mhz$                       # C16M, 25.175 MHz
+""")
+# A pin label drawn with a bare slash (SCK/CFG2) reads as a path; no sheet is called SCK or MCLK.
+_CLOCK_SEGMENT = re.compile(r'(?i)(?:^|/)(?:\w+_)?(?:sck|[smbp]clk[a-z]?|lrclk)\d*/$')
+_UNNAMED_PIN = re.compile(r'(?i)(?:Pin_?)?\d*$')
+
+
+def _words(text: str) -> list:
+    """Lower-case letter runs of *text* in order, split at a camelCase step (cLK is one word)."""
+    if re.fullmatch(r'[a-z][A-Z]+', text):
+        return [text.lower()]
+    return [w.lower() for w in re.findall(r'[A-Z]*[a-z]+|[A-Z]+', text)]
+
+
+def _net_name_parts(name: str) -> tuple:
+    """(own names, sheet path, part) of a net. The own names are the alternatives in its
+    label (PB3/SCK, PB3(SCK)) or, for a net KiCad named after a pin (Net-(U1-PB3/SCK)), in the pin's function."""
+    leaf = net_leaf(name)
+    own, part = unescape_string(leaf), ''
+    m = _PIN_NET.search(own)
+    if m:
+        own = re.sub(r'(?:^|-)Pad(?:[A-Z]{0,2}\d+)?$', '', m['pin']).removeprefix('Pad')  # Pad3 says nothing, PadSCK does
+        part = m['part']
+    own = re.sub(r'_\{(\w)\}', r'_\1', re.sub(r'~\{([^{}]*)\}', r'\1', own))  # ~{CS}, TX_{D}+
+    return re.split(r'[/()]', own), name[:len(name) - len(leaf)], part
+
+
+def _is_clock_label(own: str) -> bool:
+    """A clock word that no control or supply word follows (SWCLK, LED_CLK; not CLK_EN, CLKREQ, OSCVDD).
+    BOOT0 or LED after it is the pin's other function (SWCLK_BOOT0) or the clock's load (CLK_LED)."""
+    own = re.sub(r'(?<![A-Za-z])n(?=[A-Z])', '', own)  # CLK_nREQ
+    words = _words(re.sub(r'(?i)_boot\d+$', '', own))
+    for i, word in enumerate(words):
+        rest = words[i + 1:]
+        while rest and rest[0].startswith('led') and re.search(r'cl(?:oc)?k$|sck$', word):
+            rest.pop(0)
+        after = rest[0] if rest else ''
+        m = _CLOCK_WORD.search(word)
+        if m and not any(map(_SLOW_WORD.search, (word[m.end():], after))) and 'vcc' not in word:
             return True
     return False
 
 
+def _is_slow_bus_label(own: str) -> bool:
+    """A supply, control, status or I2C line by a word of its name (USB_EN, HDMI_SCL, ETH_LED1)."""
+    if _USB_DATA_PAIR.search(own):
+        return False  # USB_PWR_D+: the data pair of the power port
+    words = _words(own)
+    if {'tx', 'rx'} & set(words):
+        words = [w for w in words if w != 'en']  # TX_EN is a data-rate line of an Ethernet PHY
+    words += [x.sub('', w) for w in words for x in (_BUS_WORD, _CLOCK_WORD)]
+    return any(_SLOW_WORD.search(w) or _SLOW_BUS_WORD.search(w) for w in words) or bool(_BUS_SUPPLY.search(own))
+
+
+@lru_cache(maxsize=None)  # asked once per track segment
+def _is_clock_net(name: str) -> bool:
+    """Heuristic: is this net name likely a clock signal? The net's own name decides; a clock
+    sheet or oscillator part counts only for a line shaped like a clock output."""
+    if not name:
+        return False
+    owns, path, part = _net_name_parts(name)
+    if _is_power_or_ground(name):
+        return bool(_LEVEL_CLOCK.match(owns[0]))
+    if any(map(_is_clock_label, owns)) or _CLOCK_SEGMENT.search(path):
+        return True
+    if any(_SLOW_WORD.search(w) or 'vcc' in w for o in owns for w in _words(o)):
+        return False
+    if _is_clock_label(part):
+        return bool(re.match(r'(?i)x?osc|xtal', part) or _UNNAMED_PIN.fullmatch(owns[-1]))
+    return _is_clock_label(path) and any(_PAIR_LINE.search(o) or _CLOCK_LINE.search(o) for o in owns)
+
+
+@lru_cache(maxsize=None)
 def _is_high_speed_net(name: str) -> bool:
-    """Heuristic: is this net likely high-speed (>10 MHz edge rates)?"""
+    """Heuristic: is this net likely high-speed (>10 MHz edge rates)? As in _is_clock_net, a bus
+    sheet or connector counts only for a line shaped like the bus's data lines."""
     if _is_clock_net(name):
         return True
-    low = name.lower()
-    hs_patterns = ('usb', 'hdmi', 'eth', 'rgmii', 'sgmii', 'pcie',
-                   'ddr', 'sdram', 'lvds', 'mipi', 'sata')
-    for p in hs_patterns:
-        if p in low:
-            return True
+    if not name:
+        return False
+    owns, path, part = _net_name_parts(name)
+    if _is_power_or_ground(name) and not any(map(_USB_DATA_PAIR.search, owns)):
+        return False
+    owns = [o for o in owns if not _is_slow_bus_label(o)]
+    if any(_LVDS_LANE.search(o) or any(map(_BUS_WORD.search, _words(o))) for o in owns):
+        return True
+    if 'usb' in part.lower() or any(map(_BUS_WORD.search, _words(path) + _words(part))):
+        return any(_PAIR_LINE.search(o) or _BUS_LINE.search(o) or (part and _UNNAMED_PIN.fullmatch(o)) for o in owns)
     return False
 
 

@@ -2,6 +2,18 @@
 
 Quantitative design rules used by the EMC analyzer. Each rule has a threshold, rationale, and authoritative source. All formulas and values verified against external references (April 2026).
 
+## Clock and High-Speed Nets
+
+GP-001, CK-001 to CK-003, BE-001, RP-001 and XT-001 grade or select nets by class. The analyzer has no frequencies for a net; it goes by the name.
+
+- **Clock:** the net's own name, without its sheet path, holds a clock word: `CLK`, `CLOCK`, `SCK`, `XTAL`, `OSC`, `HSE`, `LSE`, `XIN` or `XOUT`, alone or as the end or start of a longer word where that is usual (`SWCLK`, `MCLK2`, `OSC32_IN`). `PULSE`, `HSENSE` and `MIXOUT` hold none. Every clock net is also high-speed.
+- **High-speed:** the net's own name holds `USB`, `HDMI`, `ETH`, `RGMII`, `SGMII`, `PCIE`, `DDR`, `SDRAM`, `LVDS`, `MIPI` or `SATA` as a word or the start of one. `ADDR0` does not hold `DDR`. Numbered LVDS lanes such as `RXIN_0_P` count too.
+- **Slow lines of a clock or a bus:** control, status and supply lines are not in the class, when the name says so by a usual short word such as `EN`, `RST`, `SEL`, `REQ`, `INT`, `ID`, `LED` or `PWR`. Other spellings are not known: `USB_REQUEST` and `DDR_VTT` stay high-speed.
+  - *Bus:* such a word makes a bus name slow (`USB_ID`, `DDR3_RESET`), unless the name is also a clock (`CLK_USB_EN`). So do the slow side lines of a bus (`HDMI_SCL`, `USB_CC1`, `ETH_MDC`). `USB_PWR_D+` and `ETH_TX_EN` stay high-speed.
+  - *Clock:* such a word counts directly behind the clock word (`CLK_EN`, `PCIE_CLKREQ#`), not in front of it (`RST_CLK` is a clock). `SWCLK_BOOT0`, a pin with two functions, stays a clock. `3V3CLK`, `PWR_CLK` and `VCC_CLK` are read as supplies; `PWR_SPI_CLK` is a clock. `CLK_LED` is taken as the clock of a display or LED driver, also where it is an indicator's net.
+- **Named only by the sheet or part:** in `/USB/D+`, `/DDR/DQ0` or `/Clock/OUT0` the net's own name does not say what it is. The sheet name, or the part in a name such as `Net-(USB1-Pad2)`, then counts only when the own name is shaped like a line of that kind: one side of a pair, a data, address, strobe or command line, a MAC-to-PHY line, a clock output or a frequency. `/Ethernet, GPIO, SDCARD/nRPIBOOT` and `/usb/power/TDO` are slow.
+- **Limits:** a clock or fast line with a name that says neither is not found, even on a clock sheet (`/MCU - Oscillator/PA00`). A slow net with a clock-like name, such as `RST_CLK`, is still taken as a clock.
+
 ## Ground Plane Integrity
 
 ### GP-001: Signal crossing ground plane void
@@ -11,7 +23,7 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 - **Virtual ground:** A net named as a mid-rail (`VGND`, `HP_VGND`, `VGND1`, `Virtual_Ground`) is a signal by name. Its pour is a reference plane, like a ground or supply pour, when the name ends in `GND` or `GROUND`, with or without a number, the zone is filled and a fitted capacitor with two nets joins the net to a ground or a supply. The PCB analyzer then leaves the net out of the coverage check, and GP-002, GP-003, GP-004, CK-004, VS-001, SU-001, DP-003, BE-001, BE-002, RP-001 and ES-002 treat its copper as ground. The capacitor's value and the size of the pour are not judged. Without such a capacitor, or without a pour, the net is checked as a signal.
   - *Other side of the capacitor:* a name the PCB analyzer reads as a ground or a rail, such as `GND`, `AGND`, `+5V`, `VCC`, `VEE`, `VIN`, `VBUS` or `VBAT`. The further supplies under "Skipped nets" (`V_IN`, `VUSB`, `V_BAT`, `VBUS1` and the like) and the earth names do not count, so a pour bypassed only to one of them is no plane, and GP-002 is reported when the board has no other ground zone.
   - *Rail list:* a PCB analysis run with `--schematic` or `--power-rails` also takes the nets of that list as rails. In its coverage check a listed virtual ground is a rail: its filled pour is a reference plane with or without a capacitor, and the net is not checked. A listed net also counts there as the other side of the capacitor. The EMC rules above do not see the list and go by the names and the capacitor alone, so GP-002 can be reported beside full coverage.
-- **Plane split crossing:** Separately, a high-speed or clock net whose reference plane changes from one plane net to another (for example `+3V3` to `+5V`) is reported at error severity. A plane net counts only where it holds over about 2 mm of trace, so a pad-sized island is not a split. No finding when a populated capacitor (not DNP) joining the two plane nets sits within 5 mm of the crossing or of either plane sample bounding it; a J or P reference on a capacitor footprint is not a capacitor. The high-speed test matches the net's own name, not its sheet path. Data source: the PCB analyzer's `reference_plane_changes` key (`--full`).
+- **Plane split crossing:** Separately, a high-speed or clock net whose reference plane changes from one plane net to another (for example `+3V3` to `+5V`) is reported at error severity. A plane net counts only where it holds over about 2 mm of trace, so a pad-sized island is not a split. No finding when a populated capacitor (not DNP) joining the two plane nets sits within 5 mm of the crossing or of either plane sample bounding it; a J or P reference on a capacitor footprint is not a capacitor. The sheet path is not used here, so `/USB/D+` is not reported. Data source: the PCB analyzer's `reference_plane_changes` key (`--full`).
 - **Rationale:** Return current must detour around the gap, creating a large loop antenna. Even "slow" signals have fast edge rates (SPI at 10 MHz has ~10 ns edges = 35 MHz bandwidth).
 - **Source:** Hubing, T.H. "Common PCB Layout Mistakes that Cause EMC Compliance Failures." AltiumLive 2022 Keynote. Identified as the #1 PCB layout cause of EMC failures.
 - **Fix:** Route signal around the gap, or fill the void. If a split is intentional, bridge it with a capacitor.
@@ -105,6 +117,7 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 
 ### CK-001: Clock on outer layer
 - **Severity:** warning
+- **Nets:** CK-001 to CK-003 judge the clock nets described under "Clock and High-Speed Nets".
 - **Threshold:** >50% of clock routing on F.Cu/B.Cu when an inner copper layer is not a reference plane (see SU-001), so stripline routing is available
 - **Rationale:** Outer-layer microstrip radiates more than inner-layer stripline. Stripline is shielded by reference planes above and below.
 - **Source:** Armstrong, K. "PCB Design Techniques for Lowest-Cost EMC Compliance." Part 5 — routing discipline and stripline preference for clocks.
@@ -115,7 +128,7 @@ Quantitative design rules used by the EMC analyzer. Each rule has a threshold, r
 - **Source:** Johnson, H. *High-Speed Digital Design*, Ch. 1 — longer traces are more effective antennas.
 
 ### CK-003: Clock routed near connector
-- **Severity:** warning
+- **Severity:** warning; the list stops after 11 records
 - **Threshold:** Clock net trace segment within 10mm of an external connector
 - **Rationale:** Clock harmonics can couple to attached cables via proximity, increasing radiated emissions. Clock traces near connector apertures create efficient radiators.
 - **Fix:** Route clock traces away from connectors. Use ground guard traces if routing is constrained.

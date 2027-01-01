@@ -1,5 +1,5 @@
 """EMC net classes: a supply label (VUSB, V_IN, VBUS1) and earth are not signals in the EMC rules;
-a virtual ground is one, unless its pour is a reference plane."""
+a virtual ground is one, unless its pour is a reference plane; clock and high-speed nets by their own names."""
 import sys, unittest
 from pathlib import Path
 
@@ -8,8 +8,9 @@ sys.path.insert(0, str(ROOT / "skills" / "kicad" / "scripts"))
 sys.path.insert(0, str(ROOT / "skills" / "emc" / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from emc_rules import (_ground_fill_layers, _ground_via_positions, _is_power_or_ground,  # noqa: E402
-                       _reference_plane_layers, check_connector_filtering, check_connector_ground_pins,
+from emc_rules import (_ground_fill_layers, _ground_via_positions, _is_clock_net,  # noqa: E402
+                       _is_high_speed_net, _is_power_or_ground, _reference_plane_layers, _split_crossing_findings,
+                       check_clock_near_connector, check_connector_filtering, check_connector_ground_pins,
                        check_crosstalk_3h_rule, check_crystal_guard_ring, check_esd_protection_path,
                        check_ground_pour_ring, check_ground_zone_coverage, check_layer_transition_stitching,
                        check_return_path_coverage, check_trace_near_board_edge, check_via_stitching,
@@ -275,6 +276,115 @@ class VirtualGroundBoard(unittest.TestCase):
         text = self.text("SIG2")
         self.assertEqual(coverage(text), 0.0)
         self.assertEqual({e["net"] for e in analyze(text)["return_path_continuity"]}, {"SIG", "VGND"})
+
+
+# The net's own name decides; a sheet or part name only backs up a name shaped like one of its lines.
+CLOCKS = ["CLK", "SWCLK", "SPI_SCK", "LED_CLK", "cLK", "SWCLK_BOOT0", "/D13_SCK1_LED1", "/3V3_JOY1_CLK", "/PWR_SPI_CLK",
+          "Net-(U1-PB3{slash}SCK)", "Net-(U1-XIN)", "/SCK/CFG2", "/Clock/OUT0", "OSC32_IN"]
+NOT_CLOCKS = ["OSC_EN", "CLK_EN", "PCIE_CLKREQ#", "PULSE", "FALSE_TRIG", "HSENSE", "MIXOUT", "AUXOUT1", "MAXIN",
+              "/Clock/I2C1.SDA", "VSSOSC", "3V3CLK", "Net-(A1-ROSC_SEL)"]
+FAST = ["USB_D+", "USB_PWR_D+", "HDMI_D0_P", "ETH_TX_EN", "/USB/D+", "/DDR/DQ0", "/DDR3/DRAM_ADDR4", "/DDR3/SDQS0N",
+        "/ETH/TXD1", "/Ethernet, SDCARD/SD_DAT1", "CLK"]
+SLOW = ["ADDR0", "/ADDRESS14", "USB_EN", "ETH_EN", "USBOTG_ID", "USB_CC1", "HDMI_SCL", "HDMI_HPD", "ETH_MDC", "ETH_LED1_N",
+        "USB_BOOT", "DDR3_RESET", "ETH_VCC1V0", "/usb/power/TDO", "/usb/power/LED1", "/USB/VBUS_SENSE"]
+
+
+class ClockAndHighSpeedNames(unittest.TestCase):
+    def check(self, test, expected, *names):
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIs(test(name), expected)
+
+    def test_clocks(self):
+        self.check(_is_clock_net, True, *CLOCKS)
+
+    def test_not_clocks(self):
+        self.check(_is_clock_net, False, *NOT_CLOCKS)
+
+    def test_high_speed(self):
+        self.check(_is_high_speed_net, True, *FAST)
+
+    def test_slow(self):
+        self.check(_is_high_speed_net, False, *SLOW)
+
+        self.check(_is_high_speed_net, False, "PCIE_CLKREQ#", "ETH_CLKREQ_N")
+
+    def test_sheet_that_lists_a_bus_does_not_make_its_slow_lines_fast(self):
+        self.check(_is_high_speed_net, False, "/Ethernet, GPIO, SDCARD/PWR_BUT", "/WT32-ETH01/PWR_ON_LV")
+
+    def test_pin_label_alternatives(self):
+        self.check(_is_clock_net, True, "PB1(SCK)", "Net-(U1-PB3{slash}SCK-Pad4)", "I2C_SCK_VCCA")
+        self.check(_is_clock_net, False, "Net-(U1-PB3{slash}MISO-Pad4)")
+        self.check(_is_high_speed_net, True, "Net-(J_USB1-Pad2)", "Net-(USB1-D+)")
+        self.check(_is_high_speed_net, False, "Net-(USB1-CC1)", "Net-(USB1-SHIELD)")
+
+    def test_clock_of_a_display_or_led_driver(self):
+        self.check(_is_clock_net, True, "CLK_LED", "/LED Driver/SCLK_LED", "sclkLED", "sclkLED-f",
+                   "Net-(U1-13_SCK_LED)", "SCK_LED2")
+        self.check(_is_clock_net, False, "OSC_LED", "XTAL_LED", "USB_LED", "ETH_LED1", "PCIE_CLKREQ_LED", "CLK_EN_LED")
+        self.check(_is_high_speed_net, False, "OSC_LED", "USB_LED", "ETH_LED1", "PCIE_CLKREQ_LED")
+        self.check(_is_clock_net, False, "CLK_LED_EN", "SCLK_LED_OE", "CLK_LED_PWR", "CLK_LED1_EN")
+
+    def test_active_low_request_of_a_clock(self):
+        for test in (_is_clock_net, _is_high_speed_net):
+            self.check(test, False, "PCIE_CLK_nREQ", "/M2 SSD/PCIE_CLK_nREQ", "CLK_nEN", "CLK_nOE",
+                       "unconnected-(Module1B-PCIe_CLK_nREQ-Pad102)")
+        self.check(_is_clock_net, True, "CLK_N", "CLKn", "CLK_n", "PCIE_CLK_n", "nCLK", "CLK_N_R")
+
+    def test_pad_named_by_its_function(self):
+        self.check(_is_clock_net, True, "Net-(XA1-PadSCK)", "Net-(U2-PadCLK)", "unconnected-(M2-GPIO6-PadCLK)")
+        self.check(_is_clock_net, False, "Net-(U1-Pad3)", "Net-(U1-PadA3)", "Net-(XA1-PadMISO)")
+        self.check(_is_high_speed_net, True, "Net-(USB1-PadDP)", "Net-(USB1-PadB6)")
+        self.check(_is_high_speed_net, False, "Net-(U1-Pad3)", "unconnected-(USB1-PadGND)", "unconnected-(USB1-PadVBUS)")
+
+    def test_clock_lines_named_by_their_sheet(self):
+        self.check(_is_clock_net, True, "/Clock/25.175 MHz", "/Clock Generator/BC16M", "/A523 Clocks/DXOUT",
+                   "/Clock/XB", "/Clock/IF_REF")
+        self.check(_is_clock_net, False, "/Clock Display/SDI", "/Clock/CLR", "CLKVCC")
+
+    def test_bus_lines_named_by_their_sheet(self):
+        self.check(_is_high_speed_net, True, "/DDR/DRAM_CAS_B", "/SDRAM/FMC_SDNWE", "/USB3/SSTXP_C", "/USB Hub/TX_{D}+",
+                   "/Ethernet/RX_CTL", "/PCIe Switch/TX_D0_R", "/SDRAM, SD card/SDMMC1_CMD", "/USB/PWR_D+")
+        self.check(_is_high_speed_net, False, "/DDR3 SDRAM/VREF", "/USB/JTAG_TDI", "/Ethernet/MISO", "/USB/OVCUR")
+
+    def test_lvds_lanes(self):
+        self.check(_is_high_speed_net, True, "RXIN_0_P", "/RxIN1+", "TXOUT_3_N")
+        self.check(_is_high_speed_net, False, "RXIN", "TXOUT")
+
+
+class ClassesInTheRules(unittest.TestCase):
+    """The grade or the finding itself goes by the class of the net."""
+    def test_coverage_grade(self):
+        pcb = {"return_path_continuity": [{"net": n, "reference_plane_coverage_pct": 90.0, "total_trace_mm": 30.0}
+                                          for n in ("USB_D+", "USB_EN", "SPI_SCK", "/WT32-ETH01/PWR_ON_LV")]}
+        self.assertEqual({f["nets"][0]: f["severity"] for f in check_return_path_coverage(pcb)},
+                         {"USB_D+": "error", "USB_EN": "warning", "SPI_SCK": "error", "/WT32-ETH01/PWR_ON_LV": "warning"})
+
+    def test_plane_split(self):
+        pcb = {"reference_plane_changes": [{"net": n, "net_a": "+3V3", "net_b": "+5V", "x": 5, "y": 5}
+                                           for n in ("USB_D+", "USB_CC1")]}
+        self.assertEqual([f["nets"] for f in _split_crossing_findings(pcb, set())], [["USB_D+"]])
+
+    def test_layer_change_grade(self):
+        nets = ("/Ethernet, GPIO, SDCARD/nRPIBOOT", "/Ethernet, GPIO, SDCARD/SD_DAT1")
+        pcb = {"layer_transitions": [{"net": n, "copper_layers": ["F.Cu", "B.Cu"], "via_positions": [{"x": 5, "y": 5}]}
+                                     for n in nets],
+               "vias": {"vias": [{"net": 3, "x": 30, "y": 30}]}, "nets": {"3": "GND"}}
+        self.assertEqual([f["severity"] for f in check_layer_transition_stitching(pcb)], ["warning", "error"])
+
+    def test_crosstalk_grade(self):
+        pcb = {"trace_proximity": {"grid_size_mm": 0.5, "proximity_pairs": [
+                   {"net_a": a, "net_b": "OUT1", "layer": "F.Cu", "shared_cells": 40, "approx_coupling_mm": 20.0}
+                   for a in ("SPI_SCK", "PULSE")]},
+               "setup": {"stackup": [{"type": "core", "thickness": 0.2}]}}
+        self.assertEqual({f["nets"][0]: f["severity"] for f in check_crosstalk_3h_rule(pcb)},
+                         {"SPI_SCK": "warning", "PULSE": "info"})
+
+    def test_only_a_clock_near_a_connector_is_reported(self):
+        pcb = {"footprints": [{"reference": "J1", "value": "USB_C", "library": "Connector_USB:USB_C", "x": 0, "y": 0}],
+               "nets": {"1": "SPI_SCK", "2": "CLK_EN"},
+               "tracks": {"segments": [{"net": n, "layer": "F.Cu", "x1": 1, "y1": n, "x2": 4, "y2": n} for n in (1, 2)]}}
+        self.assertEqual([f["nets"] for f in check_clock_near_connector(pcb)], [["SPI_SCK"]])
 
 
 if __name__ == "__main__":
