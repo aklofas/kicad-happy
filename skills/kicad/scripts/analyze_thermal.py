@@ -30,6 +30,7 @@ from envelopes.thermal import ThermalEnvelope  # noqa: E402
 from schema_codec import emit_schema
 from inputs_builder import build_inputs, build_upstream_artifact, build_compat
 from kicad_core.fileio import analysis_dir_for, atomic_write_text, json_load, json_output
+from kicad_core.netquery import build_bridge_facts, build_ref_pins, conductor_of, tie_conductors
 from kicad_core.pdn import on_board_load_mA
 from kicad_core.render import summary_or_title, wrap_lines
 from capability_mode import get_capability_mode_ref, analysis_cache_dir
@@ -245,18 +246,22 @@ def _estimate_all_power_dissipation(schematic: dict) -> tuple:
 
     budget_rails = power_budget.get("rails", {}) if isinstance(power_budget, dict) else {}
     regs_by_ref = {r.get("ref"): r for r in regulators if r.get("ref")}
+    # The budget lists nets joined by net ties as one rail, under the name of one of them.
+    ties = tie_conductors(build_bridge_facts(
+        schematic.get("components") or [], build_ref_pins(schematic.get("nets") or {}), None))
 
     def _rail_load_a(rail: str, seen: frozenset, counted: set) -> float:
         """The rail's power-budget load without its USB host ports. A regulator fed from the
         rail is listed there at a flat per-IC estimate; it draws its own output load instead
-        (through its efficiency, for a switcher). seen holds the rails already on the chain, so a
+        (through its efficiency, for a switcher). seen holds the nets already on the chain, so a
         loop is counted once; counted holds the ICs already charged, so an IC on two rails of one
         tree is charged once."""
         rail_data = budget_rails.get(rail)
         if not isinstance(rail_data, dict):
             return 0.0
         load_ma = on_board_load_mA(rail_data)
-        seen = seen | {rail}
+        conductor = conductor_of(ties, rail)
+        seen = seen.union(conductor)
         fresh = []
         for ic in rail_data.get("ics") or []:
             if ic.get("ref") in counted:
@@ -266,7 +271,7 @@ def _estimate_all_power_dissipation(schematic: dict) -> tuple:
         counted.update(ic.get("ref") for ic in fresh)
         for ic in fresh:
             down = regs_by_ref.get(ic.get("ref"))
-            if (not down or down.get("input_rail") != rail
+            if (not down or down.get("input_rail") not in conductor
                     or down.get("output_rail") in seen):
                 continue
             out_a = _rail_load_a(down.get("output_rail", ""), seen, counted)

@@ -1856,6 +1856,10 @@ _LED_DATA_PINS = {"DIN", "DI", "DOUT", "DO", "SDI", "SDO", "CI", "CO", "CKI", "C
 _NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 
 
+# A regulator's feedback input, which some libraries type as a supply
+_FEEDBACK_PIN = re.compile(r"V?FB\d*")
+
+
 def _names_an_led(*texts: str) -> bool:
     words = {w.upper() for t in texts for w in _NAME_WORD.findall(t or "")}
     return bool(words & {"LED", "LEDS", "ARGB"}) or any(w.startswith("RGB") for w in words)
@@ -1868,6 +1872,7 @@ def analyze_power_budget(ctx: AnalysisContext,
 
     Identifies each rail's regulator and max current, counts ICs per rail with
     rough current estimation by type, and estimates thermal dissipation for LDOs.
+    Nets joined by net ties are one rail; one tied to ground is none.
     """
     components = ctx.components
     nets = ctx.nets
@@ -1875,7 +1880,9 @@ def analyze_power_budget(ctx: AnalysisContext,
     comp_lookup = ctx.comp_lookup
     ref_pins = ctx.ref_pins
     is_power_net = ctx.is_power_net
-    is_ground = ctx.is_ground
+
+    def is_ground(net: str | None) -> bool:
+        return bool(net) and any(ctx.is_ground(n) for n in ctx.conductor(net))
 
     # Rough current estimates by IC type keywords (mA)
     ic_current_estimates = {
@@ -1911,8 +1918,25 @@ def analyze_power_budget(ctx: AnalysisContext,
     # Rails of interest: power-named nets, plus regulator output rails.
     candidate_rails = {n for n in nets if is_power_net(n) and not is_ground(n)} | reg_rails
 
-    # A fuse passes its rail through: loads on its unnamed far side draw from the rail.
+    def supply_pins(net: str) -> int:
+        return sum(p.get("pin_type") == "power_in" and not p["component"].startswith("#")
+                   for p in nets.get(net, {}).get("pins", []))
+
+    # Nets joined by net ties share one row, named after a regulator's output, else the net whose
+    # name carries a voltage, else the one with the most supply pins. Every further regulator's
+    # output keeps its own row, with the loads on that net. Equal outputs go by the regulator's
+    # reference, so that net names do not decide.
     fed_through: dict[str, str] = {}
+    for group in sorted({ctx.conductor(n) for n in candidate_rails if n in ctx.ties}):
+        members = [n for n in group if not ctx.rail_ignored(n) and not is_ground(n) and not is_earth_name(n)]
+        row = min((n for n in members if n in candidate_rails), default=None, key=lambda n: (
+            n not in reg_by_rail, _estimate_rail_voltage(n) is None, -supply_pins(n),
+            reg_by_rail.get(n, {}).get("ref", ""), n))
+        if row:
+            fed_through.update({n: row for n in members if n != row and n not in reg_by_rail})
+            candidate_rails.update(members)
+
+    # A fuse passes its rail through: loads on its unnamed far side draw from the rail.
     for comp in components:
         if comp["type"] != "fuse":
             continue
@@ -1920,10 +1944,13 @@ def analyze_power_budget(ctx: AnalysisContext,
         for a, b in ((fn1, fn2), (fn2, fn1)):
             if (a in candidate_rails and not is_ground(a) and b
                     and b not in candidate_rails and not is_ground(b)):
-                fed_through.setdefault(b, a)
+                for n in ctx.conductor(b):
+                    if not (is_earth_name(n) or n in candidate_rails or n != b and ctx.rail_ignored(n)):
+                        fed_through.setdefault(n, fed_through.get(a, a))
 
     # Build power domain mapping: rail -> list of ICs
     rail_ics: dict[str, list[dict]] = {}
+    supply_pin_nets: dict[str, list[str]] = {}
     for comp in components:
         if comp["type"] != "ic" or not is_fitted(comp):
             continue
@@ -1940,6 +1967,8 @@ def analyze_power_budget(ctx: AnalysisContext,
                 if pin:
                     ptype = pin.get("pin_type", "")
                     pname = pin.get("pin_name", "").upper()
+                    if net_name in ctx.ties and _FEEDBACK_PIN.fullmatch(pname):
+                        continue    # senses the rail across the tie
                     if ptype == "power_in" or pname in (
                         "VCC", "VDD", "AVCC", "AVDD", "VDDIO", "DVDD",
                         "VIN", "VCCA", "VCCB", "VDDQ", "VBUS"
@@ -1961,16 +1990,28 @@ def analyze_power_budget(ctx: AnalysisContext,
                             est_ma = _ESD_ARRAY_LEAKAGE_MA
                         ic_entry["estimated_mA"] = est_ma
                         rail_ics.setdefault(fed_through.get(net_name, net_name), []).append(ic_entry)
+                        supply_pin_nets.setdefault(ref, []).append(net_name)
 
-    # Deduplicate ICs per rail (an IC may have multiple power pins on same rail)
-    for rail in rail_ics:
-        seen_refs = set()
-        deduped = []
-        for ic in rail_ics[rail]:
-            if ic["ref"] not in seen_refs:
-                seen_refs.add(ic["ref"])
-                deduped.append(ic)
-        rail_ics[rail] = deduped
+    def row_rank(ref: str, rail: str) -> tuple:
+        pins = supply_pin_nets[ref].count(rail) if rail in reg_by_rail else 0
+        return -pins, reg_by_rail.get(rail, {}).get("ref", ""), rail
+
+    # Deduplicate ICs: one entry per rail (an IC may have multiple power pins on same rail), and
+    # one per conductor when it has a row per regulator. There an IC is listed at the regulator
+    # output its own pins are on, at the one with more of them when it is on two.
+    listed: dict[tuple, str] = {}
+    for rail, ics in rail_ics.items():
+        if ctx.rail_ignored(rail):
+            continue
+        for ic in ics:
+            key = (ic["ref"], ctx.conductor(rail))
+            listed[key] = min(rail, listed.get(key, rail), key=lambda n: row_rank(ic["ref"], n))
+    for rail, ics in rail_ics.items():
+        first: dict[str, dict] = {}
+        for ic in ics:
+            if listed.get((ic["ref"], ctx.conductor(rail))) == rail:
+                first.setdefault(ic["ref"], ic)
+        rail_ics[rail] = list(first.values())
 
     # Resistor net index (built once): net -> [resistor refs with a pin
     # there]. Used below so an LED one hop behind a series resistor
@@ -2083,7 +2124,7 @@ def analyze_power_budget(ctx: AnalysisContext,
                 rn1, rn2 = resistor_nets[rref]
                 other_net = rn2 if rn1 == n else rn1
                 if other_net and other_net in candidate_rails and not is_ground(other_net):
-                    reachable_via.setdefault(other_net, []).append((rref, n))
+                    reachable_via.setdefault(fed_through.get(other_net, other_net), []).append((rref, n))
         if reachable_via:
             rail = sorted(reachable_via)[0]
             rail_other.setdefault(rail, []).append(
