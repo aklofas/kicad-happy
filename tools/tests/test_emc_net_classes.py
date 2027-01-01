@@ -131,6 +131,10 @@ class VirtualGroundPlane(unittest.TestCase):
         self.assertEqual(self.planes(cap()), {"VGND"})
         self.assertEqual(self.planes(cap(nets=("+9V", "VGND"))), {"VGND"})
         self.assertEqual(self.planes(cap(nets=("SYSRAIL", "VGND")), rails={"SYSRAIL"}), {"VGND"})
+        for name in ("Earth", "/CHASSIS"):
+            for rails in (None, {name}):
+                with self.subTest(earth=name, rails=rails):
+                    self.assertEqual(self.planes(cap(nets=(name, "VGND")), rails=rails), {"VGND"})
 
     def test_other_spellings(self):
         for name in ("Vgnd", "/HP_VGND", "VGND1", "Virtual_Ground"):
@@ -285,20 +289,27 @@ class VirtualGroundBoard(unittest.TestCase):
         cap_ = ('(footprint "Capacitor_SMD:C_0603" (layer "F.Cu") (at 30 30) (attr smd)\n'
                 '(property "Reference" "C1" (at 0 0) (layer "F.SilkS"))\n(property "Value" "100n" (at 0 0) (layer "F.Fab"))\n'
                 f'(pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu") (net 7 "VGND"))\n'
-                f'(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net {2 if other == "GND" else 3} "{other}")))\n')
+                f'(pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net {dict(GND=2, SIG2=3, Earth=8)[other]} "{other}")))\n')
         track = '(segment (start 30 40) (end 45 40) (width 0.2) (layer "F.Cu") (net 7))\n'
         plane = zone("GND", "B.Cu").replace('(net 2) (net_name "GND")', '(net 7) (net_name "VGND")')
-        return board(cap_ + track + plane).replace('(net 6 "+5V")\n', '(net 6 "+5V")\n(net 7 "VGND")\n')
+        return board(cap_ + track + plane).replace('(net 6 "+5V")\n', '(net 6 "+5V")\n(net 7 "VGND")\n(net 8 "Earth")\n')
+
+    def plane_findings(self, out):
+        return [f["rule_id"] for f in check_return_path_coverage(out) + check_ground_zone_coverage(out)]
 
     def test_bypassed_pour_is_the_reference_plane(self):
-        out = analyze(self.text())
-        self.assertEqual(out["return_path_continuity"], [])
-        self.assertNotIn("GP-002", [f["rule_id"] for f in check_ground_zone_coverage(out)])
+        for other in ("GND", "Earth"):
+            with self.subTest(other=other):
+                out = analyze(self.text(other))
+                self.assertEqual(out["return_path_continuity"], [])
+                self.assertEqual(self.plane_findings(out), [])
 
     def test_pour_without_bypass_is_not(self):
         text = self.text("SIG2")
         self.assertEqual(coverage(text), 0.0)
-        self.assertEqual({e["net"] for e in analyze(text)["return_path_continuity"]}, {"SIG", "VGND"})
+        out = analyze(text)
+        self.assertEqual({e["net"] for e in out["return_path_continuity"]}, {"SIG", "VGND"})
+        self.assertEqual(set(self.plane_findings(out)), {"GP-001", "GP-002"})
 
 
 # The net's own name decides; a sheet or part name only backs up a name shaped like one of its lines.

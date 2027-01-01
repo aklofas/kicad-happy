@@ -28,7 +28,7 @@ def board_pin_signals(footprints: list[dict], power_rails: set[str] | None = Non
 def virtual_ground_planes(zones: list[dict] | None, footprints: list[dict] | None,
                           power_rails: set[str] | None = None) -> frozenset[str]:
     """Virtual-ground nets (VGND) whose pour is a reference plane: it is filled, and a fitted
-    capacitor joins the net to a ground or a supply, so it carries return current as a
+    capacitor joins the net to a ground, a supply or earth, so it carries return current as a
     supply plane does. Without the capacitor it is a bias voltage at whatever impedance its
     divider or amplifier has. So is a net named after something else at the virtual ground
     (VGND_V+, the input of its buffer; Virtual_Switch), capacitor or not. *footprints* are
@@ -44,7 +44,7 @@ def virtual_ground_planes(zones: list[dict] | None, footprints: list[dict] | Non
         if (len(nets) == 2 and joined and is_fitted(fp)
                 and classify_component(fp.get("reference") or "", fp.get("library") or "",
                                        fp.get("value") or "") == "capacitor"
-                and any(is_ground_name(n, power_rails) or is_power_net_name(n, power_rails)
+                and any(is_ground_name(n, power_rails) or is_earth_name(n) or is_power_net_name(n, power_rails)
                         for n in nets - joined)):
             planes |= joined
     return frozenset(planes)
