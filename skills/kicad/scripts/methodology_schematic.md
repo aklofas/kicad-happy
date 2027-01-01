@@ -445,13 +445,15 @@ Detectors share one netlist query method and one helper function:
 4. Classify filter type based on grounding:
    - Capacitor's other pin to ground → **low-pass** (most common: decoupling + series R)
    - Resistor's other pin to ground → **high-pass**
-   - Neither to ground → **RC-network** (coupling, etc.)
+   - Neither to ground → **RC-network** (coupling, etc.). Its input is the resistor's far end when the capacitor goes to a supply rail (the shared net instead, when that resistor leads to a gate, a base or only IC inputs and a non-capacitor part also joins the shared net), else the one far end (not a rail) that an IC output drives, else the shared net. Inside the loop of the amplifier that drives it: the shared net, when the other part goes to the same amplifier's + input and a further part joins the shared net (Sallen-Key); the other part's far end, when an input of that amplifier is one more R or C away on a net with no other IC pin (Sallen-Key source resistor, multiple feedback). An amplifier is one placed symbol unit with one output; in a package drawn as one unit with several outputs the first case takes any + input of the package and the second does not apply
 
 **Rejection filters**:
 - Shared net only is ground → would match every R near every C
 - Resistor already in a voltage divider → false positive (VD output + cap)
 - Shared net has >6 pins → bus, not filter node
 - R < 10Ω → likely series termination, not filter
+- An IC output drives the shared net → R and C are two loads on it (two cases with a capacitor to ground stay: a pull-up to a rail, as on a reset or open-drain line, and a resistor from another IC's output to a net of at most 6 pins with only `output`-typed IC outputs)
+- Capacitor from an amplifier's output to its own inverting input → feedback, not filter
 
 **Cutoff frequency**: `f = 1 / (2π × R × C)`
 

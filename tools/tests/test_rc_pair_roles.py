@@ -1,7 +1,9 @@
 # tools/tests/test_rc_pair_roles.py
 """Which resistors and capacitors that share a node are an RC filter. A resistor of a divider,
 any link of a series chain included, is not a filter's resistor. Capacitors on one node add up
-only when they also share the far net; all grounds count as one."""
+only when they also share the far net; all grounds count as one. A node that an IC output
+drives and a capacitor in an amplifier's feedback path make no filter, and the input of an RC
+network is its driven end."""
 import sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "kicad" / "scripts"))
@@ -13,9 +15,9 @@ import signal_detectors as sd  # noqa: E402
 _LIB = {"resistor": "Device:R", "capacitor": "Device:C"}
 
 
-def _ctx(parts, pins=(), rails=("+5V",)):
+def _ctx(parts, pins=(), rails=("+5V",), units=None):
     """Two-pin *parts* [(ref, type, value, net1, net2)] and other *pins*
-    [(ref, type, pin, name, net, pin_type)]."""
+    [(ref, type, pin, name, net, pin_type)]. *units* {ref: [pin numbers of each placed unit]}."""
     comps, nets = [], {}
 
     def add(ref, pin, name, net, kind):
@@ -29,11 +31,16 @@ def _ctx(parts, pins=(), rails=("+5V",)):
         add(ref, "2", "", n2, "passive")
     for ref in dict.fromkeys(p[0] for p in pins):
         own = [p for p in pins if p[0] == ref]
-        comps.append({"reference": ref, "lib_id": f"Lib:{ref}", "value": ref, "type": own[0][1], "footprint": "",
-                      "pins": [{"number": p[2], "name": p[3]} for p in own]})
+        for unit, numbers in enumerate((units or {}).get(ref) or [[p[2] for p in own]], 1):
+            comps.append({"reference": ref, "lib_id": f"Lib:{ref}", "value": ref, "type": own[0][1], "footprint": "",
+                          "unit": unit, "pins": [{"number": p[2], "name": p[3], "type": p[5]} for p in own if p[2] in numbers]})
         for _, _, pin, name, net, kind in own:
             add(ref, pin, name, net, kind)
     return build_analysis_context(comps, nets, {}, known_power_rails=set(rails))
+
+
+def _out(net, ref="U1", name="OUT", pin="1", kind="output"):
+    return (ref, "ic", pin, name, net, kind)
 
 
 def _in(net, ref="U2", name="IN", pin="1"):
@@ -141,6 +148,184 @@ class MergedCaps(unittest.TestCase):
                     _r("R3", "1k", "SIG2", "NODE2"), _r("R4", "1k", "SIG2", "NODE2"), _c("C3", "1u", "NODE2", "GND")])
         got = [(f["components"], f["provenance"]["claimed_components"]) for f in _rc(ctx)]
         self.assertEqual(got, [(["R1", "R2", "C1", "C2"],) * 2, (["R3", "R4", "C3"],) * 2])
+
+
+class DrivenNode(unittest.TestCase):
+    R_IN = _r("R1", "10k", "SIG", "NODE")
+    C_GND = _c("C1", "100n", "NODE", "GND")
+
+    def test_resistor_from_an_output_is_a_filter(self):
+        self.assertEqual(_pairs(_ctx([self.R_IN, self.C_GND], [_out("SIG"), _in("NODE")])), [("R1", "C1")])
+
+    def test_output_on_the_node_drives_both_parts(self):
+        for kind in ("output", "power_out", "output+no_connect"):
+            with self.subTest(pin_type=kind):
+                self.assertEqual(_pairs(_ctx([self.R_IN, self.C_GND], [_out("NODE", kind=kind), _in("SIG")])), [])
+
+    def test_pin_that_need_not_drive_the_node_leaves_the_filter(self):
+        for kind in ("bidirectional", "open_collector", "passive", "tri_state", "input"):
+            with self.subTest(pin_type=kind):
+                self.assertEqual(_pairs(_ctx([self.R_IN, self.C_GND], [_out("NODE", kind=kind)])), [("R1", "C1")])
+
+    def test_output_of_a_recognized_amplifier_without_pin_types(self):
+        ctx = _ctx([self.R_IN, self.C_GND], [_out("NODE", kind="passive")])
+        self.assertEqual(_pairs(ctx, amps=[{"output_net": "NODE"}]), [])
+        self.assertEqual(_pairs(ctx, amps=[{"output_net": "SIG"}, {"output_net": None}]), [("R1", "C1")])
+
+    def test_resistor_between_outputs_of_two_ics_stays(self):
+        # Two parts share the node (a bus line, a monitor output), so neither drives it all the time
+        def pairs(kind="output", far="U2", cap=self.C_GND, loads=0):
+            pins = [_out("NODE", kind=kind), _out("SIG", ref=far, pin="2")]
+            return _pairs(_ctx([self.R_IN, cap], pins + [_in("NODE", ref=f"U{n}") for n in range(5, 5 + loads)]))
+        self.assertEqual(pairs(), [("R1", "C1")])
+        self.assertEqual(pairs(loads=3), [("R1", "C1")])
+        self.assertEqual(pairs(loads=4), [])
+        self.assertEqual(pairs(kind="power_out"), [])
+        self.assertEqual(pairs(far="U1"), [])
+        self.assertEqual(pairs(cap=_c("C1", "100n", "NODE", "X")), [])
+
+    def test_pull_up_with_a_cap_to_ground_on_an_output_stays(self):
+        pull_up = _r("R1", "10k", "+5V", "NODE")
+        self.assertEqual(_pairs(_ctx([pull_up, self.C_GND], [_out("NODE", name="~{RESET}")])), [("R1", "C1")])
+        self.assertEqual(_pairs(_ctx([pull_up, _c("C1", "100n", "NODE", "X")], [_out("NODE")])), [])
+        self.assertEqual(_pairs(_ctx([_r("R1", "10k", "GND", "NODE"), _c("C1", "100n", "NODE", "X")],
+                                     [_out("NODE")])), [])
+
+    def test_coupling_cap_from_an_output_is_a_high_pass(self):
+        ctx = _ctx([_c("C1", "1u", "SIG", "NODE"), _r("R1", "10k", "NODE", "GND")], [_out("SIG"), _in("NODE")])
+        self.assertEqual([(f["type"], f["input_net"]) for f in _rc(ctx)], [("high-pass", "SIG")])
+
+    def test_only_a_plain_input_is_a_load_of_a_divider_junction(self):
+        for name, plain in (("AIN", True), ("VINP", True), ("VINN", True), ("VIN", False),
+                            ("VREF", False), ("RFOUT", False)):
+            with self.subTest(pin=name):
+                ctx = _ctx([_r("R1", "1k", "A", "B")], [_in("B", name=name)])
+                self.assertEqual(sd._feeds_inputs_only(ctx, "B", "R1"), plain)
+
+
+class Direction(unittest.TestCase):
+    def _ends(self, parts, pins, units=None):
+        (rc,) = _rc(_ctx(parts, pins, units=units))
+        self.assertEqual(rc["type"], "RC-network")
+        return rc["input_net"], rc["output_net"]
+
+    def test_driven_capacitor_end_is_the_input(self):
+        parts = [_c("C1", "1u", "SIG", "NODE"), _r("R1", "10k", "NODE", "BIAS")]
+        self.assertEqual(self._ends(parts, [_out("SIG"), _in("NODE")]), ("SIG", "NODE"))
+
+    def test_driven_resistor_end_is_the_input(self):
+        parts = [_r("R1", "10k", "SIG", "NODE"), _c("C1", "1u", "NODE", "REFIN")]
+        self.assertEqual(self._ends(parts, [_out("SIG"), _in("NODE")]), ("SIG", "NODE"))
+
+    def test_cap_to_a_rail_is_a_shunt(self):
+        parts = [_r("R1", "10k", "SIG", "NODE"), _c("C1", "1u", "NODE", "+5V")]
+        self.assertEqual(self._ends(parts, [_in("NODE")]), ("SIG", "NODE"))
+        self.assertEqual(self._ends(parts, [_out("+5V", kind="power_out")]), ("SIG", "NODE"))
+
+    def test_regulator_on_the_resistor_rail_is_no_signal_source(self):
+        parts = [_r("R1", "10k", "+5V", "NODE"), _c("C1", "1u", "NODE", "SIG")]
+        reg = _out("+5V", ref="U9", kind="power_out")
+        self.assertEqual(self._ends(parts, [reg, _in("NODE")]), ("NODE", "+5V"))
+        self.assertEqual(self._ends(parts, [reg, _out("SIG"), _in("NODE")]), ("SIG", "NODE"))
+
+    def test_no_evidence_or_two_drivers_keep_the_node_as_input(self):
+        parts = [_r("R1", "10k", "FAR", "NODE"), _c("C1", "1u", "NODE", "OTHER")]
+        self.assertEqual(self._ends(parts, [_in("NODE")]), ("NODE", "FAR"))
+        self.assertEqual(self._ends(parts, [_out("FAR"), _out("OTHER", ref="U4")]), ("NODE", "FAR"))
+
+    def test_sallen_key_stage_reads_from_the_node_to_the_plus_input(self):
+        amp = [_out("AMP", ref="U3"), _in("AMP", ref="U3", name="-", pin="2"), _in("PLUS", ref="U3", name="+", pin="3")]
+        for stage, parts in (
+                ("low-pass", [_r("R1", "10k", "NODE", "PLUS"), _c("C1", "1n", "NODE", "AMP"), _r("R9", "0", "SIG", "NODE")]),
+                ("high-pass", [_r("R1", "10k", "NODE", "AMP"), _c("C1", "1n", "NODE", "PLUS"), _r("R9", "0", "SIG", "NODE")])):
+            with self.subTest(stage=stage):
+                self.assertEqual(self._ends(parts, amp), ("NODE", "PLUS"))
+                # Without a further part on the node nothing but the output can feed it
+                self.assertEqual(self._ends(parts[:2], amp), ("AMP", "NODE"))
+                # A library may leave the inputs without a type
+                self.assertEqual(self._ends(parts, [amp[0]] + [(*p[:5], "unspecified") for p in amp[1:]]), ("NODE", "PLUS"))
+                # Another IC's output is a source
+                other = [_out("AMP", ref="U4"), amp[2]]
+                self.assertEqual(self._ends(parts, other), ("AMP", "NODE"))
+
+    def test_stage_in_front_in_the_same_package_is_the_input(self):
+        parts = [_r("R1", "10k", "NODE", "PLUS"), _c("C1", "1n", "NODE", "AMP"), _r("R9", "0", "SIG", "NODE")]
+        pins = [_out("AMP", ref="U3"), _in("IN1", ref="U3", name="+", pin="3"),
+                _in("PLUS", ref="U3", name="+", pin="5"), _out("AMP2", ref="U3", pin="7")]
+        for units, ends in (((("1", "3"), ("5", "7")), ("AMP", "NODE")), ((("1", "5"), ("3", "7")), ("NODE", "PLUS"))):
+            with self.subTest(units=units):
+                self.assertEqual(self._ends(parts, pins, {"U3": units}), ends)
+
+    def test_dual_amplifier_drawn_as_one_unit(self):
+        # The library does not tell which output goes with which input
+        pins = [_out("AMP", ref="U3"), _in("AMP", ref="U3", name="IN1-", pin="2"), _in("PLUS", ref="U3", name="IN1+", pin="3"),
+                _in("X5", ref="U3", name="IN2+", pin="5"), _out("X7", ref="U3", pin="7")]
+        cap = _c("C1", "1n", "NODE", "AMP")
+        last, first = _r("R1", "10k", "NODE", "PLUS"), _r("R1", "10k", "SIG", "NODE")
+        # A direct path to a + input of the package is taken as the output's own stage
+        self.assertEqual(self._ends([last, cap, _r("R9", "0", "SIG", "NODE")], pins), ("NODE", "PLUS"))
+        # An input one part further on is not
+        self.assertEqual(self._ends([first, cap, _r("R9", "0", "NODE", "PLUS")], pins), ("AMP", "NODE"))
+
+    def test_source_side_resistor_of_a_stage_reads_from_the_source(self):
+        sallen_key = [_r("R1", "10k", "SIG", "NODE"), _c("C1", "1n", "NODE", "AMP"), _r("R9", "0", "NODE", "PLUS")]
+        multiple_feedback = [_r("R1", "10k", "SIG", "NODE"), _c("C1", "1n", "NODE", "AMP"), _c("C9", "x", "NODE", "SUM")]
+        for stage, parts, pin in (("Sallen-Key", sallen_key, _in("PLUS", ref="U3", name="+", pin="3")),
+                                  ("multiple feedback", multiple_feedback, _in("SUM", ref="U3", name="-", pin="2"))):
+            with self.subTest(stage=stage):
+                self.assertEqual(self._ends(parts, [_out("AMP", ref="U3"), pin]), ("SIG", "NODE"))
+                self.assertEqual(self._ends(parts, [_out("AMP", ref="U4"), pin]), ("AMP", "NODE"))
+                # A net with a second IC pin is a bias line, and the output drives the node
+                self.assertEqual(self._ends(parts, [_out("AMP", ref="U3"), pin, _in(pin[4], ref="U4")]),
+                                 ("AMP", "NODE"))
+
+    def test_cap_to_a_rail_ahead_of_a_base_gate_or_input(self):
+        parts = [_r("R1", "10k", "LOAD", "NODE"), _c("C1", "1u", "NODE", "+5V")]
+        further = _r("R9", "0", "SIG", "NODE")
+        for load in (("Q1", "transistor", "1", "B", "LOAD", "input"), ("Q1", "transistor", "2", "G1", "LOAD", "passive"),
+                     _in("LOAD")):
+            with self.subTest(load=load[3]):
+                self.assertEqual(self._ends(parts + [further], [load]), ("NODE", "LOAD"))
+                self.assertEqual(self._ends(parts, [load]), ("LOAD", "NODE"))
+        for source in (_out("LOAD"), _in("LOAD", name="SDREF"), ("Q1", "transistor", "3", "D", "LOAD", "passive")):
+            with self.subTest(source=source[3]):
+                self.assertEqual(self._ends(parts + [further], [source]), ("LOAD", "NODE"))
+
+
+class OpAmpInputSide(unittest.TestCase):
+    def test_feedback_cap_of_an_amplifier_without_a_record(self):
+        parts = [_r("R1", "100k", "SIG", "SUM"), _c("C1", "1n", "SUM", "AMP"), _r("R2", "33k", "SUM", "AMP")]
+        amp = [_out("AMP", ref="U3"), _in("SUM", ref="U3", name="-", pin="2"), _in("GND", ref="U3", name="+", pin="3")]
+        self.assertEqual(_pairs(_ctx(parts, amp)), [])
+        # The same cap from another part's output couples a signal into the node
+        other = [_out("AMP", ref="U4"), _in("SUM", ref="U3", name="-", pin="2")]
+        self.assertEqual(_pairs(_ctx(parts, other)), [("R1", "C1")])
+
+    def test_hysteresis_cap_of_a_single_comparator(self):
+        parts = [_r("R1", "47", "RAMP", "INP"), _c("C1", "22p", "INP", "TRIG")]
+        plus, out = _in("INP", ref="U1", name="+", pin="3"), _out("TRIG", pin="7")
+        self.assertEqual(_pairs(_ctx(parts, [plus, out])), [])
+        # A second output may be the stage that drives the cap
+        self.assertEqual(_pairs(_ctx(parts, [plus, out, _out("ELSE")])), [("R1", "C1")])
+
+    def test_feedback_cap_when_the_units_of_a_package_repeat_a_pin_number(self):
+        parts = [_r("R1", "100k", "SIG", "SUM"), _c("C1", "1n", "SUM", "AMP")]
+        amp = [_out("AMP", ref="U3"), _in("SUM", ref="U3", name="-", pin="2"), _out("ELSE", ref="U3")]
+        self.assertEqual(_pairs(_ctx(parts, amp)), [])
+        amp[1] = _in("SUM", ref="U3", name="+", pin="2")
+        self.assertEqual(_pairs(_ctx(parts, amp)), [("R1", "C1")])
+
+    def test_output_tied_to_ground_makes_no_feedback_cap(self):
+        parts = [_r("R1", "39k", "SIG", "INP"), _c("C1", "100p", "INP", "GND")]
+        for name in "+-":
+            with self.subTest(pin=name):
+                pins = [_in("INP", ref="U1", name=name, pin="3"), _out("GND", pin="7")]
+                self.assertEqual(_pairs(_ctx(parts, pins)), [("R1", "C1")])
+
+    def test_feedback_cap_leaves_the_shunt_cap_its_filter(self):
+        parts = [_r("R1", "10k", "SIG", "SUM"), _c("C1", "1n", "SUM", "AMP"), _c("C2", "100n", "SUM", "VCM")]
+        amp = [_out("AMP", ref="U3"), _in("SUM", ref="U3", name="-", pin="2")]
+        self.assertEqual(_pairs(_ctx(parts, amp)), [("R1", "C2")])
 
 
 if __name__ == "__main__":

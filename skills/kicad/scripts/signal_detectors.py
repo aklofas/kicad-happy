@@ -469,7 +469,8 @@ def detect_voltage_dividers(ctx: AnalysisContext) -> dict:
 
 # An input-typed pin with one of these names may still source its net (a library that types
 # an output, a supply or a contact as an input): OUT, MICBIAS, VREF, a jack's TIP, VCC, V+, VO.
-_SOURCE_LIKE_PIN = re.compile(r"OUT|BIAS|REF|TIP|RING|SLEEVE|^SW|^VO\d*$|^[AD]?V(?:CC|DD|IN|BAT|BUS|S|\+)")
+# VINP and VINN are a differential input.
+_SOURCE_LIKE_PIN = re.compile(r"OUT|BIAS|REF|TIP|RING|SLEEVE|^SW|^VO\d*$|^[AD]?V(?:CC|DD|IN(?![PN]$)|BAT|BUS|S|\+)")
 
 
 def _net_has_source(ctx: AnalysisContext, net: str, own_refs) -> bool:
@@ -663,7 +664,8 @@ def _merged_caps(ctx: AnalysisContext, cap_refs: list[str], farads: float) -> di
 
 
 def _feeds_inputs_only(ctx: AnalysisContext, net_name: str, ref: str) -> bool:
-    """Besides *ref* and capacitors, the net holds only IC input pins, at least one.
+    """Besides *ref* and capacitors, the net holds only IC input pins, at least one, and none
+    of them is named like a source (VREF, RFOUT) whatever its library type says.
 
     A second resistor (an op-amp feedback leg, a bias resistor) means the node is not
     a plain filtered input."""
@@ -674,10 +676,139 @@ def _feeds_inputs_only(ctx: AnalysisContext, net_name: str, ref: str) -> bool:
         comp_type = (ctx.comp_lookup.get(p["component"]) or {}).get("type")
         if comp_type == "capacitor":
             continue
-        if comp_type != "ic" or str(p.get("pin_type") or "").split("+")[0] != "input":
+        if (comp_type != "ic" or str(p.get("pin_type") or "").split("+")[0] != "input"
+                or _SOURCE_LIKE_PIN.search((p.get("pin_name") or "").upper())):
             return False
         found = True
     return found
+
+
+def _ic_outputs(ctx: AnalysisContext, net: str) -> list[tuple[str, str]]:
+    """(reference, 'output' or 'power_out') of each IC output pin on *net*."""
+    pins = [(p["component"], str(p.get("pin_type") or "").split("+")[0]) for p in ctx.nets.get(net, {}).get("pins", [])]
+    return [(ref, kind) for ref, kind in pins if kind in ("output", "power_out")
+            and (ctx.comp_lookup.get(ref) or {}).get("type") == "ic"]
+
+
+def _output_on_net(ctx: AnalysisContext, net: str, amp_outputs: set[str]) -> bool:
+    """An IC output pin, or the output of a recognized op-amp stage, sits on *net*."""
+    return net in amp_outputs or bool(_ic_outputs(ctx, net))
+
+
+def _amp_input_signs(ctx: AnalysisContext, out_net: str, net: str, whole_package: bool = False) -> set[str]:
+    """Polarities ('+', '-') of the inputs on *net* of the amplifiers whose output is on *out_net*.
+
+    An amplifier is the pins of one placed unit, as the library lists them. A unit with a second
+    output (a package drawn whole, a differential output) does not tell whose input it is;
+    *whole_package* takes its inputs all the same."""
+    signs = set()
+    for out in ctx.nets.get(out_net, {}).get("pins", []):
+        if (out.get("pin_type") != "output"
+                or (ctx.comp_lookup.get(out["component"]) or {}).get("type") != "ic"):
+            continue
+        for unit in ctx.components:
+            pins = unit.get("pins") or []
+            outputs = [p["number"] for p in pins if p.get("type") == "output"]
+            if (unit["reference"] == out["component"] and out["pin_number"] in outputs
+                    and (len(outputs) == 1 or whole_package)):
+                numbers = {p["number"] for p in pins}
+                signs |= {_pin_sign(p.get("pin_name") or "") for p in ctx.nets.get(net, {}).get("pins", [])
+                          if p["component"] == out["component"] and p["pin_number"] in numbers
+                          and p.get("pin_type") not in ("output", "power_in", "power_out")}
+    return signs - {""}
+
+
+def _rc_network_direction(ctx: AnalysisContext, node: str, r_far: str, c_far: str,
+                          amp_outputs: set[str]) -> tuple[str, str]:
+    """(input, output) of an R and C that meet at *node* with neither far end on ground.
+
+    A cap to a rail is a shunt, so the resistor's far end is the input, unless only a gate, a
+    base or IC inputs are there and another part feeds the node. Otherwise the one far end that
+    holds an IC output is the input. In an amplifier's own loop that part only feeds back: the
+    signal goes from the node to the + input, or comes in through the other part when an input
+    of the amplifier is one part further on. Without such evidence the node is the input."""
+    # Parts on the node besides the R and C and what lies parallel to them
+    further = [ref for ref in sorted({p["component"] for p in ctx.nets.get(node, {}).get("pins", [])})
+               if not ref.startswith("#") and not {node} < set(_part_nets(ctx, ref)) <= {node, r_far, c_far}]
+
+    def part_type(ref):
+        return (ctx.comp_lookup.get(ref) or {}).get("type")
+
+    if ctx.is_power_net(c_far):
+        loads = [p for p in ctx.nets.get(r_far, {}).get("pins", [])
+                 if not p["component"].startswith("#") and part_type(p["component"]) != "capacitor"
+                 and set(_part_nets(ctx, p["component"])) != {node, r_far}]
+        drives_load = (any(part_type(p["component"]) == "transistor"
+                           and re.fullmatch(r"[GB]\d?", (p.get("pin_name") or "").upper()) for p in loads)
+                       or bool(loads) and all(part_type(p["component"]) == "ic" and p.get("pin_type") == "input"
+                                              and not _SOURCE_LIKE_PIN.search((p.get("pin_name") or "").upper())
+                                              for p in loads))
+        if (drives_load and not _output_on_net(ctx, r_far, amp_outputs)
+                and any(part_type(ref) != "capacitor" for ref in further)):
+            return node, r_far
+        return r_far, node
+
+    if further:
+        for out, other in ((c_far, r_far), (r_far, c_far)):
+            if "+" in _amp_input_signs(ctx, out, other, whole_package=True):
+                return node, other
+    r_driven, c_driven = (not ctx.is_power_net(n) and _output_on_net(ctx, n, amp_outputs)
+                          for n in (r_far, c_far))
+    if r_driven == c_driven:
+        return node, r_far
+    driven, other = (r_far, c_far) if r_driven else (c_far, r_far)
+    if not _amp_input_signs(ctx, driven, node):
+        for ref in further:
+            if part_type(ref) in ("resistor", "capacitor"):
+                for net in _part_nets(ctx, ref):
+                    # Several IC pins share a bias line
+                    if (net not in (node, driven) and sum(part_type(p["component"]) == "ic" for p in ctx.nets[net]["pins"]) == 1
+                            and _amp_input_signs(ctx, driven, net)):
+                        return other, node
+    return driven, node
+
+
+def _is_feedback_cap(ctx: AnalysisContext, node: str, c_far: str) -> bool:
+    """*c_far* holds an output of the IC whose inverting input is on *node*, or whose + input
+    is when it has no second output that could be another amplifier's. An op-amp record covers
+    one amplifier of a package, so this reads the pins."""
+    if ctx.is_ground(c_far):
+        return False
+
+    # Reads the nets: the per-part pin index keeps one net per pin number, and the units of a
+    # package can repeat a number.
+    def is_output_of(p, ref):
+        return p["component"] == ref and str(p.get("pin_type") or "").split("+")[0] == "output"
+
+    for p in ctx.nets.get(node, {}).get("pins", []):
+        ref, sign = p["component"], _pin_sign(p.get("pin_name") or "")
+        if (not sign or (ctx.comp_lookup.get(ref) or {}).get("type") != "ic"
+                or not any(is_output_of(q, ref) for q in ctx.nets.get(c_far, {}).get("pins", []))):
+            continue
+        if sign == "-" or sum(is_output_of(q, ref) for net in ctx.nets.values() for q in net["pins"]) == 1:
+            return True
+    return False
+
+
+def _joins_outputs_of_two_ics(ctx: AnalysisContext, node: str, r_far: str) -> bool:
+    """An IC output at the resistor's far end feeds a small *node* whose own output pins are all
+    signal outputs of other ICs (sense pins a library types as outputs, a shared line)."""
+    near, far = _ic_outputs(ctx, node), _ic_outputs(ctx, r_far)
+    return (bool(near and far) and len(ctx.nets[node]["pins"]) <= 6
+            and all(kind == "output" for _, kind in near)
+            and {ref for ref, _ in near}.isdisjoint(ref for ref, _ in far))
+
+
+def _rc_pair_is_no_filter(ctx: AnalysisContext, node: str, r_far: str, c_far: str,
+                          amp_outputs: set[str]) -> bool:
+    """The R and C that meet at *node* load it or belong to another circuit."""
+    c_grounded = ctx.is_ground(c_far) or is_earth_name(c_far)
+    # An output drives the node, so R and C are two loads on it. A pull-up with a cap to
+    # ground on a reset or open-drain output still sets a time constant.
+    if (_output_on_net(ctx, node, amp_outputs)
+            and not (c_grounded and (ctx.is_power_net(r_far) or _joins_outputs_of_two_ics(ctx, node, r_far)))):
+        return True
+    return _is_feedback_cap(ctx, node, c_far)
 
 
 def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
@@ -740,6 +871,8 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
     # A fully differential amplifier has no op-amp record
     opamp_exclude_refs |= _differential_amp_loop_resistors(ctx)
     opamp_exclude_refs.discard("")
+
+    amp_outputs = {oa.get("output_net") for oa in (opamp_circuits or [])} - {None}
 
     # Exclude crystal circuit components (load caps + feedback resistors)
     crystal_refs = set()
@@ -834,6 +967,9 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
             if r_other == c_other:
                 continue
 
+            if _rc_pair_is_no_filter(ctx, shared_net, r_other, c_other, amp_outputs):
+                continue
+
             r_val = group_value(ctx, res["reference"])
             c_val = group_value(ctx, cap_ref)
 
@@ -866,7 +1002,8 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
                 elif filter_type == "high-pass":
                     in_net, out_net = c_other, shared_net
                 else:
-                    in_net, out_net = shared_net, r_other
+                    in_net, out_net = _rc_network_direction(ctx, shared_net, r_other, c_other,
+                                                            amp_outputs)
                 rc_entry = {
                     "type": filter_type,
                     "resistor": group_part(ctx, res["reference"], "ohms"),
