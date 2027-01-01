@@ -262,6 +262,28 @@ class Direction(unittest.TestCase):
         self.assertEqual(self._ends(parts, [_in("NODE")]), ("SIG", "NODE"))
         self.assertEqual(self._ends(parts, [_out("+5V", kind="power_out")]), ("SIG", "NODE"))
 
+    # Earth beside a circuit ground, in a library that types ground pins as outputs or not
+    GND_PINS = [[("U7", "ic", "9", "GND", "GND", "power_in"), ("U8", "ic", "4", "GND", "Earth", kind)]
+                for kind in ("power_in", "output")]
+
+    def test_cap_to_earth_is_a_shunt(self):
+        for far in ("SIG", "+5V"):
+            parts = [_r("R1", "10k", far, "NODE"), _c("C1", "1u", "NODE", "Earth")]
+            for grounds in self.GND_PINS:
+                with self.subTest(far=far, earth_pin=grounds[1][5]):
+                    self.assertEqual(self._ends(parts, grounds + [_in("NODE")]), (far, "NODE"))
+        parts = [_r("R1", "10k", "GATE", "NODE"), _c("C1", "1u", "NODE", "Earth"), _r("R9", "0", "SIG", "NODE")]
+        gate = ("Q1", "transistor", "1", "G", "GATE", "input")
+        self.assertEqual(self._ends(parts, self.GND_PINS[0] + [gate]), ("NODE", "GATE"))
+
+    def test_resistor_to_earth_is_no_source(self):
+        for far, source, ends in (("+5V", [], ("+5V", "NODE")), ("SIG", [_out("SIG")], ("SIG", "NODE")),
+                                  ("SIG", [], ("NODE", "Earth")), ("CHASSIS", [], ("NODE", "Earth"))):
+            parts = [_r("R1", "10k", "NODE", "Earth"), _c("C1", "1u", "NODE", far)]
+            for grounds in self.GND_PINS:
+                with self.subTest(far=far, source=bool(source), earth_pin=grounds[1][5]):
+                    self.assertEqual(self._ends(parts, grounds + source + [_in("NODE")]), ends)
+
     def test_regulator_on_the_resistor_rail_is_no_signal_source(self):
         parts = [_r("R1", "10k", "+5V", "NODE"), _c("C1", "1u", "NODE", "SIG")]
         reg = _out("+5V", ref="U9", kind="power_out")

@@ -722,8 +722,9 @@ def _rc_network_direction(ctx: AnalysisContext, node: str, r_far: str, c_far: st
                           amp_outputs: set[str]) -> tuple[str, str]:
     """(input, output) of an R and C that meet at *node* with neither far end on ground.
 
-    A cap to a rail is a shunt, so the resistor's far end is the input, unless only a gate, a
-    base or IC inputs are there and another part feeds the node. Otherwise the one far end that
+    A cap to a rail or to earth is a shunt, so the resistor's far end is the input, unless only a
+    gate, a base or IC inputs are there and another part feeds the node. Beside a resistor to
+    earth a cap to a rail brings the signal in, as in a high-pass. Otherwise the one far end that
     holds an IC output is the input. In an amplifier's own loop that part only feeds back: the
     signal goes from the node to the + input, or comes in through the other part when an input
     of the amplifier is one part further on. Without such evidence the node is the input."""
@@ -734,7 +735,9 @@ def _rc_network_direction(ctx: AnalysisContext, node: str, r_far: str, c_far: st
     def part_type(ref):
         return (ctx.comp_lookup.get(ref) or {}).get("type")
 
-    if ctx.is_power_net(c_far):
+    if ctx.is_power_net(c_far) or is_earth_name(c_far):
+        if is_earth_name(r_far):
+            return (node, r_far) if is_earth_name(c_far) else (c_far, node)
         loads = [p for p in ctx.nets.get(r_far, {}).get("pins", [])
                  if not p["component"].startswith("#") and part_type(p["component"]) != "capacitor"
                  and set(_part_nets(ctx, p["component"])) != {node, r_far}]
@@ -752,8 +755,8 @@ def _rc_network_direction(ctx: AnalysisContext, node: str, r_far: str, c_far: st
         for out, other in ((c_far, r_far), (r_far, c_far)):
             if "+" in _amp_input_signs(ctx, out, other, whole_package=True):
                 return node, other
-    r_driven, c_driven = (not ctx.is_power_net(n) and _output_on_net(ctx, n, amp_outputs)
-                          for n in (r_far, c_far))
+    r_driven, c_driven = (not ctx.is_power_net(n) and not is_earth_name(n)
+                          and _output_on_net(ctx, n, amp_outputs) for n in (r_far, c_far))
     if r_driven == c_driven:
         return node, r_far
     driven, other = (r_far, c_far) if r_driven else (c_far, r_far)
