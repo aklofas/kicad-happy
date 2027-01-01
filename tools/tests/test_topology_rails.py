@@ -1,8 +1,9 @@
 # tools/tests/test_topology_rails.py
 """A named net is a power rail by its pins: every IC pin on it is a supply input or a power
 output, and a capacitor goes to ground. A reference node, a divider midpoint, a crystal
-pin, a bootstrap node, a flying cap and a motor-driver output stay signals. VM-001 keeps reading an IC's I/O level from its
-named rails, and CS-DET keeps a shunt whose sense side is such a rail."""
+pin, a bootstrap node, a flying cap, a compensation or bias pin and a motor-driver output stay
+signals. VM-001 keeps reading an IC's I/O level from its named rails, and CS-DET keeps a shunt
+whose sense side is such a rail."""
 import sys
 import unittest
 from pathlib import Path
@@ -135,6 +136,41 @@ class TopologyRails(unittest.TestCase):
                            "PMIC_SPARE": [("U3", "2", "OUT2", "power_out"), _p("C6", "1")],
                            "GND": [_p(f"C{i}", "2") for i in range(1, 7)]})
         self.assertEqual(ctx.topology_rails, frozenset({"LDO_A", "LDO_B", "VDDCORE"}))
+
+    def _rails_of_pins(self, *pin_names):
+        """Topology rails of one IC whose power_out pins *pin_names* each hold a capacitor to GND."""
+        nets = {f"NET_{i}": [("U1", str(i), pn, "power_out"), _p(f"C{i}", "1")]
+                for i, pn in enumerate(pin_names, 1)}
+        nets["GND"] = [_p(f"C{i}", "2") for i in range(1, len(pin_names) + 1)]
+        ctx = _ctx([_ic("U1")] + [_c(f"C{i}") for i in range(1, len(pin_names) + 1)], nets)
+        return {pin_names[int(n[4:]) - 1] for n in ctx.topology_rails}
+
+    def test_capacitor_pins_typed_power_out_stay_signals(self):
+        self.assertEqual(self._rails_of_pins(
+            "COMP", "SS", "MID", "VQ", "CNEG", "CPOS", "C1", "C12"), set())
+
+    def test_supply_outputs_beside_capacitor_pins_make_rails(self):
+        outputs = {"OUT", "VOUT", "REGN", "VDDCORE", "VR_PA", "VC1"}
+        self.assertEqual(self._rails_of_pins("COMP", "C1", *sorted(outputs)), outputs)
+
+    def test_capacitor_pin_name_beside_a_supply_input_keeps_the_rail(self):
+        # A relay drawn as an IC: its common contact C1 switches the supply of U2
+        ctx = _ctx([_ic("U1", "RELAY-SPDT"), _ic("U2"), _c("C1")],
+                   {"PUMP_FEED": [("U1", "1", "C1", "power_out"),
+                                  ("U2", "1", "VIN", "power_in"), _p("C1", "1")],
+                    "GND": [_p("C1", "2"), ("U2", "2", "GND", "power_in")]})
+        self.assertEqual(ctx.topology_rails, frozenset({"PUMP_FEED"}))
+
+    def test_resistors_to_a_bias_pin_are_no_rail_loads(self):
+        # VQ biases two inputs through resistors: no decoupling entry for it
+        ctx = _ctx([_ic("U1", "CS5361"), _c("C1"), _r("R1", "10k"), _r("R2", "10k")],
+                   {"VQ": [("U1", "1", "VQ", "power_out"), _p("C1", "1"), _p("R1", "1"),
+                           _p("R2", "1")],
+                    "AIN_L": [_p("R1", "2"), ("U1", "2", "AINL", "input")],
+                    "AIN_R": [_p("R2", "2"), ("U1", "3", "AINR", "input")],
+                    "GND": [_p("C1", "2"), ("U1", "4", "GND", "power_in")]})
+        self.assertEqual(ctx.topology_rails, frozenset())
+        self.assertEqual([d["rail"] for d in sd.detect_decoupling(ctx)], [])
 
 
 class Containment(unittest.TestCase):

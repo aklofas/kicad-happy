@@ -223,6 +223,9 @@ _SUPPLY_PIN_NAMES = frozenset({
 # Pins typed power_in that are not supply inputs: grounds, switch nodes, regulator caps, references
 _NOT_SUPPLY_PIN_NAMES = frozenset({"GND", "VSS", "L", "LX", "SW", "AREF"})
 _NOT_SUPPLY_PIN_PREFIXES = ("GND", "VSS", "VLX", "VCAP", "VREF")
+# Pins some libraries type power_out that only hold a capacitor: compensation, soft start, a bias
+# midpoint, a charge pump's or a sensor's own capacitor
+_CAPACITOR_PIN = re.compile(r'COMP|SS|MID|VQ|C(?:NEG|POS)|C\d+')
 # The return of an isolated module's input (VIN-, -VIN, VIN_N)
 _SUPPLY_RETURN_PIN = re.compile(r'-VIN\d*|VIN\d*-|VIN\d*_N')
 
@@ -347,7 +350,8 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
     ground (a divider midpoint) and a motor-driver output stay signals, and earth is no rail. A bridge-named
     output (OUT1 beside an OUT2 on another net) of a part not classed as power
     management makes a rail only beside a supply input it feeds (a PMIC's OUT1), not
-    alone (an H-bridge's motor lead). A net tie (*ties*) to a rail, or to a net with a capacitor to
+    alone (an H-bridge's motor lead), and so does a power output named like a capacitor
+    pin (COMP, SS, C1). A net tie (*ties*) to a rail, or to a net with a capacitor to
     ground and nothing that makes it a signal, stands in for the net's own capacitor; a net tied to
     ground is no rail."""
     def far_net(ref: str, net: str) -> str | None:
@@ -372,7 +376,8 @@ def topology_rail_nets(nets: dict[str, dict], comp_lookup: dict[str, dict], ref_
                     function = _ic_function(comp_lookup.get(ref) or {})
                     if function == "motor_driver":
                         return False, False
-                    if (function != "power_management" and _bridge_output_name(pname)
+                    if _CAPACITOR_PIN.fullmatch("".join(tokens)) or (
+                            function != "power_management" and _bridge_output_name(pname)
                             and _has_sibling_bridge_output(ref, name, ref_pins)):
                         continue   # not a supply by itself: needs a supply input beside it
                     typed_supply += 1
