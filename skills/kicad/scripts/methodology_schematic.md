@@ -455,6 +455,11 @@ Detectors share one netlist query method and one helper function:
 - An IC output drives the shared net → R and C are two loads on it (two cases with a capacitor to ground stay: a pull-up to a rail, as on a reset or open-drain line, and a resistor from another IC's output to a net of at most 6 pins with only `output`-typed IC outputs)
 - Capacitor from an amplifier's output to its own inverting input → feedback, not filter
 - Capacitor from a transistor's gate to its own drain, or base to its own collector (pins `G` / `D`, `B` / `C`, same digit in a dual part) → dropped: it is feedback that slows the switching or, where the drain is the input side (an inrush or slew limiter), sets the ramp with the gate resistor. Kept when the drain or collector net reads as a rail or ground, where the capacitor is a shunt
+- Resistor or capacitor into a net that IC inputs only read, with another source on the shared net (a test point is none) → the resistor carries no signal current past the capacitor, or only biases the source side (kept when the input pin has a source-like name or the net has a hierarchical label)
+- Resistor that feeds only LEDs, capacitor to ground, another source on the shared net (a test point is none) → load on a decoupled net
+- Equal resistors from the shared net to three or more different nets, capacitor to ground or a rail → pull-up, bias or termination bank with its bypass. Real filters of this shape are dropped too: an envelope generator's equal pots on one timing capacitor, a key ladder, a mixer node
+- Two equal resistors ≤ 150Ω, capacitor to ground or a rail, only passives on the shared net, one part across both far ends → split termination
+- R and C in series between an output and a load that is no IC input and no feedback or compensation pin (`FB`, `VFB`, `COMP`, `ITH`, `EROUT`), nothing else on the shared net → output coupling; the load sets the corner (also drops a charge-pump loop filter drawn this way)
 
 **Cutoff frequency**: `f = 1 / (2π × R × C)`
 

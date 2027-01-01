@@ -819,8 +819,67 @@ def _joins_outputs_of_two_ics(ctx: AnalysisContext, node: str, r_far: str) -> bo
             and {ref for ref, _ in near}.isdisjoint(ref for ref, _ in far))
 
 
-def _rc_pair_is_no_filter(ctx: AnalysisContext, node: str, r_far: str, c_far: str,
-                          amp_outputs: set[str]) -> bool:
+def _only_inputs_behind_fed_node(ctx: AnalysisContext, net: str, node: str, idle_refs: list[str]) -> bool:
+    """IC inputs only read *net*, while *node*, across the part between them, has a source other
+    than *idle_refs*."""
+    return (not _is_ac_ground(ctx, net)
+            and not any(p["component"].startswith("#") for p in ctx.nets.get(net, {}).get("pins", []))
+            and _divider_fed_at_mid(ctx, net, node, idle_refs))
+
+
+def _lights_only(ctx: AnalysisContext, net: str, own_refs: list[str]) -> bool:
+    """Besides *own_refs*, *net* holds only LEDs, each returning to ground or a rail."""
+    leds = {p["component"] for p in ctx.nets.get(net, {}).get("pins", [])} - set(own_refs)
+    for ref in leds:
+        n1, n2 = ctx.get_two_pin_nets(ref)
+        other = n2 if n1 == net else n1
+        if (ctx.comp_lookup.get(ref) or {}).get("type") != "led" or not other or not _is_ac_ground(ctx, other):
+            return False
+    return bool(leds)
+
+
+# A regulator's feedback or compensation pin, whatever type the library gives it
+_LOOP_PIN = re.compile(r"(?:V?FB|COMP|ITH|EROUT)\d*")
+
+
+def _is_output_coupling(ctx: AnalysisContext, node: str, r_far: str, c_far: str,
+                        own_refs: list[str], amp_outputs: set[str]) -> bool:
+    """R and C in series between an output and a load, nothing else on *node*: the load sets
+    the corner with them. An IC input (a virtual ground) or a loop pin (FB, COMP) is no such load."""
+    info = ctx.nets.get(node, {})
+    if (any(p["component"] not in own_refs for p in info.get("pins", []) if not p["component"].startswith("#"))
+            or any(lbl.get("type") != "label" for lbl in info.get("labels") or [])
+            or _is_ac_ground(ctx, r_far) or _is_ac_ground(ctx, c_far)):
+        return False
+    r_driven, c_driven = (_output_on_net(ctx, n, amp_outputs) for n in (r_far, c_far))
+    if r_driven == c_driven:
+        return False
+    load = c_far if r_driven else r_far
+    return not any((ctx.comp_lookup.get(p["component"]) or {}).get("type") == "ic"
+                   and (str(p.get("pin_type") or "").split("+")[0] == "input"
+                        or _LOOP_PIN.fullmatch((p.get("pin_name") or "").upper()))
+                   for p in ctx.nets.get(load, {}).get("pins", []))
+
+
+def _is_common_node(ctx: AnalysisContext, node: str, r_far: str, r_ohms: float, equal_far_nets: set[str]) -> bool:
+    """*node* is the common point of a resistor to *r_far* and resistors of the same value to
+    *equal_far_nets* (a pull-up or termination bank): its cap bypasses the bank."""
+    equal_far_nets = equal_far_nets - {node, r_far}
+    if len(equal_far_nets) >= 2:
+        return True
+    if not equal_far_nets or r_ohms > 150:
+        return False
+    # A split termination: only passives on the node, and one part across the pair
+    if any((ctx.comp_lookup.get(p["component"]) or {}).get("type") not in ("resistor", "capacitor", "test_point")
+           for p in ctx.nets[node]["pins"] if not p["component"].startswith("#")):
+        return False
+    near, far = ({p["component"] for p in ctx.nets.get(n, {}).get("pins", [])} for n in (r_far, *equal_far_nets))
+    return any((ctx.comp_lookup.get(ref) or {}).get("type") != "test_point" and not ref.startswith("#")
+               for ref in near & far)
+
+
+def _rc_pair_is_no_filter(ctx: AnalysisContext, node: str, r_far: str, c_far: str, own_refs: list[str],
+                          amp_outputs: set[str], r_ohms: float, equal_far_nets: set[str]) -> bool:
     """The R and C that meet at *node* load it or belong to another circuit."""
     c_grounded = ctx.is_ground(c_far) or is_earth_name(c_far)
     # An output drives the node, so R and C are two loads on it. A pull-up with a cap to
@@ -828,7 +887,21 @@ def _rc_pair_is_no_filter(ctx: AnalysisContext, node: str, r_far: str, c_far: st
     if (_output_on_net(ctx, node, amp_outputs)
             and not (c_grounded and (ctx.is_power_net(r_far) or _joins_outputs_of_two_ics(ctx, node, r_far)))):
         return True
-    return _is_feedback_cap(ctx, node, c_far) or _is_miller_cap(ctx, node, c_far)
+    if _is_feedback_cap(ctx, node, c_far) or _is_miller_cap(ctx, node, c_far):
+        return True
+    # A test point on the node feeds nothing
+    idle_refs = own_refs + [p["component"] for p in ctx.nets.get(node, {}).get("pins", [])
+                            if (ctx.comp_lookup.get(p["component"]) or {}).get("type") == "test_point"]
+    # The cap sits on the source side of a series input resistor, or the resistor beside a cap
+    # that couples the node into an input.
+    if (_only_inputs_behind_fed_node(ctx, r_far, node, idle_refs)
+            or _only_inputs_behind_fed_node(ctx, c_far, node, idle_refs)):
+        return True
+    if _is_output_coupling(ctx, node, r_far, c_far, own_refs, amp_outputs):
+        return True
+    if c_grounded and _lights_only(ctx, r_far, own_refs) and _net_has_source(ctx, node, idle_refs):
+        return True
+    return _is_ac_ground(ctx, c_far) and _is_common_node(ctx, node, r_far, r_ohms, equal_far_nets)
 
 
 def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
@@ -846,6 +919,10 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
         rheostat_nets = _part_nets(ctx, r["reference"])
         if _is_potentiometer(ctx, r["reference"]) and len(rheostat_nets) == 2:
             resistor_nets[r["reference"]] = tuple(rheostat_nets)
+    resistors_at: dict[str, list[str]] = {}
+    for ref, ref_nets in resistor_nets.items():
+        for net in ref_nets:
+            resistors_at.setdefault(net, []).append(ref)
 
     # ---- RC Filters ----
     # R and C must share a SIGNAL net (not power/ground) to form a real filter.
@@ -987,15 +1064,20 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
             if r_other == c_other:
                 continue
 
-            if _rc_pair_is_no_filter(ctx, shared_net, r_other, c_other, amp_outputs):
-                continue
-
             r_val = group_value(ctx, res["reference"])
             c_val = group_value(ctx, cap_ref)
 
             # Skip pairs where R or C has no valid value (None or zero) — a
             # 0-ohm resistor or unparsed capacitor is not a filter.
             if not r_val or not c_val:
+                continue
+
+            own_refs = group_members(ctx, res["reference"]) + group_members(ctx, cap_ref)
+            equal_far_nets = {n for ref in resistors_at.get(shared_net, ())
+                              if ref != res["reference"] and group_value(ctx, ref) == r_val
+                              for n in resistor_nets[ref]}
+            if _rc_pair_is_no_filter(ctx, shared_net, r_other, c_other, own_refs, amp_outputs,
+                                     r_val, equal_far_nets):
                 continue
 
             # EQ-020: f_c = 1/(2πRC) (RC filter cutoff frequency)
