@@ -51,6 +51,20 @@ from lookup_helpers import get_facts, has_data, best
 # Shared pull-up/pull-down detection helpers
 # ---------------------------------------------------------------------------
 
+def _tied_to_supply(ctx: AnalysisContext, net: str) -> bool:
+    """*net* is a rail, ground or earth, or a net tie joins it to one: a pin there is tied, not pulled."""
+    return any(ctx.is_power_net(n) or ctx.is_ground(n) or is_earth_name(n) for n in ctx.conductor(net))
+
+
+def _resistors_on_conductor(ctx: AnalysisContext, net_name: str,
+                            net_to_resistors: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """``(net, resistor)`` for *net_name* and the signal nets that net ties join to it. The
+    resistors of a rail, ground or earth net across a tie belong to that net."""
+    return [(n, r) for n in ctx.conductor(net_name)
+            if n == net_name or not (ctx.is_power_net(n) or ctx.is_ground(n) or is_earth_name(n))
+            for r in net_to_resistors.get(n, [])]
+
+
 def _find_pullups_on_net(
     ctx: AnalysisContext,
     net_name: str,
@@ -62,13 +76,13 @@ def _find_pullups_on_net(
     Returns list of dicts: [{ref, ohms, rail}].
     """
     pullups = []
-    for rref in net_to_resistors.get(net_name, []):
+    for net, rref in _resistors_on_conductor(ctx, net_name, net_to_resistors):
         n1, n2 = resistor_nets.get(rref, (None, None))
         if not n1 or not n2:
             continue
-        other = n2 if n1 == net_name else n1
+        other = n2 if n1 == net else n1
         if not ctx.is_power_net(other) and not ctx.is_ground(other):
-            # the far side on a jumper bridged to the rail as built
+            # the far side on a net tie, or a jumper bridged as built, to the rail
             other = rail_behind_bridged_jumper(ctx, other)
         if other and ctx.is_power_net(other) and not ctx.is_ground(other):
             ohms = ctx.parsed_values.get(rref)
@@ -142,12 +156,12 @@ def _find_pulldowns_on_net(
 ) -> list[dict]:
     """Find pull-down resistors on a net (resistor between net and ground)."""
     pulldowns = []
-    for rref in net_to_resistors.get(net_name, []):
+    for net, rref in _resistors_on_conductor(ctx, net_name, net_to_resistors):
         n1, n2 = resistor_nets.get(rref, (None, None))
         if not n1 or not n2:
             continue
-        other = n2 if n1 == net_name else n1
-        if ctx.is_ground(other):
+        other = n2 if n1 == net else n1
+        if any(ctx.is_ground(n) for n in ctx.conductor(other)):
             ohms = ctx.parsed_values.get(rref)
             pulldowns.append({'ref': rref, 'ohms': ohms, 'rail': other})
     return pulldowns
@@ -157,7 +171,7 @@ def _net_has_driver(ctx: AnalysisContext, net_name: str, exclude_ref: str) -> bo
     """True when another IC sits on the net. Any IC counts, whatever its pin type: it may drive the line push-pull or hold it with a firmware-enabled internal pull-up, neither of which the schematic shows, so PU-001 does not ask for an external resistor."""
     if not net_name or net_name not in ctx.nets:
         return False
-    for p in ctx.nets[net_name]['pins']:
+    for p in (p for n in ctx.conductor(net_name) for p in ctx.nets.get(n, {}).get('pins', [])):
         if p['component'] == exclude_ref:
             continue
         comp = ctx.comp_lookup.get(p['component'])
@@ -307,7 +321,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
     interrupt patterns. For each, checks whether a pull-up or pull-down
     resistor exists on the same net. Emits findings for missing or
     out-of-range resistors. A pin on a power net, ground or a regulator's
-    input or output rail (``power_regulators``) is tied, not pulled.
+    input or output rail (``power_regulators``) is tied, not pulled, also through a net tie.
     """
     findings: list[dict] = []
 
@@ -332,7 +346,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
         pins = ctx.ref_pins.get(ref, {})
 
         for pnum, (net, _) in pins.items():
-            if not net or ctx.is_power_net(net) or ctx.is_ground(net) or is_earth_name(net) or net in supply_nets:
+            if not net or _tied_to_supply(ctx, net) or supply_nets.intersection(ctx.conductor(net)):
                 continue
             if net in checked_nets:
                 continue
@@ -383,7 +397,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
                 continue
             # A pin wired to its own part's power output is tied to that rail, not pulled.
             if any(q['component'] == ref and str(q.get('pin_type') or '').split('+')[0] == 'power_out'
-                   for q in _net_info.get('pins', [])):
+                   for n in ctx.conductor(net) for q in ctx.nets.get(n, {}).get('pins', [])):
                 continue
 
             pin_type = next((str(np.get('pin_type') or '').split('+')[0]
@@ -466,7 +480,7 @@ def validate_pullups(ctx: AnalysisContext, voltage_dividers: list[dict] | None =
                     # Check pull-up value range. The top resistor of a divider into an input
                     # sets a threshold with the bottom one; it is not a pull-up to size.
                     for pu in pullups:
-                        if (net, pu['ref']) in divider_tops and pin_type not in _PULLUP_DRIVER_PIN_TYPES:
+                        if any((n, pu['ref']) in divider_tops for n in ctx.conductor(net)) and pin_type not in _PULLUP_DRIVER_PIN_TYPES:
                             continue
                         # An unfitted pull-up still counts as drawn above; only a fitted one is sized.
                         if not is_fitted(ctx.comp_lookup.get(pu['ref']) or {}):
@@ -1915,7 +1929,7 @@ def validate_spi_bus(ctx: AnalysisContext) -> list[dict]:
         if not is_fitted(ic) or not match_ic_keywords(ic, _SPI_IC_KEYWORDS):
             continue
         cs_net = get_pin_net(ctx, ref, _SPI_CS_NAMES)
-        if cs_net and not ctx.is_power_net(cs_net) and not ctx.is_ground(cs_net) and not is_earth_name(cs_net):
+        if cs_net and not _tied_to_supply(ctx, cs_net):
             pullups = _find_pullups_on_net(ctx, cs_net, resistor_nets, net_to_resistors)
             if not pullups:
                 findings.append(make_finding(

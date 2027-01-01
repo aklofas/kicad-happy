@@ -217,11 +217,18 @@ def resistor_far_net(ctx: AnalysisContext, pin: dict, net_name: str) -> str | No
 
 
 def rail_behind_bridged_jumper(ctx: AnalysisContext, net: str | None) -> str | None:
-    """The supply rail other than ground that *net* reaches through pads a jumper joins
-    as built (a pull-up's far side on a cuttable I2C pull-up jumper); else None. One hop only, and a pad the jumper leaves open is not followed, so a VCC /
-    GND select jumper bridged to VCC reaches VCC only."""
+    """The supply rail other than ground that *net* reaches through net ties, or through pads a
+    jumper joins as built (a pull-up's far side on a cuttable I2C pull-up jumper); else None. One
+    jumper only, and a pad the jumper leaves open is not followed, so a VCC / GND select jumper
+    bridged to VCC reaches VCC only. Nets that net ties join to ground reach no rail."""
     if not net:
         return None
+    conductor = ctx.conductor(net)
+    if len(conductor) > 1 and any(ctx.is_ground(n) for n in conductor):
+        return None
+    for other in conductor:
+        if other != net and ctx.is_power_net(other):
+            return other
     for p in ctx.nets.get(net, {}).get("pins", []):
         ref = p["component"]
         comp = ctx.comp_lookup.get(ref)

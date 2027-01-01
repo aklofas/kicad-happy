@@ -6617,6 +6617,9 @@ def audit_rail_sources(ctx: AnalysisContext,
                             "no power_out pin, no PWR_FLAG, no regulator "
                             "output mapping, and no bridged solder jumper "
                             "path to a sourced net."
+                            + (" None of the nets joined to it by a net tie ("
+                               + ", ".join(n for n in conductor if n != net_name)
+                               + ") has one either." if len(conductor) > 1 else "")
                             + ((" Open solder jumpers also reach a source ("
                                 if len({j for _, j in cleared_open}) > 1
                                 else " An open solder jumper also reaches a source (")
