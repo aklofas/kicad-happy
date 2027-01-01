@@ -1143,8 +1143,10 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
 
     # Merge RC filters where the same resistor pairs with multiple caps on
     # the same shared net (parallel caps = one effective filter, not N filters).
-    # Capacitance adds up only between the same two nets, all grounds counted as one: an
-    # RC-network keeps the caps that share the first one's far net.
+    # Capacitance adds up only between the same two nets, all grounds counted as one. An
+    # RC-network keeps its caps to supplies and earth, which count as one net too: they shunt
+    # the node like a cap to ground. Without one it keeps the caps that share the first one's
+    # far net. A return name alone (RTD_RET) can be a signal.
     _rc_groups: dict[tuple[str, str, str, str], list[dict]] = {}
     for rc, shared_net in zip(results_rc, rc_shared_nets):
         key = (rc["resistor"]["ref"], shared_net, rc["type"],
@@ -1153,7 +1155,8 @@ def detect_rc_filters(ctx: AnalysisContext, voltage_dividers: list[dict],
     merged_rc: list[dict] = []
     for key, entries in _rc_groups.items():
         if entries[0]["type"] == "RC-network":
-            entries = [e for e in entries if e["ground_net"] == entries[0]["ground_net"]]
+            entries = ([e for e in entries if ctx.is_power_net(e["ground_net"]) or is_earth_name(e["ground_net"])]
+                       or [e for e in entries if e["ground_net"] == entries[0]["ground_net"]])
         if len(entries) == 1:
             merged_rc.append(entries[0])
         else:
