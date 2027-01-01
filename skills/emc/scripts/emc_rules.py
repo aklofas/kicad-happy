@@ -41,8 +41,8 @@ from kicad_core.parts import (
 )
 from kicad_core.classify import classify_component
 from kicad_core.netnames import (is_earth_name, is_ground_name, is_power_net_name,
-                                 is_rail_signal_name, is_virtual_ground_name, net_leaf,
-                                 shown_leaf, unbracket)
+                                 is_rail_signal_name, is_usb_data_net_name, is_usb_signal_net_name,
+                                 is_virtual_ground_name, net_leaf, shown_leaf, unbracket)
 from kicad_core.netquery import build_net_id_map
 from kicad_core.diagnostics import record
 from kicad_core.hotloop import triangle_loop_area
@@ -101,10 +101,13 @@ def _is_power_or_ground_prefix(name: str) -> bool:
 # after it (V_IN_SENSE, VBUS2_EN_N) decides as it does for VIN_SENSE and VBUS_EN.
 _SUPPLY_LABEL = re.compile(r'^\+?(?:V_(?P<word>IN|BATT?|SYS)|V_USB|VUSB|V_SUPPLY|VBUS\d+)(?=$|_|-\w)')
 
+# USB data lines named after the supply beside them (VUSB_D+, VBUS_DP).
+_SUPPLY_NAMED_DATA = re.compile(r'(?i)\+?(?:V_?USB|VBUS\d*)[_\- ]D[+\-PM]$')
+
 
 def _is_supply_label(leaf_upper: str) -> bool:
     m = _SUPPLY_LABEL.match(leaf_upper)
-    if not m:
+    if not m or _SUPPLY_NAMED_DATA.match(leaf_upper):
         return False
     tail = re.sub(r'_N$', '', leaf_upper[m.end():].replace('-', '_'))
     return is_power_net_name(('V' + m['word'] if m['word'] else 'VBUS') + tail)
@@ -123,9 +126,11 @@ def _is_power_or_ground(name: str) -> bool:
     """
     if not name:
         return False
+    leaf = _upper_leaf(name)
+    if _SUPPLY_NAMED_DATA.match(leaf):
+        return False
     if is_ground_name(name) or is_emc_ground_name(name) or is_power_net_name(name):
         return True
-    leaf = _upper_leaf(name)
     if is_rail_signal_name(leaf):
         return False
     return _is_supply_label(leaf) or _is_power_or_ground_prefix(name)
@@ -224,6 +229,11 @@ _BUS_SUPPLY = re.compile(r'(?i)(?:usb|hdmi|eth|pcie|ddr|mipi|lvds|sata)\w?[_\-. 
 # A clock at a named level (3V3_JOY1_CLK, PWR_SPI_CLK) reads as a rail; 3V3_CLK is the clock's supply.
 _LEVEL_CLOCK = re.compile(r'(?i)\+?(?:\d+v\d*|pwr|power)_\w*[a-z]\w*_(?:\w*clk|sck|clock)$')
 _USB_DATA_PAIR = re.compile(r'(?i)(?:^|[_.\-])d[+-]$')
+# D+ / D- of a slow differential bus, by any word of the net's full name (/RS-422/D+, CAN1_D-).
+_SLOW_PAIR_BUS = re.compile(
+    r'(?i)(?<![a-z])(?:(?:fd)?can\d*|can(?:bus|fd)\d*|dmx\d*|rs[^a-z0-9]?(?:485|422)|t1[ls])(?![a-z0-9])')
+_PAIR_HALF = re.compile(r'(?i)(?P<head>.*d)(?P<sign>[+-])(?P<tail>.*)$')
+_PAD_TAIL = re.compile(r'-Pad\w+\)$')
 _LVDS_LANE = re.compile(r'(?i)[tr]x(?:in|out)_?\d_?[pn+-]$')  # RxIN0+, TXOUT_1_N
 
 # Lines whose sheet or part, not their own name, names the bus or clock (/USB/D+, /DDR/DQ0, /Clock/OUT0):
@@ -289,13 +299,28 @@ def _is_clock_label(own: str) -> bool:
 
 def _is_slow_bus_label(own: str) -> bool:
     """A supply, control, status or I2C line by a word of its name (USB_EN, HDMI_SCL, ETH_LED1)."""
-    if _USB_DATA_PAIR.search(own):
+    if _USB_DATA_PAIR.search(own) or _SUPPLY_NAMED_DATA.match(own):
         return False  # USB_PWR_D+: the data pair of the power port
     words = _words(own)
     if {'tx', 'rx'} & set(words):
         words = [w for w in words if w != 'en']  # TX_EN is a data-rate line of an Ethernet PHY
     words += [x.sub('', w) for w in words for x in (_BUS_WORD, _CLOCK_WORD)]
     return any(_SLOW_WORD.search(w) or _SLOW_BUS_WORD.search(w) for w in words) or bool(_BUS_SUPPLY.search(own))
+
+
+def _is_usb_data_label(own: str) -> bool:
+    """A USB data line by its own name, without a bus word: D+, MCU_D-, DPLUS, VUSB_DP."""
+    if _SUPPLY_NAMED_DATA.match(own):
+        return True
+    return is_usb_data_net_name(own.upper()) and not is_usb_signal_net_name(own.upper())  # not VUSB_DIV
+
+
+def _are_pair_halves(name_a: str, name_b: str) -> bool:
+    """The + and - line of one pair: names equal up to the sign behind their last D (/D+ and /D-),
+    apart from the pad KiCad adds (Net-(J1-D+-PadA6) and Net-(J1-D--PadA7))."""
+    a, b = _PAIR_HALF.match(name_a), _PAIR_HALF.match(name_b)
+    return bool(a and b and a['head'] == b['head'] and a['sign'] != b['sign']
+                and _PAD_TAIL.sub(')', a['tail']) == _PAD_TAIL.sub(')', b['tail']))
 
 
 @lru_cache(maxsize=None)  # asked once per track segment
@@ -331,8 +356,11 @@ def _is_high_speed_net(name: str) -> bool:
     if any(_LVDS_LANE.search(o) or any(map(_BUS_WORD.search, _words(o))) for o in owns):
         return True
     if 'usb' in part.lower() or any(map(_BUS_WORD.search, _words(path) + _words(part))):
-        return any(_PAIR_LINE.search(o) or _BUS_LINE.search(o) or (part and _UNNAMED_PIN.fullmatch(o)) for o in owns)
-    return False
+        if any(_PAIR_LINE.search(o) or _BUS_LINE.search(o) or (part and _UNNAMED_PIN.fullmatch(o)) for o in owns):
+            return True
+    if net_leaf(name).startswith('unconnected-('):
+        return False  # a pin without a net carries no data
+    return any(map(_is_usb_data_label, owns)) and not _SLOW_PAIR_BUS.search(name)
 
 
 def _safe_float(val, default=0.0):
@@ -687,8 +715,8 @@ def _split_crossing_findings(pcb: Dict, touch: set) -> List[Dict]:
     reference designator classifies as one, or a part on a capacitor footprint library
     whose reference names no passive or active part (classified 'other', or an X
     reference, which the classifier types 'connector'); a J or P reference, ferrite, inductor or
-    resistor on a capacitor footprint is not one. The high-speed test reads the net's own name, not its
-    sheet path.
+    resistor on a capacitor footprint is not one. The high-speed test reads the net's own name; its
+    sheet path can only rule it out (/RS-485/D-).
     """
     caps = []
     for fp in pcb.get('footprints') or []:
@@ -717,7 +745,7 @@ def _split_crossing_findings(pcb: Dict, touch: set) -> List[Dict]:
 
     findings = []
     for net_name in sorted(by_net):
-        if net_name in touch or not _is_high_speed_net(net_leaf(net_name)):
+        if net_name in touch or not (_is_high_speed_net(net_leaf(net_name)) and _is_high_speed_net(net_name)):
             continue
         changes = by_net[net_name]
         pairs = sorted({' / '.join(sorted((c['net_a'], c['net_b']))) for c in changes})
@@ -3197,8 +3225,9 @@ def check_crosstalk_3h_rule(pcb: Dict,
             continue
         flagged.add(pair_key)
 
-        # Suppress: known differential pairs are supposed to run close-coupled.
-        if pair_key in diff_pair_keys:
+        # Suppress: differential pairs are supposed to run close-coupled. The board can name
+        # a pair differently from the schematic, so the two names alone also tell one.
+        if pair_key in diff_pair_keys or _are_pair_halves(net_a, net_b):
             continue
 
         # Check if aggressor-victim pair (clock/switching near analog/sensitive)

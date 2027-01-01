@@ -33,6 +33,16 @@ class SupplyLabels(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(_is_power_or_ground(name))
 
+    def test_usb_data_line_named_after_the_supply(self):
+        for name in ("VUSB_D+", "VUSB_DP", "VUSB_DM", "V_USB_D-", "V_USB_DM", "/usb/VUSB-D+",
+                     "VBUS_D+", "VBUS_DP", "VBUS_DM", "VBUS1_D-", "+VUSB_D+", "/usb/+VBUS_DM"):
+            with self.subTest(name=name):
+                self.assertFalse(_is_power_or_ground(name))
+                self.assertTrue(_is_high_speed_net(name))
+        for name in ("VUSB_D", "VUSB_DCDC", "VBUS_DCDC", "VBUS_DN", "VUSB_DN"):
+            with self.subTest(name=name):
+                self.assertTrue(_is_power_or_ground(name))
+
 
 class CoverageSkipsSupplies(unittest.TestCase):
     def found(self, *nets):
@@ -57,6 +67,19 @@ class CrosstalkSkipsSupplies(unittest.TestCase):
 
     def test_a_supply_beside_a_signal_is_no_pair(self):
         self.assertEqual(self.found(("SDA", "VUSB"), ("Earth", "SDA"), ("SCL", "SDA")), [("SCL", "SDA")])
+
+    def test_usb_data_line_named_after_the_supply_is_checked(self):
+        self.assertEqual(self.found(("SDA", "VUSB_D+"), ("SDA", "VBUS_D+")), [("SDA", "VUSB_D+"), ("SDA", "VBUS_D+")])
+
+    def test_the_two_halves_of_a_pair_belong_together(self):
+        self.assertEqual(self.found(("/D+", "/D-"), ("USB_D-", "USB_D+"), ("Net-(U1-D+)", "Net-(U1-D-)"),
+                                    ("/F Row/fr_d+", "/F Row/fr_d-"), ("Net-(J1-D+-PadA6)", "Net-(J1-D--PadA7)"),
+                                    ("/RS-485/D+", "/RS-485/D-"), ("TXD+", "TXD-")), [])
+
+    def test_halves_of_different_pairs_are_reported(self):
+        pairs = [("D1+", "D2-"), ("USB1_D+", "USB2_D-"), ("/A/D+", "/B/D-"), ("D+", "SDA"), ("D+", "D"),
+                 ("Net-(J1-D+)", "Net-(J2-D-)"), ("Net-(J1-D+-PadA6)", "Net-(J2-D--PadA7)"), ("D+_A", "D-_B")]
+        self.assertEqual(self.found(*pairs), pairs)
 
 
 class ClampOnASupply(unittest.TestCase):
@@ -347,6 +370,23 @@ class ClockAndHighSpeedNames(unittest.TestCase):
                    "/Ethernet/RX_CTL", "/PCIe Switch/TX_D0_R", "/SDRAM, SD card/SDMMC1_CMD", "/USB/PWR_D+")
         self.check(_is_high_speed_net, False, "/DDR3 SDRAM/VREF", "/USB/JTAG_TDI", "/Ethernet/MISO", "/USB/OVCUR")
 
+    def test_usb_data_lines(self):
+        self.check(_is_high_speed_net, True, "D+", "/D-", "d+", "Net-(J1-D+)", "Net-(J1-D+-PadA6)", "MCU_D-", "USB-C.D+",
+                   "PB4 D+", "DPLUS", "/USB/DMINUS", "/Connectors/D+", "SCAN_D+", "/Scanner/D-", "/CANDLE/D+")
+        self.check(_is_high_speed_net, False, "LED-", "AD+", "SD-", "D1+", "HOLD-", "RTD+", "VUSB_DIV", "VUSB_DET", "D", "+")
+        self.check(_is_clock_net, False, "D+", "MCU_D-")
+
+    def test_unused_pin_carries_no_usb_data(self):
+        self.check(_is_high_speed_net, False, "unconnected-(J1-D--Pad2)_1", "unconnected-(J1-D+-PadA6)",
+                   "/io/unconnected-(U1-D+-Pad31)")
+
+    def test_data_pair_of_a_slow_bus(self):
+        self.check(_is_high_speed_net, False, "/RS-422/D+", "/RS-485/D-", "/RS 485/D+", "DMX_D+", "CAN_D+", "RS485_D+",
+                   "rs422_d-", "RS_485_D+", "CAN1_D-", "DMX512_D+", "/CAN Bus/D+", "/power/CAN/D-", "Net-(J_RS485-D+)",
+                   "D+{slash}CAN", "CANBUS_D+", "/canbus/D-", "FDCAN1_D-", "FDCAN_D+", "CANFD_D+", "/t1l_d+",
+                   "/t1s_phy_d-", "/10BASE-T1L/D+")
+        self.check(_is_high_speed_net, True, "/CAN/USB_D+", "/RS485/USB/D+", "USB_RS485_D+")
+
     def test_lvds_lanes(self):
         self.check(_is_high_speed_net, True, "RXIN_0_P", "/RxIN1+", "TXOUT_3_N")
         self.check(_is_high_speed_net, False, "RXIN", "TXOUT")
@@ -362,8 +402,8 @@ class ClassesInTheRules(unittest.TestCase):
 
     def test_plane_split(self):
         pcb = {"reference_plane_changes": [{"net": n, "net_a": "+3V3", "net_b": "+5V", "x": 5, "y": 5}
-                                           for n in ("USB_D+", "USB_CC1")]}
-        self.assertEqual([f["nets"] for f in _split_crossing_findings(pcb, set())], [["USB_D+"]])
+                                           for n in ("USB_D+", "USB_CC1", "/io/D-", "/RS-485/D-", "/USB/TX+")]}
+        self.assertEqual([f["nets"] for f in _split_crossing_findings(pcb, set())], [["/io/D-"], ["USB_D+"]])
 
     def test_layer_change_grade(self):
         nets = ("/Ethernet, GPIO, SDCARD/nRPIBOOT", "/Ethernet, GPIO, SDCARD/SD_DAT1")
